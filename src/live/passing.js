@@ -570,7 +570,7 @@ export function ballFlight(lp) {
   const b = lp.ball;
   b.x = at.x; b.y = at.y; b.z = at.z;
   if (e < T.T) { if (!T.away && underneath(lp, T, e)) return; return; }
-  if (T.away) { dropBall(lp, 0.45); incomplete(lp, `${nm(lp.off.QB.id)} throws it away.`); return; }
+  if (T.away) { dropBall(lp, 1); incomplete(lp, `${nm(lp.off.QB.id)} throws it away.`); return; }
   arrival(lp);
 }
 
@@ -619,21 +619,60 @@ function dropBall(lp, keep, pop = 0) {
   b.state = 'loose'; b.holder = null; b.looseT = lp.t;
   b.vx = ux * v * keep + (pop ? (rand(lp.g) - 0.5) * 3 : 0);
   b.vy = uy * v * keep + (pop ? (rand(lp.g) - 0.5) * 3 : 0);
-  b.vz = pop ? pop : vzArr * 0.5;
+  // (A ball nobody touched keeps its whole flight; one that hit hands or a body lost most of it.)
+  b.vz = pop ? pop : keep >= 0.9 ? vzArr : vzArr * 0.5;
 }
 
+// A loose ball is a football, not a beach ball: it is pointed, so every time it lands it takes
+// a hop no one can call. Nose first it kicks up high and squirts off at an angle; flat on its
+// side it skips low and keeps its pace; on its point at the wrong angle it dies or kicks back.
+// Between bounces it falls under gravity; once it is down it tumbles and skids along the turf
+// to a stop over a few yards. The hops come from the ball's own little dice (seeded from where
+// it came loose), so it plays out the same way every time a play is replayed and the game's own
+// dice are never used after the whistle.
+const BALL_R = 0.15;     // the ball's half-height lying on the turf, in yards
+const SKID = 4.5;        // how fast a tumbling ball loses speed along the turf (yd/s per second)
+function hop(b) {
+  b.rs ??= (Math.abs(Math.floor(b.x * 997 + b.y * 7919 + (b.vx ?? 0) * 131)) % 2147483646) + 1;
+  b.rs = (b.rs * 48271) % 2147483647;
+  return b.rs / 2147483647;
+}
 export function looseBall(lp) {
   const b = lp.ball;
   if (b.state !== 'loose') return;
-  // It already moved this step on its flight; it starts falling on the next one.
-  if (b.looseT === lp.t) return;
+  // It already moved this step on its flight; it starts falling on the next one. (A flag, not
+  // the clock: the clock stops at the whistle, and the ball has to keep falling after it.)
+  if (b.looseT === lp.t && !b.falling) { b.falling = true; return; }
+  b.falling = true;
   b.vz -= GRAVITY * DT;
   b.x += b.vx * DT; b.y += b.vy * DT; b.z += b.vz * DT;
-  if (b.z <= 0.15) {
-    b.z = 0.15;
-    if (Math.abs(b.vz) > 1.2) { b.vz = -b.vz * 0.35; b.vx *= 0.6; b.vy *= 0.6; }
-    else { b.vz = 0; b.vx *= 0.9; b.vy *= 0.9; }
+  if (b.z > BALL_R) return;
+  b.z = BALL_R;
+  const vh = Math.hypot(b.vx, b.vy);
+  if (b.vz < -1.2) {
+    // A bounce. How it lands decides the hop: on its nose (high, off at an angle), flat
+    // (a low skip that keeps its pace), or on its point the wrong way (it dies, or kicks back).
+    const r = hop(b), turn = (hop(b) - 0.5) * 2;
+    let e, keep, ang;
+    if (r < 0.3) { e = 0.55 + hop(b) * 0.25; keep = 0.5; ang = turn * 1.1; }
+    else if (r < 0.8) { e = 0.25 + hop(b) * 0.15; keep = 0.78; ang = turn * 0.35; }
+    else { e = 0.15 + hop(b) * 0.15; keep = 0.35; ang = turn * 2.4; }
+    let vz = -b.vz * e;
+    // A ball landing nose first turns some of its run into the hop.
+    if (r < 0.3) vz += vh * 0.25;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const vx = (b.vx * c - b.vy * s) * keep, vy = (b.vx * s + b.vy * c) * keep;
+    b.vx = vx; b.vy = vy; b.vz = vz;
+    b.bounces = (b.bounces ?? 0) + 1;
+    return;
   }
+  // On the turf: it tumbles and skids to a stop, wobbling a little off its line.
+  b.vz = 0;
+  if (vh < 0.05) { b.vx = 0; b.vy = 0; return; }
+  const nv = Math.max(0, vh - SKID * DT), w = (hop(b) - 0.5) * 0.08;
+  const c = Math.cos(w), s = Math.sin(w), k = nv / vh;
+  const vx = (b.vx * c - b.vy * s) * k, vy = (b.vx * s + b.vy * c) * k;
+  b.vx = vx; b.vy = vy;
 }
 
 // The ball reaches the catch point. Whoever is there plays it: the receiver, a defender who
@@ -714,7 +753,8 @@ function arrival(lp) {
     }
   }
   if (dr > rReach || !inBounds) {
-    dropBall(lp, 0.45);
+    // Nobody touched it: it sails on past the spot on its own arc.
+    dropBall(lp, 1);
     // Out of bounds is its own result: the ball sails past the sideline or the end line, and
     // the receiver can't bring it in there however close he got.
     const why = !inBounds ? (Math.abs(spot.y) >= SIDE ? ' sails out of bounds' : ' sails out the back of the end zone') : dr > rReach ? ' falls incomplete, just out of reach' : ' falls incomplete';

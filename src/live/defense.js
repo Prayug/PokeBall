@@ -2,7 +2,7 @@
 // assignments at the line, and what each defender wants each step (rush, cover, pursue).
 import { clamp, rep } from '../engine.js';
 import { frontX } from '../formations.js';
-import { DT, RECEIVERS, dist, len, mustGain, noPush, perceive, seek, sgn, slowDown, sticks } from './core.js';
+import { DT, RECEIVERS, dist, len, mustGain, noPush, perceive, seek, sgn, coast, sticks } from './core.js';
 
 // Defensive calls as data: who rushes (blitz), who drops from the line into coverage (drop),
 // zone spots { slot: [depth, across, radius] } (across is toward the defender's own side for
@@ -265,7 +265,7 @@ function zoneWant(lp, p) {
 // the end zone, until he is close enough to take on.
 export function pursueWant(lp, p, c) {
   if (!c || p.eng) return;
-  if (p.react > 0) { p.react -= DT; slowDown(p, DT); return; }
+  if (p.react > 0) { p.react -= DT; coast(p, DT); return; }
   const fwd = c.side === 'off' ? 1 : -1;
   const d = dist(p, c);
   if (d > 3.2 && c.side === 'off') {
