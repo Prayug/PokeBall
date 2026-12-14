@@ -18,6 +18,12 @@
 //   Toss Sweep    pitched out wide, reach blocks and the receivers crack inside
 //   Pin & Pull    the playside tight end or tackle pins down, the guard (and the tackle) pull
 //                 and lead the back around the edge
+//   Jet Sweep     the slot comes across at full speed, takes it from the quarterback on the
+//                 run and races the reach blocks to the far edge, the back leading
+//   WR Reverse    an outside run the other way; the receiver on that side takes it from the
+//                 back behind the line and runs it back (see live/tricks.js)
+//   Zone RPO      inside zone with the slot on a bubble: the quarterback reads the overhang
+//                 defender at the mesh and gives or throws (rpoRead in live/tricks.js)
 //   QB runs and the zone read use the same schemes with the quarterback as the runner.
 //
 // Every concept goes either way: lp.runSide is +1 (to the right of the offense) or -1. The
@@ -26,6 +32,8 @@
 import { chance, clamp } from '../engine.js';
 import { lineX } from '../formations.js';
 import { dist, event, seek, sgn } from './core.js';
+import { buildRoute } from './passing.js';
+import { setupTrick } from './tricks.js';
 
 const LINE = ['LT', 'LG', 'C', 'RG', 'RT'];
 const DLINE = ['LE', 'DE', 'DT1', 'DT2'];
@@ -48,7 +56,16 @@ export const RUN_CONCEPTS = {
   qbdraw: { scheme: 'draw', side: 'strong', hand: 0.85, read: 'zone' },
   qbpower: { scheme: 'gap', side: 'strong', hand: 0.8, read: null, press: 0.25, pull: ['lead'] },
   read: { scheme: 'zone', side: 'strong', hand: 0.45, read: 'zone' },
+  // The jet goes away from the side the jet man lines up on; he is in motion at the snap (see
+  // jetMotion in live.js), so the handoff comes almost at once.
+  jet: { scheme: 'reach', side: 'jet', hand: 0.2, read: 'edge' },
+  // The reverse's side is the fake: the back and the line go that way.
+  reverse: { scheme: 'reach', side: 'weak', hand: 0.45, read: 'edge' },
 };
+// The jet man for a jet sweep to side s: the receiver on the other side nearest the ball.
+export function jetMan(lp, s) {
+  return ['WR3', 'WR1', 'WR2'].map((k) => lp.off[k]).filter((p) => p && p.y * s < 0).sort((a, b) => Math.abs(a.y) - Math.abs(b.y))[0] ?? null;
+}
 export const conceptOf = (lp) => RUN_CONCEPTS[lp.play.dir] ?? RUN_CONCEPTS.inside;
 
 // The formation's strong side: the attached tight end, else the side with more receivers.
@@ -60,12 +77,14 @@ export function strongSide(lp) {
   return s >= 0 ? 1 : -1;
 }
 export function defaultSide(lp) {
+  if (conceptOf(lp).side === 'jet') { const w = lp.off.WR3 ?? lp.off.WR1; return w ? -sgn(w.y) : 1; }
   const s = strongSide(lp);
   return conceptOf(lp).side === 'weak' ? -s : s;
 }
 // The AI offense picks its side at the line: away from the heavier side of the box, toward
 // the play's own side when it is even, and now and then the other way so it is not a tell.
 export function aiSide(lp) {
+  if (conceptOf(lp).side === 'jet') return defaultSide(lp);
   const def = Object.values(lp.def);
   const box = (s) => def.reduce((n, q) => n + (q.x < 7.5 && q.y * s > 0.4 && Math.abs(q.y) < 9 ? (DLINE.includes(q.slot) ? 1 : 0.8) : 0), 0);
   const d0 = defaultSide(lp);
@@ -105,11 +124,12 @@ export function setupRun(lp) {
   for (const k of LINE) if (O[k]) O[k].role = K.scheme === 'draw' ? 'passblock' : 'runblock';
   if (O.TE) O.TE.role = 'runblock';
   lp.qbRun = dir === 'sneak' || dir === 'qbdraw' || dir === 'qbpower';
-  lp.carrier = lp.qbRun ? O.QB : O.RB;
+  lp.carrier = lp.qbRun ? O.QB : dir === 'jet' ? jetMan(lp, s) ?? O.RB : O.RB;
+  lp.trick = null;
   const L = landmarks(lp, s);
   lp.lm = L;
   lp.holeY = { inside: L.b, outside: L.edge - s * 0.8, power: L.c + s * 0.8, counter: L.c, trap: L.a, dive: L.a, draw: L.a, toss: L.edge + s * 2.4,
-    sweep: L.edge - s * 0.3, sneak: 0, qbdraw: L.a, qbpower: L.c, read: L.b }[dir] ?? L.b;
+    sweep: L.edge - s * 0.3, sneak: 0, qbdraw: L.a, qbpower: L.c, read: L.b, jet: L.edge + s * 2.5, reverse: L.edge - s * 0.8 }[dir] ?? L.b;
   // The cutback lane for the zone runs: the backside A gap (B gap on the draw).
   lp.cutY = K.read === 'zone' ? (dir === 'draw' || dir === 'qbdraw' ? L.backA : L.backA) : null;
   const iform = lp.formation === 'iform' && O.TE;
@@ -212,7 +232,7 @@ export function setupRun(lp) {
   // the playside slot cracks down on the first linebacker inside him instead.
   for (const w of ['WR1', 'WR2', 'WR3', ...(lp.formation !== 'iform' && !L.line.includes(O.TE) ? ['TE'] : [])]) {
     const r = O[w];
-    if (!r) continue;
+    if (!r || r === lp.carrier) continue;
     let best = null, bd = 99;
     const crack = dir === 'toss' && r.y * s > 0 && Math.abs(r.y) < 15;
     for (const q of Object.values(D)) {
@@ -224,7 +244,8 @@ export function setupRun(lp) {
   }
   if (O.QB) O.QB.role = dir === 'sneak' ? 'carrier' : lp.qbRun ? 'qbkeep' : 'handoff';
   // The back leads for the quarterback on his designed runs, and takes the fake on a read.
-  if (O.RB) O.RB.role = dir === 'sneak' ? 'runblock' : dir === 'qbpower' || dir === 'qbdraw' ? 'lead' : 'runner';
+  if (O.RB) O.RB.role = dir === 'sneak' ? 'runblock' : dir === 'qbpower' || dir === 'qbdraw' || (dir === 'jet' && lp.carrier !== O.RB) ? 'lead' : 'runner';
+  if (dir === 'jet' && lp.carrier !== O.RB) { lp.carrier.role = 'runner'; lp.carrier.assign = null; lp.carrier.designed = true; }
   if (O.RB?.role === 'lead' && !O.RB.assign) O.RB.assign = nearest([...second, ...front], lp.holeY);
   if (fb?.role === 'lead' && O.RB?.role === 'lead') fb.role = 'runblock';
   lp.handAt = K.hand;
@@ -238,9 +259,17 @@ export function setupRun(lp) {
       for (const b of Object.values(O)) if (b.assign === end) b.assign = null;
     }
   }
+  // The RPO: the slot runs the bubble while the line blocks inside zone.
+  if (lp.play.rpo && O.WR3) {
+    const w = O.WR3;
+    w.role = 'route'; w.assign = null; w.wp = 0; w.routeName = 'bubble';
+    w.route = buildRoute(lp, w, 'bubble');
+    lp.eligible = [];
+  }
   const c = lp.carrier;
   if (c && dir !== 'sneak') c.track = runTrack(lp);
   lp.mesh = c?.track?.mesh ?? null;
+  if (lp.play.trick) setupTrick(lp);
 }
 
 // The carrier's designed path, from where he lines up through the line of scrimmage: the
@@ -255,7 +284,7 @@ export function runTrack(lp, s = lp.runSide) {
     case 'inside': case 'read':
       mesh = { x: -4.1, y: s * 0.7 };
       t = pts([mesh.x, mesh.y], [-1.8, H * 0.85], [1.4, H], [6.5, H]); break;
-    case 'outside':
+    case 'outside': case 'reverse':
       mesh = { x: -4.4, y: s * 1.4 };
       t = pts([mesh.x, mesh.y], [-3.6, H * 0.62], [-1.2, H * 0.95], [1, H], [6.5, H + s * 0.6]); break;
     case 'power':
@@ -285,6 +314,15 @@ export function runTrack(lp, s = lp.runSide) {
       t = pts([mesh.x, mesh.y], [-5.2, H * 0.55], [-2.6, H * 0.92], [0.8, H], [6.5, H - s * 0.4]); break;
     case 'qbpower':
       t = pts([h.x + 0.4, h.y + s * 0.8], [-2.4, H * 0.6], [1.4, H], [6.5, H]); break;
+    case 'jet': {
+      // Flat across the formation: in front of a shotgun quarterback, behind one under center.
+      // The mesh is where the quarterback stands to hand it to him as he goes by.
+      const q = lp.off.QB?.home ?? { x: -5, y: 0 };
+      const gun = q.x < -3;
+      const lane = gun ? q.x + 2 : q.x - 1.2;
+      mesh = { x: gun ? lane - 0.85 : lane + 0.85, y: 0 };
+      t = pts([lane, -s * 2.5], [lane + 0.1, 0], [lane + 1, s * 4], [-0.6, H * 0.85], [1.2, H], [6.5, H]); break;
+    }
     default:
       t = pts([-3.5, H * 0.35], [1.5, H], [6.5, H]);
   }
@@ -306,7 +344,8 @@ export function runnerWant(lp, p) {
   if (!t?.length) return seek(p, { x: -3.5, y: lp.holeY * 0.35 }, 0.8);
   const dir = lp.play.dir;
   if ((dir === 'draw') && lp.t < lp.handAt - 0.3) return seek(p, t[0], 0.25);
-  while (p.wp < t.length - 1 && (dist(p, t[p.wp]) < 0.7 || t[p.wp].x < p.x - 0.4)) p.wp++;
+  // (The jet man starts in front of his track's first points: he skips them by distance only.)
+  while (p.wp < t.length - 1 && (dist(p, t[p.wp]) < 0.7 || (dir !== 'jet' && t[p.wp].x < p.x - 0.4))) p.wp++;
   const pace = dir === 'power' && lp.t < 0.3 ? 0.55 : dir === 'counter' && p.wp <= 1 ? 0.62 : 1;
   return seek(p, t[p.wp], pace, 0.1);
 }
