@@ -4,6 +4,7 @@ import { BIND, chips, chipsText, controlsCardHtml, keyFor } from '../controls.js
 import { tutorialHtml, tutorialKeys, tutorialOn, tutorialTick } from './tutorial.js';
 import { DEF_PLAYS, OFF_PLAYS, clockText, downText, nm, runLivePlay, spotText } from '../engine.js';
 import { DT, createLivePlay, hurry, playSeconds, playState, returnPrompt, snap, step as stepLive, swapPads, worldSpots } from '../live.js';
+import { switchCycle, switchToward } from '../live/switching.js';
 import { measureVersion } from '../body.js';
 import { RATES } from '../penalties.js';
 import { Stage, webglAvailable } from '../field3d.js';
@@ -46,7 +47,7 @@ export const L3 = { lp: null, off: null, def: null, acc: 0, last: 0, deadT: 0, a
 // Player one is the home team (side 0) in a two-player game; player two the away team.
 export function inputFor(ti) { return twoPlayer() && ti === 1 ? L3.p2in : L3; }
 export function clearInput(keys = false) {
-  for (const src of [L3, L3.p2in]) { src.edges.clear(); if (keys) src.keys.clear(); }
+  for (const src of [L3, L3.p2in]) { src.edges.clear(); src.flick = null; if (keys) src.keys.clear(); }
 }
 
 // The game flow, one state at a time, each with its own controls, camera and UI:
@@ -522,6 +523,9 @@ function readInput(lp, src = L3) {
     throwTo: throwKey ? ['WR1', 'WR2', 'WR3', 'TE', 'RB'][BIND.throw.codes.indexOf(throwKey)] : null, throwType,
     throwAway: hit('away'), switchTo: hit('switch') ? 'ball' : null, fair: hit('fair'),
   };
+  // A flick of the gamepad's right stick: the nearest of your men that way on screen.
+  if (src.flick && !inp.switchTo) { const f = stage.toPlayFrame(src.flick.up, src.flick.right); inp.switchTo = { x: f.mx, y: f.my }; }
+  src.flick = null;
   e.clear();
   return inp;
 }
@@ -865,12 +869,21 @@ function loop(now) {
       const offIn = lp.p2 ? inputFor(lp.o) : L3, defIn = lp.p2 ? inputFor(lp.d) : L3;
       if (offIn.edges.has('Space')) { L3.snapWant = true; if (!lp.set) hurry(lp); }
       if (L3.snapWant && ready) { clearInput(); L3.snapWant = false; doSnap(); }
-      else if (defIn.edges.has('KeyQ') || defIn.edges.has('Tab')) {
+      else if (defIn.edges.has('KeyQ') || defIn.edges.has('Tab') || defIn.edges.has('SwitchBack') || defIn.flick) {
+        // The switch key steps through the defense (Shift with it, or LB, steps back); a flick
+        // of the right stick takes the nearest defender that way on screen.
+        const back = defIn.edges.has('SwitchBack') || BIND.sprint.codes.some((c) => defIn.keys.has(c));
+        const flick = defIn.flick;
         clearInput();
         const pad = lp.user === lp.d ? lp : lp.p2?.user === lp.d ? lp.p2 : null;
         if (pad?.control) {
-          const order = ['MLB', 'OLB', 'SS', 'FS', 'CB1', 'CB2', 'CB3', 'LE', 'DE', 'DT1', 'DT2'].map((k) => lp.def[k]).filter(Boolean);
-          pad.control = order[(order.indexOf(pad.control) + 1) % order.length];
+          const P = pad === lp ? null : lp;
+          if (P) swapPads(lp);
+          try {
+            const f = flick ? stage.toPlayFrame(flick.up, flick.right) : null;
+            const next = f ? switchToward(lp, f.mx, f.my) : switchCycle(lp, back ? -1 : 1);
+            if (next) lp.control = next;
+          } finally { if (P) swapPads(lp); }
         }
       } else clearInput();
       if (L3.autoSnap != null && lp.set) { L3.autoSnap -= dt; if (L3.autoSnap <= 0) doSnap(); }
@@ -1349,9 +1362,12 @@ export function padKey(src, v, down) {
 // the one you control (not on a kick, not in a two-player game, not while coaching).
 function clickSwitch(x, y) {
   const lp = L3.lp;
-  if (!lp || !stage || lp.preview || lp.phase === 'dead' || lp.kick || lp.p2 || isPaused() || lp.user !== lp.d || !lp.control) return false;
-  if (lp.carrierSet && lp.carrierTeam === 'def') return false;
-  const p = stage.playerAt(x, y, (q) => q.ti === lp.user && q.side === 'def' && !q.downed);
+  if (!lp || !stage || lp.preview || lp.phase === 'dead' || lp.p2 || isPaused() || !lp.control) return false;
+  // On defense, or on the kicking team once the ball is away (covering the kick).
+  const side = lp.kick ? (lp.user === lp.o && lp.phase === 'live' ? 'off' : null) : lp.user === lp.d ? 'def' : null;
+  if (!side) return false;
+  if (lp.carrierSet && lp.carrier?.ti === lp.user) return false;
+  const p = stage.playerAt(x, y, (q) => q.ti === lp.user && q.side === side && !q.downed);
   if (!p || p === lp.control) return false;
   lp.control = p; lp.manual = false;
   clearInput();

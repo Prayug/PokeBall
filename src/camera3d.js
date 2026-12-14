@@ -222,7 +222,8 @@ export class CameraRig {
         // rather than cutting.
         // From behind your own defense the lens sits a little higher, to see over your line
         // to the quarterback and the routes.
-        const pw = C.pitch + (tac ? 0 : (SHOT_PITCH[f.state] ?? 0) + (f.defView ? 5 : 0));
+        // A shot may ask for more (f.tilt: the return camera under a kick).
+        const pw = C.pitch + (tac ? 0 : (SHOT_PITCH[f.state] ?? 0) + (f.defView ? 5 : 0) + (f.tilt ?? 0));
         // Near either goal line the shot from behind would stand back in the seats looking at
         // the end-zone wall: it looks down more steeply instead, so it stays over the end zone.
         let steep = 0;
