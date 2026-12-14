@@ -24,6 +24,7 @@ import { bodyOf } from './body.js';
 import { positionName } from './formations.js';
 import { flightAt, flightVel, SIDE as SIDE_W, isGun } from './live.js';
 import { keepTrack } from './live/runs.js';
+import { switchRanking } from './live/switching.js';
 
 const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const RECEIVER_KEYS = ['WR1', 'WR2', 'WR3', 'TE', 'RB'];
@@ -115,6 +116,9 @@ export class Stage {
     this.selArrow = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.5, 3), new THREE.MeshBasicMaterial({ color: '#ffe14d', fog: false }));
     this.selArrow.rotation.x = Math.PI; S.add(this.selArrow);
     // Player two's marker in a two-player game, in a second color.
+    // The man the switch button would hand you next: a thin, turning ring in your colour.
+    this.nextRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.04, 48, 1, 0, Math.PI * 2), new THREE.MeshBasicMaterial({ color: '#ffe14d', transparent: true, opacity: 0.55, depthWrite: false, fog: false }));
+    this.nextRing.rotation.x = -Math.PI / 2; this.nextRing.renderOrder = 3; this.nextRing.visible = false; S.add(this.nextRing);
     this.selRing2 = new THREE.Mesh(this.selRing.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
     this.selRing2.rotation.x = -Math.PI / 2; this.selRing2.renderOrder = 3; S.add(this.selRing2);
     this.selArrow2 = new THREE.Mesh(this.selArrow.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', fog: false }));
@@ -243,7 +247,11 @@ export class Stage {
     // two players on one screen, it stays behind the offense. When that side changes, or the
     // ball moves a long way (a score, a kick, a turnover), the camera cuts instead of flying
     // across the stadium.
-    const view = lp.user != null && !lp.p2 && lp.user === lp.d ? -this.dir : this.dir;
+    // A field goal or a try is always shot from behind the kicker, whichever side you are on:
+    // the kick and the posts are the play, and from behind the defense they are a speck at
+    // the far end of the field.
+    const fgKick = lp.kick && !lp.kick.ko && !lp.kick.punt;
+    const view = lp.user != null && !lp.p2 && lp.user === lp.d && !fgKick ? -this.dir : this.dir;
     if (this.view != null && (view !== this.view || Math.abs(this.los - los0) > 30)) this.snapNext = true;
     this.view = view;
     const toGo = lp.spot + g.toGo < 100 ? absSpot(lp.o, lp.spot + g.toGo) : null;
@@ -935,6 +943,18 @@ export class Stage {
       this.selArrow.position.set(sel.pos.x, h + 0.75 + Math.sin(now / 180) * 0.1, sel.pos.z);
       this.selArrow.rotation.y += dt * 2.5;
     }
+    // On defense (or covering a kick) during the play: who the switch button would hand you.
+    let nx = null;
+    if (sel && !lp.p2 && lp.phase === 'live' && !lp.preview && !c.carrier) {
+      const best = switchRanking(lp).find((e) => e.p !== c)?.p;
+      nx = best ? this.actorOf(best) : null;
+    }
+    this.nextRing.visible = !!nx;
+    if (nx) {
+      this.nextRing.position.set(nx.pos.x, 0.04, nx.pos.z);
+      this.nextRing.scale.setScalar(nx.body.r * 1.6);
+      this.nextRing.rotation.z += dt * 1.5;
+    }
     const c2 = lp.p2?.control;
     const sel2 = c2 && lp.phase !== 'dead' && !lp.preview ? this.actorOf(c2) : null;
     this.selRing2.visible = this.selArrow2.visible = !!sel2;
@@ -1060,6 +1080,7 @@ export class Stage {
     f.defView = f.fwd !== this.dir;
     f.pts.length = 0;
     f.nBox = 0;
+    f.tilt = 0;
     let np = 0;
     const pt = (x, y, z) => { const v = f.pool[np] ?? (f.pool[np] = new THREE.Vector3()); np++; v.set(x, y, z); f.pts.push(v); return v; };
     // A player as two points: his feet and the top of his head, where he is drawn.
@@ -1124,16 +1145,43 @@ export class Stage {
       f.shot = 'run';
       set('TACKLE');
     } else if (b.state === 'air' && lp.kick?.F) {
-      // A kick in the air: the ball, where it comes down (or the posts) and who is around there.
-      const T = lp.kick.F;
+      // A kick in the air. A field goal: the ball and the posts. A kickoff or a punt: the
+      // ball, where it comes down, the returner under it and the cover men closing on him,
+      // with the Pokémon you control in the shot whenever he is in the race for it. The ball
+      // counts at most a dozen yards up, so a towering kick does not push the lens back to
+      // the upper deck: at the top of its arc it may leave the top of the frame for a moment,
+      // and the shot stays on the men waiting for it.
+      const K = lp.kick, T = K.F;
       const u = clampN((lp.t - T.t0) / T.T, 0, 1);
-      this.world(T.sx + (T.tx - T.sx) * (0.3 + u * 0.7), T.sy + (T.ty - T.sy) * (0.3 + u * 0.7), 0, f.focus);
-      const bw = this.world(b.x, b.y, b.z);
-      pt(bw.x, bw.y, bw.z);
+      const fg = !K.ko && !K.punt;
+      const lead = fg ? 0.3 + u * 0.7 : 0.45 + u * 0.55;
+      this.world(T.sx + (T.tx - T.sx) * lead, T.sy + (T.ty - T.sy) * lead, 0, f.focus);
+      // Seen from behind the returner (your kick coming to you) the shot waits with him, like
+      // a return camera: the ball drops into it over the last thirty yards of its flight,
+      // rather than the lens backing off to fit a ball still up by the kicker fifty yards away.
+      const fromReturn = !fg && f.defView;
+      // The kick cuts straight to the return camera (the lens before the kick stood among the
+      // return team's front line, in front of the returner), from higher and steeper so the
+      // ball coming down and the man under it share the frame.
+      if (fromReturn && f.state !== 'PASS_FLIGHT') this.snapNext = true;
+      f.tilt = fromReturn ? 14 : 0;
+      const ballIn = !fromReturn || Math.hypot(b.x - T.tx, b.y - T.ty) < 32;
+      // And the twenty yards in front of him, where the coverage comes from and the return goes.
+      if (fromReturn) { const up = this.world(T.tx - 20, T.ty * 0.6); pt(up.x, 0, up.z); }
+      if (fromReturn) this.world(T.tx + (b.x - T.tx) * 0.25, T.ty, 0, f.focus);
+      if (ballIn) { const bw = this.world(b.x, b.y, Math.min(b.z, fg ? 30 : 12)); pt(bw.x, bw.y, bw.z); }
       const land = this.world(T.tx, T.ty);
-      pt(land.x, lp.kick.punt ? 0 : 4, land.z);
-      near({ x: T.tx, y: T.ty }, lp.kick.punt ? 8 : 3);
-      if (u < 0.3) near({ x: T.sx, y: T.sy }, 4);
+      pt(land.x, fg ? 4 : 0, land.z);
+      if (fg) {
+        near({ x: T.tx, y: T.ty }, 3);
+        if (u < 0.3) near({ x: T.sx, y: T.sy }, 4);
+      } else {
+        near({ x: T.tx, y: T.ty }, fromReturn ? 6 : 9);
+        if (K.returner) body(K.returner);
+        // Your cover man: you are steering him, so he stays in the shot.
+        const me = lp.p2 ? null : lp.control;
+        if (me && me !== K.returner) body(me);
+      }
       f.shot = 'pass';
       set('PASS_FLIGHT');
     } else if (lp.kick && !lp.carrierSet && (b.state === 'loose' || b.state === 'onside')) {
@@ -1167,10 +1215,16 @@ export class Stage {
       // Lead the carrier: where he will be in a moment, and everyone around him.
       const c = lp.carrier ?? lp.ball.holder;
       if (c) {
-        this.world(c.x + c.vx * 0.5, c.y + c.vy * 0.35, 0, f.focus);
-        near(c, 8);
-        const lead = this.world(c.x + c.vx * 0.9 + this.dir * 0, c.y + c.vy * 0.6);
+        // A kick return runs at full speed through a field of blockers and cover men: it
+        // leads further and frames a wider ring, so the lanes opening ahead of him show.
+        const ret = !!lp.kick;
+        this.world(c.x + c.vx * (ret ? 0.7 : 0.5), c.y + c.vy * 0.35, 0, f.focus);
+        near(c, ret ? 11 : 8);
+        const lead = this.world(c.x + c.vx * (ret ? 1.4 : 0.9), c.y + c.vy * 0.6);
         pt(lead.x, 0, lead.z);
+        // Your own man chasing the play (a tackler you switched to) stays in the shot.
+        const me = lp.p2 ? null : lp.control;
+        if (me && me !== c && Math.hypot(me.x - c.x, me.y - c.y) < 22) body(me);
       } else { this.world(b.x, b.y, 0, f.focus); pt(f.focus.x, 0, f.focus.z); }
       f.shot = 'run';
       set('RUN');

@@ -17,6 +17,7 @@ import { DEF_SCHEMES, coverWant, pursueWant, rushWant, setupDefense } from './li
 import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, looseBall, qbBrain, releasePoint, routeWant, snapFlight, startJump, startThrow, throwAway, windup } from './live/passing.js';
 import { atSnap, shiftStep } from './live/presnap.js';
 import { aiSide, conceptOf, defaultSide, designedWant, meshPoint, runnerWant, setupRun } from './live/runs.js';
+import { switchBest, switchToward } from './live/switching.js';
 import { XP_SPOT, kickStep, kickWant, liveKick, returnerCall, setupKick } from './live/kicks.js';
 import { rpoRead, setupTrick, trickRead, trickStep, trickWant } from './live/tricks.js';
 import { preSnapFoul } from './penalties.js';
@@ -132,7 +133,7 @@ export function createLivePlay(g, offCall, defCall, opts = {}) {
 export function isControlled(lp, p) { return p === lp.control || (!!lp.p2 && p === lp.p2.control); }
 // Player two's input runs through the same code as player one's: their control fields trade
 // places for the call. Swapping twice restores both.
-const PAD_KEYS = ['user', 'control', 'manual', 'handoverLock', 'aggro'];
+const PAD_KEYS = ['user', 'control', 'manual', 'handoverLock', 'aggro', 'switchMem'];
 export function swapPads(lp) {
   const P = lp.p2;
   for (const k of PAD_KEYS) [lp[k], P[k]] = [P[k], lp[k]];
@@ -584,15 +585,16 @@ function actionOf(lp, p, sp) {
 }
 
 function applyInput(lp, inp) {
-  const c = lp.control;
+  let c = lp.control;
   // Your returner under a kick: F (Y on a pad, Q on the keyboard while it is in the air) waves
   // for a fair catch; with the ball caught in his own end zone it downs it for a touchback.
-  if (lp.kick && c && c === lp.kick.returner && (inp.fair || inp.switchTo)) { returnerCall(lp, c); inp = { ...inp, switchTo: null }; }
-  if (inp.switchTo === 'ball' && lp.user === lp.d) {
-    const target = lp.thrown ? { x: lp.thrown.tx, y: lp.thrown.ty } : lp.ball;
-    let best = null;
-    for (const p of lp.players) if (p.side === (lp.carrierTeam === 'def' ? 'off' : 'def') && p.ti === lp.user && (!best || dist(p, target) < dist(best, target))) best = p;
-    if (best) { lp.control = best; lp.manual = false; }
+  if (lp.kick && c && c === lp.kick.returner && (inp.fair || inp.switchTo === 'ball')) { returnerCall(lp, c); inp = { ...inp, switchTo: null }; }
+  // Switching (see live/switching.js): the button hands you the man best placed to make the
+  // play (tap again for the next best); a flick of the right stick, the nearest man that way.
+  // On defense, and on the kicking team covering a kick.
+  if (inp.switchTo) {
+    const best = inp.switchTo === 'ball' ? switchBest(lp) : switchToward(lp, inp.switchTo.x, inp.switchTo.y);
+    if (best) { if (c) c.input = null; lp.control = c = best; lp.manual = false; }
   }
   if (!c) return;
   const mag = len(inp.mx ?? 0, inp.my ?? 0);
