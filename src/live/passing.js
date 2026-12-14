@@ -35,6 +35,9 @@ export const ROUTES = {
   fade: [[28, 'out2']],
   angle: [[0.5, 'out3'], [5, 'in6']],
   comeback: [[13, 0], [-2, 'out3'], 'stop'],
+  // Added with the real playbooks.
+  snag: [[5.5, 'in1'], [0.2, 'in2'], 'stop'],
+  over: [[11, 'in2'], [5, 'in19']],
 };
 export const PLAY_ROUTES = {
   screen: { WR1: 'go', WR2: 'go', WR3: 'hitch', TE: 'drag', RB: 'screen' },
@@ -55,6 +58,15 @@ export const PLAY_ROUTES = {
   y_cross: { WR1: 'post', WR2: 'comeback', WR3: 'go', TE: 'cross', RB: 'flat' },
   four_verts: { WR1: 'go', WR2: 'go', WR3: 'seam', TE: 'seam', RB: 'check' },
   pa_boot: { WR1: 'go', WR2: 'corner', WR3: 'post', TE: 'cross', RB: 'flat' },
+  snag: { WR1: 'snag', WR2: 'slant', WR3: 'corner', TE: 'stick', RB: 'flat' },
+  drive: { WR1: 'dig', WR2: 'go', WR3: 'shallow', TE: 'curl', RB: 'check' },
+  // Max protect: the tight end and the back stay in; a post over a deep crosser.
+  yankee: { WR1: 'post', WR2: 'over', WR3: 'curl', TE: 'block', RB: 'block' },
+  post_wheel: { WR1: 'go', WR2: 'curl', WR3: 'post', TE: 'drag', RB: 'wheel' },
+  // Trick plays: 'trick' is a man the trick steers until it is done (live/tricks.js).
+  flea_flicker: { WR1: 'go', WR2: 'post', WR3: 'drag', TE: 'seam', RB: 'trick' },
+  hb_pass: { WR1: 'go', WR2: 'post', WR3: 'drag', TE: 'corner', RB: 'trick' },
+  philly: { WR1: 'go', WR2: 'go', WR3: 'corner', TE: 'trick', RB: 'trick' },
 };
 
 export function buildRoute(lp, p, name) {
@@ -341,7 +353,7 @@ function pointAhead(pts, x, y, ahead) {
 // pushed deep), with nobody thrown to yet?
 export function scrambling(lp) {
   const qb = lp.off.QB;
-  if (!qb || lp.kind !== 'pass' || lp.thrown || lp.windup || lp.carrierSet || lp.ball.holder !== qb || lp.t < 1.2 || lp.play.boot) return false;
+  if (!qb || lp.kind !== 'pass' || lp.thrown || lp.windup || lp.carrierSet || lp.ball.holder !== qb || lp.t < 1.2 || lp.play.boot || lp.trick) return false;
   // Out of the pocket: outside the tackle box, or chased far behind his drop (a full dropback,
   // even a deep one, is still the pocket).
   return Math.abs(qb.y) > 5.5 || qb.x < lp.dropX - 8;

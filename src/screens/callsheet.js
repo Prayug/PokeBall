@@ -16,8 +16,8 @@ import { keyFor } from '../controls.js';
 
 // Play families for the call sheet: a short label and a colored edge per group.
 const DEF_GROUPS = [['front', 'Man', ['base', 'cover1_robber', 'cover2_man', 'man_press', 'goal_line']],
-  ['cover', 'Zone', ['cover2', 'tampa2', 'cover3', 'cover4', 'prevent']],
-  ['blitz', 'Pressure', ['run_blitz', 'pass_blitz', 'mug', 'nickel_blitz', 'fire_zone', 'cover0']]];
+  ['cover', 'Zone', ['cover2', 'tampa2', 'cover3', 'cover4', 'cover6', 'prevent']],
+  ['blitz', 'Pressure', ['run_blitz', 'pass_blitz', 'mug', 'nickel_blitz', 'fire_zone', 'creeper', 'cover0']]];
 // Number keys for the visible calls in order; kicks get letters.
 const CALL_KEYS = [['Digit1', '1'], ['Digit2', '2'], ['Digit3', '3'], ['Digit4', '4'], ['Digit5', '5'], ['Digit6', '6'],
   ['Digit7', '7'], ['Digit8', '8'], ['Digit9', '9'], ['Digit0', '0'], ['Minus', '-']];
@@ -144,16 +144,17 @@ export function cycleForm(onOff) {
 // X opens every play at once (the expanded grid). Every call keeps a key: number keys pick a
 // category on the first step and a card on the second; P and F punt and kick on any step.
 export const CS_PAGE = 4;
-const CS_TABS_OFF = [['run', 'Run', ['inside_run', 'outside_run', 'power', 'counter', 'trap', 'toss', 'sweep', 'dive', 'draw']],
-  ['qbrun', 'QB run', ['read_option', 'qb_power', 'qb_draw', 'qb_sneak']],
-  ['short', 'Short pass', ['slant', 'out', 'stick', 'curl_flat', 'mesh', 'screen', 'bubble']],
-  ['mid', 'Medium pass', ['curl', 'smash', 'dagger', 'levels', 'flood', 'y_cross', 'te_seam', 'pa_boot']],
-  ['deep', 'Deep pass', ['four_verts', 'post', 'pa_deep']], ['clock', 'Clock', ['spike', 'kneel']],
+const CS_TABS_OFF = [['run', 'Run', ['inside_run', 'outside_run', 'power', 'counter', 'trap', 'toss', 'sweep', 'jet_sweep', 'dive', 'draw']],
+  ['qbrun', 'QB run', ['read_option', 'rpo_bubble', 'qb_power', 'qb_draw', 'qb_sneak']],
+  ['short', 'Short pass', ['slant', 'out', 'stick', 'snag', 'curl_flat', 'mesh', 'screen', 'bubble']],
+  ['mid', 'Medium pass', ['curl', 'smash', 'dagger', 'drive', 'levels', 'flood', 'y_cross', 'te_seam', 'pa_boot']],
+  ['deep', 'Deep pass', ['four_verts', 'post', 'post_wheel', 'pa_deep', 'yankee']],
+  ['trick', 'Trick plays', ['flea_flicker', 'hb_pass', 'reverse', 'philly', 'fake_punt', 'fake_fg']], ['clock', 'Clock', ['spike', 'kneel']],
   ['penalty', 'Flag', ['accept', 'decline']], ['kick', 'Special teams', ['punt', 'coffin_punt', 'fake_punt', 'fg', 'fake_fg', 'xp', 'kick_deep', 'onside']]];
 const CS_TABS_DEF = [['front', 'Man coverage', DEF_GROUPS[0][2]], ['cover', 'Zone coverage', DEF_GROUPS[1][2]], ['blitz', 'Pressure', DEF_GROUPS[2][2]]];
 // What each category is for, on its tile.
 const CAT_HINT = { rec: 'Picked for this down', recent: 'Your last calls', run: 'Hand it off', qbrun: 'The quarterback keeps it', short: 'Quick throws, 0 to 9 yards',
-  mid: 'Throws of 10 to 18 yards', deep: 'Shots downfield', clock: 'Spike or kneel', penalty: 'Take it or leave it', kick: 'Punt, field goal and fakes',
+  mid: 'Throws of 10 to 18 yards', deep: 'Shots downfield', trick: 'Flea flickers, reverses, a back who throws', clock: 'Spike or kneel', penalty: 'Take it or leave it', kick: 'Punt, field goal and fakes',
   front: 'Lock onto receivers', cover: 'Defend areas of the field', blitz: 'Send extra rushers' };
 const recentKey = (onOff) => `${userSide()}:${onOff ? 'off' : 'def'}`;
 // Remember a call for the Recent category (most recent first, four at most).
@@ -295,6 +296,7 @@ const CAT_ICON = {
   deep: '<path d="M6 21V3" fill="none" stroke-width="3"/><path d="M2 7l4-4 4 4" fill="none" stroke-width="3"/><path d="M16 21V8" fill="none" stroke-width="3" opacity=".6"/><path d="M12 12l4-4 4 4" fill="none" stroke-width="3" opacity=".6"/>',
   kick: '<path d="M5 20l7-16 7 16" fill="none" stroke-width="2.6"/><path d="M8 13h8" fill="none" stroke-width="2.6"/>',
   clock: '<circle cx="12" cy="12" r="8" fill="none" stroke-width="2.6"/><path d="M12 7v5h4" fill="none" stroke-width="2.6"/>',
+  trick: '<path d="M4 20c0-6 4-9 8-9s6-3 6-7" fill="none" stroke-width="2.6"/><path d="M14 4h5v5" fill="none" stroke-width="2.6"/><path d="M4 8c3 0 5 1 6 3" fill="none" stroke-width="2.2" stroke-dasharray="2 2"/>',
   penalty: '<path d="M6 21V3" fill="none" stroke-width="2.4"/><path d="M6 4h12l-3 4 3 4H6z"/>',
   front: '<path d="M5 5l6 6M11 5l-6 6" fill="none" stroke-width="2.6"/><circle cx="17" cy="17" r="3.5" fill="none" stroke-width="2.4"/><path d="M10 12l5 3" fill="none" stroke-width="2" stroke-dasharray="2 2"/>',
   cover: '<ellipse cx="12" cy="10" rx="9" ry="6" opacity=".4"/><path d="M9 16l6 6M15 16l-6 6" fill="none" stroke-width="2.6"/>',

@@ -40,7 +40,8 @@ export const HOT_ROUTES = [['go', 'Go'], ['slant', 'Slant'], ['out', 'Out'], ['c
 // Receivers that can take a hot route: on a pass play, any eligible receiver on the field.
 export function hotCandidates(lp) {
   if (!ready(lp) || !onOffense(lp) || lp.kind !== 'pass') return [];
-  return RECEIVERS.filter((k) => lp.off[k]);
+  // A trick play's men are part of the trick: only the receivers running routes take a hot route.
+  return RECEIVERS.filter((k) => lp.off[k] && lp.off[k].role !== 'trick');
 }
 // Give one receiver a new route (or keep him in to block). Returns true when it took.
 export function hotRoute(lp, slot, route) {
@@ -61,7 +62,7 @@ export function hotRoute(lp, slot, route) {
 
 // ---------- flip ----------
 // A run flipped at the line: the same concept to the other side, every assignment redrawn.
-export function canFlip(lp) { return ready(lp) && onOffense(lp) && lp.kind === 'run' && lp.play.dir !== 'sneak' && !lp.motion; }
+export function canFlip(lp) { return ready(lp) && onOffense(lp) && lp.kind === 'run' && lp.play.dir !== 'sneak' && lp.play.dir !== 'jet' && !lp.motion; }
 export function flipRun(lp) {
   if (!canFlip(lp)) return false;
   lp.runSide = -lp.runSide;
@@ -80,6 +81,7 @@ export function motionCandidates(lp) {
     if (!p) return false;
     if (Math.abs(p.home.x - lineX(p)) < 0.6) return false;
     if (lp.kind === 'run' && (p === lp.carrier || p.role === 'runner' || p.role === 'lead')) return false;
+    if (p.role === 'trick' || (lp.play.rpo && k === 'WR3')) return false;
     return true;
   });
 }
@@ -213,7 +215,7 @@ export function atSnap(lp) {
   if (lp.disguise && lp.user === lp.d && lp.kind === 'pass') {
     const look = lp.disguise === 'show';
     const rb = lp.off.RB, mine = PLAY_ROUTES[lp.offCall]?.RB;
-    if (rb && lp.offCall !== 'screen' && mine && mine !== 'block' && mine !== 'stalk') {
+    if (rb && lp.offCall !== 'screen' && mine && mine !== 'block' && mine !== 'stalk' && mine !== 'trick') {
       if (look && rb.role === 'route') { rb.role = 'passblock'; rb.route = null; }
       else if (!look && rb.role === 'passblock') { rb.role = 'route'; rb.routeName = mine; rb.route = buildRoute(lp, rb, mine); rb.wp = 0; }
       lp.eligible = RECEIVERS.filter((k) => lp.off[k]?.role === 'route');
