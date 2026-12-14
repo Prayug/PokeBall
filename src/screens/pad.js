@@ -1,7 +1,9 @@
 // Gamepads, through the browser's Gamepad API (standard mapping). On the field: the left stick
 // or the D-pad moves, RT sprints, A snaps, jukes, dives and goes up for the ball, B spins, X
 // trucks, Y switches defenders. On a pass play, A B X Y and RB throw to receivers 1-5 (tap for
-// touch, hold for a bullet, LB held for a lob) and a right stick click throws it away. Start
+// touch, hold for a bullet, LB held for a lob) and a right stick click throws it away. On
+// defense a flick of the right stick switches to the defender that way, and before the snap LB
+// steps back through them. Start
 // pauses (or opens the game menu between plays), Back changes the camera. Between plays and on
 // every other screen the D-pad moves between buttons and A presses one; on the call sheet LB and
 // RB turn the page and B changes a lined-up call.
@@ -101,6 +103,13 @@ function poll(gp, who) {
     for (const t of [RT, LT]) {
       if (down(t)) { padKey(src, 'ShiftLeft', true); st.codes.set(t, 'ShiftLeft'); }
     }
+    // Before the snap on defense, LB steps back through the defenders (Y steps forward).
+    if (lp.phase === 'pre' && down(LB)) padKey(src, 'SwitchBack', true), padKey(src, 'SwitchBack', false);
+    // The right stick flicked (pushed most of the way from rest): switch to the nearest of
+    // your men that way on screen. It has to come back to the middle before it flicks again.
+    const rx = ax(2), ry = -ax(3), rm = Math.hypot(rx, ry);
+    if (rm > 0.75 && !st.flicked) { st.flicked = true; src.flick = { up: ry / rm, right: rx / rm }; }
+    else if (rm < 0.3) st.flicked = false;
     return;
   }
   // Off the field (or between plays): move between buttons and press them.
