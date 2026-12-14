@@ -37,7 +37,7 @@
   --elev-1: 0 2px 6px rgba(0, 0, 0, 0.25); --elev-2: 0 8px 20px rgba(0, 0, 0, 0.35); --elev-3: 0 16px 40px rgba(0, 0, 0, 0.5);
   --glass-bg: linear-gradient(180deg, rgba(14, 34, 25, 0.94), rgba(7, 18, 13, 0.94)); --glass-line: rgba(238, 242, 230, 0.14);
   --t-xs: 11px; --t-s: 13px; --t-m: 15px; --t-l: 19px; --t-xl: 26px;
-  --c-run: #ffc233; --c-qbrun: #ff9a3c; --c-short: #7fd6ff; --c-mid: #4fa3f7; --c-deep: #b58cff; --c-kick: #a7bba9; --c-clock: #c792ff;
+  --c-run: #ffc233; --c-qbrun: #ff9a3c; --c-short: #7fd6ff; --c-mid: #4fa3f7; --c-deep: #b58cff; --c-kick: #a7bba9; --c-clock: #c792ff; --c-trick: #ff6fb5;
   --c-rec: #ffb547; --c-recent: #dfe7dc; --c-man: #ffc233; --c-zone: #4fc3f7; --c-blitz: #ff5a4f; --c-flag: #ffd23f;
 }
 * { box-sizing: border-box; }
@@ -1672,7 +1672,7 @@ main.enter > section.mm { animation: none; }
 .cs-cat.c-rec { --cc: var(--c-rec); grid-column: span 2; background: linear-gradient(90deg, color-mix(in srgb, var(--c-rec) 20%, transparent), rgba(238, 242, 230, 0.03)); }
 .cs-cat.c-rec .cc-sample { white-space: normal; }
 .cs-cat.c-run { --cc: var(--c-run); } .cs-cat.c-qbrun { --cc: var(--c-qbrun); } .cs-cat.c-short { --cc: var(--c-short); } .cs-cat.c-mid { --cc: var(--c-mid); }
-.cs-cat.c-deep { --cc: var(--c-deep); } .cs-cat.c-kick { --cc: var(--c-kick); } .cs-cat.c-clock { --cc: var(--c-clock); } .cs-cat.c-recent { --cc: var(--c-recent); }
+.cs-cat.c-deep { --cc: var(--c-deep); } .cs-cat.c-kick { --cc: var(--c-kick); } .cs-cat.c-clock { --cc: var(--c-clock); } .cs-cat.c-trick { --cc: var(--c-trick); } .cs-cat.c-recent { --cc: var(--c-recent); }
 .cs-cat.c-front { --cc: var(--c-man); } .cs-cat.c-cover { --cc: var(--c-zone); } .cs-cat.c-blitz { --cc: var(--c-blitz); } .cs-cat.c-penalty { --cc: var(--c-flag); }
 /* Step 2: four big cards of one category. */
 .cs-l2head { display: flex; align-items: center; gap: var(--sp-3); padding: 0 2px var(--sp-2); }

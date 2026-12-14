@@ -462,6 +462,7 @@ export function note(lp, kind, text, who = null) {
   event(lp, 'note', text, who);
 }
 
+const TRICK_HEADS = { flea: 'Flea flicker!', hbpass: 'Halfback pass!', philly: 'Philly Special!', reverse: 'Reverse!' };
 export function finish(lp, end) {
   if (lp.phase !== 'live') return;
   lp.phase = 'dead';
@@ -472,6 +473,8 @@ export function finish(lp, end) {
   const T = lp.tackle;
   if (!lp.kick && T && end.tackler && !lp.intercepted && lp.result) lp.result.hit = { carrier: T.c.id, tackler: T.q.id, speed: T.impact };
   if (lp.fake && lp.result.text) lp.result.text = `${lp.fake === 'punt' ? 'Fake punt!' : 'Fake field goal!'} ${lp.result.text}`;
+  // A trick that was run (not blown up before it got going) leads the result line.
+  if (lp.trick?.head && !lp.trick.busted && lp.result.text && !lp.result.turnover && lp.result.kind !== 'sack') lp.result.text = `${TRICK_HEADS[lp.trick.kind]} ${lp.result.text}`;
   // Fouls during the play: the fast simulator's rolls (penalties.js simFouls), one model for both
   // games, made at the whistle from what happened here and flagged where the player stands.
   if (lp.flags && !lp.kick && !lp.result.noPlay) for (const f of simFouls(lp.g, lp.result)) {
@@ -550,7 +553,8 @@ export function buildResult(lp, end) {
   // Runs and scrambles
   const s = st(g, o, c.id);
   s.ra++; s.ry += Math.min(yards, 100 - lp.spot); s.rlong = Math.max(s.rlong, yards);
-  const how = lp.scramble ? 'scrambles' : { inside: 'runs up the middle', outside: c.y < 0 ? 'runs around the left end' : 'runs around the right end', draw: 'runs the draw', sneak: 'sneaks ahead', qbdraw: 'takes off on the QB draw', qbpower: 'keeps it on QB power', read: c.slot === 'QB' ? 'pulls it on the read and runs' : 'takes the give on the read' }[lp.play.dir] ?? 'runs';
+  const how = lp.scramble ? 'scrambles' : { inside: 'runs up the middle', outside: c.y < 0 ? 'runs around the left end' : 'runs around the right end', draw: 'runs the draw', sneak: 'sneaks ahead', qbdraw: 'takes off on the QB draw', qbpower: 'keeps it on QB power', read: c.slot === 'QB' ? 'pulls it on the read and runs' : 'takes the give on the read',
+    jet: c.slot === 'RB' ? 'runs' : 'takes the jet sweep', reverse: c.slot === 'RB' ? 'keeps it' : 'takes the reverse' }[lp.play.dir] ?? (lp.trick?.busted ? 'is caught with it and runs' : 'runs');
   let text = `${nm(c.id)} ${how}${extras} for ${yardsWord(yards)}.${tk}`;
   if (se) text += " It's super effective!";
   const r = { kind: 'run', yards, carrier: c.id, scorer: c.id, text, clockStop: stop, oob: end.how === 'out', highlight: yards >= 20 ? 'big' : yards < 0 ? 'loss' : null, se };
