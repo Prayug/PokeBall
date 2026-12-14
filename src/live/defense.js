@@ -3,6 +3,7 @@
 import { clamp, rep } from '../engine.js';
 import { frontX } from '../formations.js';
 import { DT, RECEIVERS, dist, len, mustGain, noPush, perceive, seek, sgn, slowDown, sticks } from './core.js';
+import { trickCover, trickPursue, trickRushTarget } from './tricks.js';
 
 // Defensive calls as data: who rushes (blitz), who drops from the line into coverage (drop),
 // zone spots { slot: [depth, across, radius] } (across is toward the defender's own side for
@@ -28,6 +29,13 @@ export const DEF_SCHEMES = {
   nickel_blitz: { blitz: ['CB3'], man: { WR3: 'SS', TE: 'OLB', RB: 'MLB' }, align: { CB3: [2.5, null] } },
   fire_zone: { blitz: ['MLB', 'SS'], drop: ['DE'], zones: { CB1: [17, -17, 10], CB2: [17, 17, 10], FS: [21, 0, 12], DE: [5, 'flat', 7], CB3: [6, -13, 7], OLB: [7, 4, 6] } },
   cover0: { blitz: ['OLB', 'MLB', 'SS'], man: { TE: 'FS' }, press: true },
+  // Cover 6: quarters to the left (the field, by default), Cover 2 to the right: the corner
+  // squats in the flat and the strong safety takes the deep half.
+  cover6: { zones: { CB1: [16, -17, 9], FS: [17, -6, 8], CB2: [5, 19, 7], SS: [18, 12, 12], CB3: [6, -12, 7], OLB: [6, 8, 6], MLB: [6, -2, 6] },
+    align: { FS: [11, -7], SS: [14, 12], CB1: [7, null] } },
+  // Simulated pressure: four rush, but one of them is the Mike; the right end drops to the flat
+  // and three deep stay home.
+  creeper: { blitz: ['MLB'], drop: ['DE'], zones: { CB1: [17, -17, 10], CB2: [17, 17, 10], FS: [21, 0, 12], DE: [5, 'flat', 7], CB3: [6, -13, 7], OLB: [7, 4, 6], SS: [8, 6, 7] } },
 };
 const LINE = ['LE', 'DE', 'DT1', 'DT2'];
 
@@ -87,7 +95,8 @@ export function setupDefense(lp) {
 
 export function rushWant(lp, p) {
   if (p.eng) return;
-  const c = lp.carrierSet ? lp.carrier : lp.off.QB;
+  // On a trick a rusher who bit goes after whoever has the ball, even if he is not the passer.
+  const c = lp.carrierSet ? lp.carrier : trickRushTarget(lp, p) ?? lp.off.QB;
   if (!c) return;
   // The unblocked end on a read: he either crashes down on the back or stays home for the
   // quarterback, and the quarterback reads which.
@@ -166,6 +175,8 @@ export function coverWant(lp, p) {
   const g = lp.g;
   const c = lp.carrierSet ? lp.carrier : null;
   if (c) { pursueWant(lp, p, c); return; }
+  // A trick play's fake, for the defenders who bit on it (live/tricks.js).
+  if (lp.trick && !lp.thrown && trickCover(lp, p)) return;
   if (lp.thrown) {
     const T = lp.thrown;
     if (p.react == null || p.react <= -1) p.react = (0.1 + (100 - (p.a.cov * 0.6 + p.a.awr * 0.4)) * 0.005) * (lp.user === lp.o ? lp.aiRead ?? 1 : 1);
@@ -266,6 +277,7 @@ function zoneWant(lp, p) {
 export function pursueWant(lp, p, c) {
   if (!c || p.eng) return;
   if (p.react > 0) { p.react -= DT; slowDown(p, DT); return; }
+  if (lp.trick && trickPursue(lp, p)) return;
   const fwd = c.side === 'off' ? 1 : -1;
   const d = dist(p, c);
   if (d > 3.2 && c.side === 'off') {

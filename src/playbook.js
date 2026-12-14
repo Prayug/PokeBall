@@ -97,13 +97,15 @@ function playArt(lp, side) {
       RECEIVERS.forEach((k, i) => {
         const p = O[k];
         if (!p) return;
+        if (p.role === 'trick') return;
         if (p.role === 'stalk' && p.assign) { parts.push(path([p.home, { x: (p.home.x + p.assign.home.x) / 2, y: (p.home.y + p.assign.home.y) / 2 }], '#c9d3dc', 1.6, 'bar', { edge: false })); return; }
         if (!p.route) { parts.push(path([p.home, { x: p.home.x - 1.6, y: p.home.y * 0.85 }], '#c9d3dc', 1.6, 'bar', { edge: false })); return; }
         const pts = [p.home, ...p.route.filter((w) => w.x != null)];
         parts.push(path(pts, ART_COLORS[i], k === primary ? 3.4 : 2.4, p.route[p.route.length - 1]?.stop ? 'bar' : 'arrow', { cls: k === primary ? 'primary' : '' }));
       });
       for (const k of ['LT', 'LG', 'C', 'RG', 'RT']) if (O[k]) parts.push(path([O[k].home, { x: O[k].home.x - 1.3, y: O[k].home.y }], '#c9d3dc', 1.4, 'bar', { edge: false }));
-      if (O.QB) parts.push(path(lp.play.boot ? [O.QB.home, { x: lp.dropX, y: 1 }, { x: lp.dropX + 2.5, y: (O.TE ? -Math.sign(O.TE.home.y) : 1) * 8 }] : [O.QB.home, { x: lp.dropX, y: O.QB.home.y }], '#ffffff', 1.4, lp.play.boot ? 'arrow' : '', { dash: '3 2', edge: false }));
+      if (lp.trick) trickArt();
+      else if (O.QB) parts.push(path(lp.play.boot ? [O.QB.home, { x: lp.dropX, y: 1 }, { x: lp.dropX + 2.5, y: (O.TE ? -Math.sign(O.TE.home.y) : 1) * 8 }] : [O.QB.home, { x: lp.dropX, y: O.QB.home.y }], '#ffffff', 1.4, lp.play.boot ? 'arrow' : '', { dash: '3 2', edge: false }));
     } else {
       // The carrier's track is the one he runs on the field (see live/runs.js).
       const c = lp.carrier ?? O.RB, hole = lp.holeY ?? 0, dir = lp.play.dir;
@@ -119,7 +121,13 @@ function playArt(lp, side) {
         const d = b.assign;
         parts.push(path([b.home, { x: (b.home.x + d.home.x) / 2 + 0.6, y: (b.home.y + d.home.y) / 2 }], '#c9d3dc', 1.4, 'bar', { edge: false }));
       }
-      if (c && track) parts.push(path([c.home, ...track], '#ffd23f', 3.6, 'arrow', { cls: 'primary' }));
+      // The jet man's motion before the snap, then his track.
+      if (dir === 'jet' && c && c !== O.RB && track) parts.push(zigzag(c.home, { x: c.home.x, y: track[0].y * 1.6 }));
+      if (c && track && dir !== 'jet') parts.push(path([c.home, ...track], '#ffd23f', dir === 'reverse' ? 2 : 3.6, 'arrow', { cls: dir === 'reverse' ? '' : 'primary', dash: dir === 'reverse' ? '4 3' : '' }));
+      if (dir === 'jet' && c && track) parts.push(path([{ x: c.home.x, y: track[0].y * 1.6 }, ...track], '#ffd23f', 3.6, 'arrow', { cls: 'primary' }));
+      // The RPO's bubble: the throw the quarterback can pull it for.
+      for (const k of RECEIVERS) { const p = O[k]; if (p?.role === 'route' && p.route) parts.push(path([p.home, ...p.route.filter((w) => w.x != null)], ART_COLORS[RECEIVERS.indexOf(k)], 2.4, p.route[p.route.length - 1]?.stop ? 'bar' : 'arrow')); }
+      if (lp.trick) trickArt();
       // The toss: the pitch out to the back.
       if (dir === 'toss' && O.QB && track) parts.push(path([O.QB.home, track[0]], '#ffd23f', 1.4, '', { dash: '3 2', edge: false }));
       // Read option: the give (solid) and the keep around the unblocked end (dashed).
@@ -129,6 +137,9 @@ function playArt(lp, side) {
       }
     }
   } else {
+    defenseArt();
+  }
+  function defenseArt() {
     for (const p of Object.values(D)) {
       if (p.zone) {
         const z = p.zone, deep = z.x >= 15, col = deep ? '#4fc3f7' : '#ffd23f';
@@ -139,6 +150,31 @@ function playArt(lp, side) {
         const blitz = !['LE', 'DE', 'DT1', 'DT2'].includes(p.slot);
         parts.push(path([p.home, { x: -3, y: p.home.y * 0.45 }], blitz ? '#ff5a4f' : '#e7b7b0', blitz ? 2.6 : 1.6, 'arrow', { edge: blitz }));
       }
+    }
+  }
+  // A trick play's exchanges: the fake in gold dashes, the ball's real path in solid gold, the
+  // throw's launch point, and the quarterback's own route when he becomes the receiver.
+  function trickArt() {
+    const T = lp.trick, s = T.s ?? 1, qb = O.QB, rb = O.RB, te = O.TE;
+    const gold = '#ffd23f';
+    const dash = (pts, end = '') => parts.push(path(pts, gold, 1.6, end, { dash: '3 2', edge: false }));
+    const solid = (pts, end = 'arrow', w = 3) => parts.push(path(pts, gold, w, end, { cls: 'primary' }));
+    if (T.kind === 'flea' && qb && rb) {
+      solid([rb.home, T.mesh, T.press], 'bar', 2.4);
+      dash([qb.home, { x: T.mesh.x + 0.5, y: T.mesh.y * 0.4 }]);
+      dash([T.press, { x: -8, y: -s * 0.4 }], 'arrow');
+    } else if (T.kind === 'hbpass' && qb && rb) {
+      dash([qb.home, { x: -5, y: s * 4.8 }]);
+      solid([rb.home, { x: -5, y: s * 4.8 }, { x: -4.4, y: s * 9 }], 'bar', 2.4);
+      parts.push(path([qb.home, { x: qb.home.x - 0.5, y: -s * 5 }, { x: 2.5, y: -s * 11 }, { x: 12, y: -s * 13 }], ART_COLORS[4], 2.2, 'arrow', { dash: '4 2' }));
+    } else if (T.kind === 'philly' && qb && rb && te) {
+      dash([{ x: 0, y: 0 }, rb.home]);
+      solid([rb.home, { x: -5.3, y: s * 3 }], 'bar', 2.4);
+      solid([te.home, { x: te.home.x - 1.5, y: te.home.y * 0.8 }, { x: -4.6, y: s * 2.4 }, { x: -6.2, y: -s * 2.5 }], 'bar', 2.4);
+      parts.push(path([qb.home, { x: -1.6, y: -s * 4.5 }, { x: 1.5, y: -s * 7 }, { x: 4, y: -s * 10 }, { x: 12, y: -s * 11 }], ART_COLORS[3], 3.2, 'arrow', { cls: 'primary' }));
+    } else if (T.kind === 'reverse' && T.man && rb) {
+      const w = T.man, H = T.holeY;
+      solid([w.home, { x: -4.4, y: s * 3 }, { x: -3.2, y: -s * 1 }, { x: -1.8, y: -s * 6.5 }, { x: 0.6, y: H }, { x: 6, y: H }], 'arrow', 3.6);
     }
   }
   // Players: offense as circles, defense as X marks; the side you call is bold, the other faint.

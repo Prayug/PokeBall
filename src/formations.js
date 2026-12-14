@@ -57,12 +57,21 @@ export const PLAY_FORMATION = {
   qb_draw: 'gun_spread', qb_power: 'pistol', read_option: 'pistol',
   bubble: 'gun_trips', stick: 'gun_spread', curl_flat: 'gun_spread', mesh: 'gun_spread', smash: 'gun_spread', dagger: 'gun_trips',
   levels: 'gun_trips', flood: 'singleback', y_cross: 'gun_spread', four_verts: 'gun_spread', pa_boot: 'singleback',
+  jet_sweep: 'gun_spread', rpo_bubble: 'gun_trips', snag: 'gun_spread', drive: 'gun_spread', yankee: 'singleback', post_wheel: 'gun_spread',
+  flea_flicker: 'singleback', hb_pass: 'singleback', philly: 'gun_spread', reverse: 'singleback',
 };
 export function formationsFor(call) {
   if (!PLAY_FORMATION[call]) return [];
   if (call === 'qb_sneak') return ['singleback', 'iform'];
   // The quarterback's own runs and the read come from the shotgun or pistol.
   if (['qb_draw', 'qb_power', 'read_option'].includes(call)) return Object.keys(OFF_FORMATIONS).filter((f) => isGun(f));
+  // The RPO's mesh is a shotgun mesh; the Philly Special snaps the ball past the quarterback to
+  // the back beside him.
+  if (call === 'rpo_bubble') return Object.keys(OFF_FORMATIONS).filter((f) => isGun(f));
+  if (call === 'philly') return ['gun_spread', 'gun_trips'];
+  // The flea flicker is a handoff from under center; the halfback pass needs the back deep.
+  if (call === 'flea_flicker') return ['singleback', 'iform'];
+  if (call === 'hb_pass') return ['singleback', 'iform', 'pistol'];
   return Object.keys(OFF_FORMATIONS);
 }
 export const isGun = (form) => (OFF_FORMATIONS[form]?.qb ?? 0) > 0;
@@ -78,7 +87,7 @@ export const DEF_FORMATIONS = {
   goal: { name: 'Goal Line', short: 'Goal line' },
 };
 export const CALL_FRONT = { base: '43', run_blitz: '43', cover3: '43', pass_blitz: 'nickel', cover2: 'nickel', man_press: 'nickel', prevent: 'nickel', goal_line: 'goal',
-  cover1_robber: '43', cover2_man: 'nickel', tampa2: '43', cover4: 'nickel', mug: '43', nickel_blitz: 'nickel', fire_zone: '43', cover0: 'nickel' };
+  cover1_robber: '43', cover2_man: 'nickel', tampa2: '43', cover4: 'nickel', mug: '43', nickel_blitz: 'nickel', fire_zone: '43', cover0: 'nickel', cover6: 'nickel', creeper: '43' };
 // Position names the formation gives each roster slot (shown in the tactical camera).
 export function positionName(lp, p) {
   if (p.side === 'off') return p.slot === 'TE' && lp.formation === 'iform' ? 'FB' : p.slot.replace(/\d$/, '');

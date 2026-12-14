@@ -47,6 +47,19 @@ export const OFF_PLAYS = {
   post: { name: 'Deep Post', kind: 'pass', depth: 'deep', air: [14, 25], targets: { WR1: 0.45, WR2: 0.4, WR3: 0.15 }, blurb: 'Beat the safety to the middle' },
   pa_boot: { name: 'PA Bootleg', kind: 'pass', depth: 'mid', pa: true, boot: true, air: [3, 18], sim: 'pa_deep', targets: { TE: 0.4, WR2: 0.35, RB: 0.25 }, blurb: 'Fake the run, QB rolls out' },
   pa_deep: { name: 'PA Shot', kind: 'pass', depth: 'deep', pa: true, air: [18, 34], targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Sell the run, go long' },
+  // Concepts straight out of real playbooks.
+  jet_sweep: { name: 'Jet Sweep', kind: 'run', dir: 'jet', sim: 'outside_run', blurb: 'Slot flies across, takes it on the run to the edge' },
+  rpo_bubble: { name: 'Zone RPO', kind: 'run', dir: 'inside', rpo: 'bubble', sim: 'inside_run', blurb: 'Inside zone or the bubble: the QB reads the overhang' },
+  snag: { name: 'Snag', kind: 'pass', depth: 'short', air: [3, 9], sim: 'slant', targets: { WR1: 0.4, WR3: 0.3, RB: 0.3 }, blurb: 'Corner, snag and flat: a triangle on one side' },
+  drive: { name: 'Drive', kind: 'pass', depth: 'mid', air: [4, 14], sim: 'curl', targets: { WR3: 0.4, WR1: 0.35, TE: 0.25 }, blurb: 'Shallow cross under a 12-yard dig' },
+  yankee: { name: 'PA Yankee', kind: 'pass', depth: 'deep', pa: true, air: [16, 30], sim: 'pa_deep', targets: { WR1: 0.5, WR2: 0.4, RB: 0.1 }, blurb: 'Max protect play-action: deep post over a deep crosser' },
+  post_wheel: { name: 'Post Wheel', kind: 'pass', depth: 'deep', air: [14, 30], sim: 'post', targets: { RB: 0.4, WR3: 0.4, WR1: 0.2 }, blurb: 'Slot posts, the back wheels up the sideline behind him' },
+  // Trick plays: the defense is sold one thing and gets another. They gash an aggressive call
+  // and blow up against a disciplined one (see TRICK below and live/tricks.js).
+  flea_flicker: { name: 'Flea Flicker', kind: 'pass', depth: 'deep', trick: 'flea', pa: true, air: [20, 38], sim: 'pa_deep', targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Hand off, the back pitches it back, QB goes deep' },
+  hb_pass: { name: 'HB Pass', kind: 'pass', depth: 'deep', trick: 'hbpass', air: [14, 32], sim: 'pa_deep', targets: { WR1: 0.35, WR2: 0.35, TE: 0.2, RB: 0.1 }, blurb: 'Toss sweep, then the back pulls up and throws' },
+  philly: { name: 'Philly Special', kind: 'pass', depth: 'short', trick: 'philly', air: [2, 12], sim: 'slant', targets: { TE: 0.6, WR3: 0.2, WR1: 0.2 }, blurb: 'Direct snap, pitch to the tight end, he throws to the QB' },
+  reverse: { name: 'WR Reverse', kind: 'run', dir: 'reverse', trick: 'reverse', sim: 'outside_run', blurb: 'Sweep one way, the receiver takes it back the other' },
   punt: { name: 'Punt', kind: 'punt', blurb: 'Flip the field' },
   coffin_punt: { name: 'Coffin Corner', kind: 'punt', aim: 'coffin', blurb: 'Shorter, angled out inside the 10' },
   fake_punt: { name: 'Fake Punt', kind: 'punt', fake: true, blurb: 'Punter takes off, needs surprise' },
@@ -83,6 +96,8 @@ export const DEF_PLAYS = {
   nickel_blitz: { name: 'Nickel Blitz', sim: 'pass_blitz', blurb: 'Slot corner off the edge' },
   fire_zone: { name: 'Fire Zone', like: 'cover3', blurb: 'Zone blitz, end drops to the flat' },
   cover0: { name: 'Cover 0', like: 'pass_blitz', blurb: 'Send six, no help deep' },
+  cover6: { name: 'Cover 6', sim: 'cover4', blurb: 'Quarters to the field, Cover 2 to the boundary' },
+  creeper: { name: 'Sim Pressure', sim: 'fire_zone', blurb: 'Four rush, one a backer; the end drops' },
 };
 // The original call the fast simulator (and its tables) resolves a play as.
 export const simOff = (call) => OFF_PLAYS[call]?.sim ?? call;
@@ -783,6 +798,7 @@ export function runPlay(g, offCall, defCall) {
   if (play.kind === 'punt') r = doPunt(g, base);
   else if (play.kind === 'fg') r = doFieldGoal(g, base);
   else if (play.kind === 'spike' || play.kind === 'kneel') r = clockPlay(g, play.kind);
+  else if (play.trick || play.rpo || play.dir === 'jet') r = doTrick(g, offCall, defCall);
   else if (play.kind === 'run') r = doRun(g, simOff(offCall), simDef(defCall), play.qb === true || (play.qb > 0 && chance(g, play.qb)));
   else if (play.kind === 'pass') r = doPass(g, simOff(offCall), simDef(defCall));
   else r = clockPlay(g, 'spike');
@@ -851,6 +867,8 @@ function finishPlay(g, r, base, offCall, defCall, playSecs) {
   const before = { spot: base.spotBefore, down: g.down, toGo: g.toGo, poss: o };
   if (r.special) { before.down = base.down; before.toGo = base.toGo; }
   const ctx = { o, q: g.quarter, clockBefore: g.clock, offCall, defCall };
+  // A trick the defense has now seen: it fools fewer of them the next time this game.
+  if (play?.trick && !r.noPlay) { const T = (g.tricksRun ??= [{}, {}])[o]; T[play.trick] = (T[play.trick] ?? 0) + 1; }
 
   // The play's own seconds. Whether the clock keeps running into the next snap: an
   // incompletion, a score, a change of possession and (late in a half) going out of bounds
@@ -1265,11 +1283,13 @@ const RUN_TACKLERS = {
   trap: { MLB: 4, OLB: 2, DT1: 2, SS: 2, FS: 1 },
 };
 
-function doRun(g, call, defCall, qbRun = false) {
+// mods (trick plays and the jet sweep, see doTrick): carrier, the slot that runs it; lane, added
+// to the run lane; sd, the spread of the outcome; where, how the play-by-play names the run.
+function doRun(g, call, defCall, qbRun = false, mods = {}) {
   const o = g.poss, d = 1 - o;
   const O = (s) => g.teams[o].lineup[s], D = (s) => g.teams[d].lineup[s];
   const dir = OFF_PLAYS[call].dir;
-  const carrier = dir === 'sneak' || qbRun ? O('QB') : O('RB');
+  const carrier = mods.carrier && O(mods.carrier) != null ? O(mods.carrier) : dir === 'sneak' || qbRun ? O('QB') : O('RB');
   const pairs = RUN_PAIRS[dir] ?? RUN_PAIRS.inside;
   let lane = 0, wsum = 0, keyRep = null;
   const extras = [];
@@ -1286,6 +1306,7 @@ function doRun(g, call, defCall, qbRun = false) {
   if (dir === 'draw') lane += { pass_blitz: 6, cover0: 7, fire_zone: 2, prevent: 4, cover2: 2, cover4: 1, run_blitz: -4, goal_line: -3 }[defCall] ?? 0;
   if (dir === 'counter') lane += { run_blitz: 4, pass_blitz: 3, cover0: 3, fire_zone: 2, goal_line: -1, base: -1 }[defCall] ?? 0;
   if (dir === 'trap') lane += { run_blitz: 3, pass_blitz: 4, mug: 3, cover0: 2, nickel_blitz: 2, goal_line: -2, base: -1, tampa2: -1 }[defCall] ?? 0;
+  lane += mods.lane ?? 0;
 
   const power = eff(g, o, carrier, 'str', { run: true }), speed = eff(g, o, carrier, 'spd', { run: true });
   let yards;
@@ -1297,7 +1318,7 @@ function doRun(g, call, defCall, qbRun = false) {
     let sd = 3.0;
     if (dir === 'outside') {
       const edge = (eff(g, d, D('OLB'), 'spd') + eff(g, d, D('CB1'), 'spd')) / 2;
-      mean += (speed - edge) * 0.06 + (speed - 65) * 0.02; sd = 4.3;
+      mean += (speed - edge) * 0.06 + (speed - 65) * 0.02; sd = mods.sd ?? 4.3;
     } else if (dir === 'power') {
       // A downhill run behind the pulling guard: the back's strength counts most.
       mean += (power - 65) * 0.055 + (speed - 65) * 0.01; sd = 3.2;
@@ -1335,7 +1356,7 @@ function doRun(g, call, defCall, qbRun = false) {
   }
   const s = st(g, o, carrier);
   s.ra++; s.ry += Math.min(yards, 100 - g.spot); s.rlong = Math.max(s.rlong, yards);
-  const where = { inside: 'up the middle', outside: chance(g, 0.5) ? 'around the left end' : 'around the right end', draw: 'on the draw', sneak: 'on the sneak', power: 'off tackle', counter: 'on the counter', dive: 'on the dive', trap: 'on the trap' }[dir];
+  const where = mods.where ?? { inside: 'up the middle', outside: chance(g, 0.5) ? 'around the left end' : 'around the right end', draw: 'on the draw', sneak: 'on the sneak', power: 'off tackle', counter: 'on the counter', dive: 'on the dive', trap: 'on the trap' }[dir];
   const gain = yards > 0 ? `for ${yards} yard${yards === 1 ? '' : 's'}` : yards === 0 ? 'for no gain' : `for a loss of ${-yards}`;
   let text = extras.length ? `${nm(carrier)} runs ${where}, ${extras.join(' and ')}. Gain of ${yards}.` : `${nm(carrier)} runs ${where} ${gain}.`;
   const se = keyRep && Math.abs(keyRep.diff) > 12 && (keyRep.diff > 0 ? keyRep.aSE : keyRep.dSE);
@@ -1362,11 +1383,15 @@ function doRun(g, call, defCall, qbRun = false) {
     hit: td ? null : { carrier, tackler } };
 }
 
-function doPass(g, call, defCall) {
+// mods (trick plays, see doTrick): passer, the slot that throws it; targets, who he looks for
+// (the quarterback among them on a Philly Special); sep, added to every receiver's separation;
+// timing, added to how long the rush has to get there.
+function doPass(g, call, defCall, mods = {}) {
   const o = g.poss, d = 1 - o;
   const O = (s) => g.teams[o].lineup[s], D = (s) => g.teams[d].lineup[s];
   const play = OFF_PLAYS[call];
-  const qb = O('QB');
+  const passer = mods.passer && O(mods.passer) != null ? mods.passer : 'QB';
+  const qb = O(passer);
   const blitz = BLITZ[defCall] ?? [];
   const rbBlocks = blitz.length > 0 && call !== 'screen';
   const qs = st(g, o, qb);
@@ -1380,7 +1405,7 @@ function doPass(g, call, defCall) {
   if (blitz.includes('OLB')) reps.push([defCall === 'fire_zone' ? 'RT' : rbBlocks ? 'RB' : null, 'OLB']);
   if (blitz.includes('SS')) reps.push([null, 'SS']);
   let pressure = 0, sacker = null, sackSE = false, pressAbility = false;
-  const timing = (play.pa ? 0.3 : 0) + ({ screen: -1.6, short: -0.6, mid: 0, deep: 0.35 })[depth];
+  const timing = (play.pa ? 0.3 : 0) + ({ screen: -1.6, short: -0.6, mid: 0, deep: 0.35 })[depth] + (mods.timing ?? 0);
   for (const [b, rr] of reps) {
     const rid = D(rr), bid = b ? O(b) : null;
     let p;
@@ -1439,7 +1464,10 @@ function doPass(g, call, defCall) {
     WR1: D('CB1'), WR2: D('CB2'), WR3: D('CB3'), TE: blitz.includes('SS') ? D('FS') : D('SS'),
     RB: defCall === 'fire_zone' ? D('DE') : !blitz.includes('OLB') ? D('OLB') : !blitz.includes('MLB') ? D('MLB') : null,
   };
-  const targets = ['WR1', 'WR2', 'WR3', 'TE', 'RB'].filter((t) => !(t === 'RB' && rbBlocks));
+  // A trick's passer was somebody's man: whoever had him has the quarterback who leaks out.
+  if (passer !== 'QB') man.QB = man[passer] ?? D('OLB');
+  const tw = mods.targets ?? play.targets;
+  const targets = (mods.targets ? Object.keys(mods.targets) : ['WR1', 'WR2', 'WR3', 'TE', 'RB']).filter((t) => t !== passer && O(t) != null && !(t === 'RB' && rbBlocks && passer === 'QB'));
   const deep = depth === 'deep';
   const safetyHelp = defCall === 'cover0' ? 0 : Math.max(0, (eff(g, d, D('FS'), 'cov') - 55) * (['cover2', 'cover4', 'prevent'].includes(defCall) ? 0.2 : 0.12));
   let best = null;
@@ -1462,14 +1490,14 @@ function doPass(g, call, defCall) {
       const R = rep(rid, route, cid, cov);
       sep = R.diff; se = R.aSE;
     }
-    sep += sch[depth];
+    sep += sch[depth] + (mods.sep ?? 0);
     if (play.pa && ['base', 'run_blitz', 'goal_line', 'cover0'].includes(defCall)) sep += 4;
     if (deep) sep -= safetyHelp;
     if (t === 'RB' && depth !== 'screen') sep -= 4;
     sep += 8 * randn(g) - SEP_OFFSET;
     // The chaos floor: now and then somebody blows the coverage, however good he is.
     if (cid != null && chance(g, PARITY.blown)) sep = Math.max(sep, 8);
-    const read = sep + noiseSd * randn(g) + (play.targets[t] ?? 0) * 14;
+    const read = sep + noiseSd * randn(g) + (tw[t] ?? 0) * 14;
     if (!best || read > best.read) best = { t, rid, cid, sep, read, se };
   }
 
@@ -1480,7 +1508,10 @@ function doPass(g, call, defCall) {
   if (depth !== 'screen') air = Math.max(1, air);
   const intimidated = DEF_SLOTS.some((s) => has(D(s), 'intimidate')) && !has(qb, 'clearBody');
   let acc = eff(g, o, qb, 'acc', { deep }) - (intimidated ? 3 : 0) - (g.weather === 'rain' ? 4 : 0);
-  const arm = eff(g, o, qb, 'arm');
+  let arm = eff(g, o, qb, 'arm');
+  // A trick's passer throws to a man the defense left alone: his arm matters less than a
+  // quarterback's would through a tight window (the live field's spread, which this mirrors).
+  if (passer !== 'QB') { acc = 82 - (82 - acc) * 0.2; arm = 80 - (80 - arm) * 0.2; }
   const hands = eff(g, o, tgt, 'hnd', { contested: best.sep < 0 });
   let pc = BASE_CMP[depth] + 0.011 * best.sep + 0.005 * (acc - 82) + 0.003 * (hands - 78);
   if (deep) pc += (arm - 80) * 0.004;
@@ -1563,6 +1594,47 @@ function doPass(g, call, defCall) {
   let text = `${nm(qb)}'s pass for ${nm(tgt)} ${route} ${tipped ? 'is tipped and' : ''} falls incomplete`.replace('  ', ' ');
   if (!tipped && cov != null && chance(g, 0.45)) { st(g, d, cov).pd++; text += `, broken up by ${nm(cov)}`; }
   return { kind: 'pass', yards: 0, carrier: qb, qb, text: text + '.', clockStop: true, incomplete: true, cov, air };
+}
+
+// ---------- trick plays, the RPO and the jet sweep ----------
+// How a defensive call plays misdirection: an aggressive one (pressure, man eyes on the
+// backfield, a loaded box) bites on the fake; a disciplined zone keeps its leverage and its eyes
+// on the receivers, and the trick runs into it.
+export const BITES = {
+  base: 1, cover1_robber: 0.8, cover2_man: 0.3, man_press: 0.5, goal_line: 1.4, run_blitz: 1.6, pass_blitz: 1.2, mug: 1.3,
+  nickel_blitz: 1.1, fire_zone: 0.3, cover0: 1.6, creeper: 0, cover2: -0.4, tampa2: -0.6, cover3: -0.3, cover4: -0.9, cover6: -0.7, prevent: -1.5,
+};
+const TRICK_HEAD = { flea: 'Flea flicker!', hbpass: 'Halfback pass!', philly: 'Philly Special!', reverse: 'Reverse!' };
+function doTrick(g, call, defCall) {
+  const play = OFF_PLAYS[call], def = simDef(defCall);
+  const o = g.poss, L = g.teams[o].lineup;
+  // A defense that has already seen this trick today is waiting for it.
+  const bite = (BITES[defCall] ?? 0) - (g.tricksRun?.[o]?.[play.trick] ?? 0) * 0.9;
+  let r;
+  if (play.rpo) {
+    // The quarterback reads the overhang defender at the mesh: a loaded box (he bites on the
+    // run) means throw the bubble behind him, a light one means hand it off. A sharp
+    // quarterback gets the read right more often.
+    const loaded = bite > 0.5 || (bite > 0 && chance(g, 0.5));
+    const right = chance(g, clamp(0.7 + (eff(g, o, L.QB, 'awr') - 70) * 0.006, 0.55, 0.93));
+    if (loaded === right) r = doPass(g, 'screen', def, { targets: { WR3: 1 }, sep: loaded ? 3 : -3 });
+    else r = doRun(g, 'inside_run', def, false, { lane: loaded ? -2 : 2 });
+  } else if (play.dir === 'jet') {
+    // Speed to the edge before the edge can set: the man coverage chasing the motion is a step late.
+    r = doRun(g, 'outside_run', def, false, { carrier: 'WR3', lane: 1 + bite * 1.5, sd: 4.6, where: 'on the jet sweep' });
+  } else if (play.trick === 'reverse') {
+    // Everyone flows with the first handoff; a defense that stays home gets the reverse man for a loss.
+    r = doRun(g, 'outside_run', def, false, { carrier: 'WR3', lane: 2 + bite * 4.5, sd: 6, where: 'on the reverse' });
+  } else if (play.trick === 'flea') {
+    r = doPass(g, 'pa_deep', def, { sep: 2 + bite * 4, timing: 0.55 });
+  } else if (play.trick === 'hbpass') {
+    r = doPass(g, 'pa_deep', def, { passer: 'RB', targets: { WR1: 0.4, WR2: 0.35, TE: 0.25 }, sep: 8 + bite * 5, timing: 0.25 });
+  } else if (play.trick === 'philly') {
+    r = doPass(g, 'slant', def, { passer: 'TE', targets: { QB: 0.6, WR3: 0.2, WR1: 0.2 }, sep: 2 + bite * 4, timing: 0.3 });
+  } else r = doPass(g, simOff(call), def);
+  const head = TRICK_HEAD[play.trick];
+  if (head && r?.text && !r.turnover && r.kind !== 'sack') r.text = `${head} ${r.text}`;
+  return r;
 }
 
 // ---------- injuries ----------
@@ -1686,19 +1758,39 @@ export function passWeights(g) {
   // The two-minute drill works the sidelines.
   if (aiTempo(g) === 'hurry') { w.out *= 2; w.screen *= 0.5; }
   if (g.toGo > 15) { w.screen *= 0.5; w.slant *= 0.4; }
-  return spread(w, 'pass');
+  spread(w, 'pass');
+  const T = trickWeights(g);
+  w.flea_flicker = T * (1 + Math.max(0, speedEdge) / 30);
+  w.hb_pass = T * 0.6 * (A(o, L.RB, 'arm') >= 60 ? 1.4 : 0.6);
+  // The Philly Special is a goal-line call.
+  w.philly = g.spot >= 88 ? 0.25 : T * 0.25;
+  return w;
+}
+
+// How often the AI reaches into the trick bag: a few times a game, on early downs between the
+// 25s when a busted play does not cost a drive, more for a coach who likes to gamble, never
+// when the down asks for something sure.
+export function trickWeights(g) {
+  const t = g.teams[g.poss];
+  if (g.toGo > 12 || g.down >= 3 || (g.quarter >= 4 && g.clock < 120)) return 0.01;
+  let w = (g.down === 1 ? 0.13 : 0.07) * (g.spot >= 25 && g.spot <= 75 ? 1 : 0.4);
+  if (t.coach === 'airraid' || t.coach === 'speed') w *= 1.4;
+  if (t.coach === 'trench') w *= 0.7;
+  return w;
 }
 
 // The newer plays share the weight of the original play they resolve as, so the AI mixes the
 // whole playbook in the same proportions by kind and depth.
 const SHARE = { bubble: 0.5, stick: 0.8, curl_flat: 0.7, mesh: 0.8, smash: 0.7, dagger: 0.6, levels: 0.6, flood: 0.6, y_cross: 0.7,
   four_verts: 0.7, pa_boot: 1.2, power: 0.8, counter: 0.6, toss: 0.7, dive: 0.6, trap: 0.5, sweep: 0.55,
-  cover1_robber: 0.6, cover2_man: 0.6, tampa2: 0.7, cover4: 0.8, mug: 0.6, nickel_blitz: 0.6, fire_zone: 0.7, cover0: 0.35 };
+  cover1_robber: 0.6, cover2_man: 0.6, tampa2: 0.7, cover4: 0.8, mug: 0.6, nickel_blitz: 0.6, fire_zone: 0.7, cover0: 0.35,
+  jet_sweep: 0.45, rpo_bubble: 0.55, snag: 0.7, drive: 0.7, yankee: 0.6, post_wheel: 0.5, cover6: 0.6, creeper: 0.5 };
 function spread(w, kind) {
   const table = kind === 'def' ? DEF_PLAYS : OFF_PLAYS;
   for (const [k, P] of Object.entries(table)) {
     const base = P.sim ?? P.like;
-    if (!base || w[base] == null || (kind !== 'def' && P.kind !== kind)) continue;
+    // Trick plays get their own small weights (see trickWeights), not a share of a base play's.
+    if (!base || P.trick || w[base] == null || (kind !== 'def' && P.kind !== kind)) continue;
     w[k] = w[base] * (SHARE[k] ?? 0.6);
   }
   return w;
@@ -1717,8 +1809,11 @@ export function runWeights(g) {
   w.qb_draw = Math.max(0.05, 0.25 * legs) * (g.toGo >= 6 ? 1.4 : 0.8);
   w.qb_power = Math.max(0.05, 0.3 * legs) * (g.toGo <= 3 ? 1.5 : 1);
   w.read_option = Math.max(0.1, 0.45 * legs + 0.1);
-  if (g.toGo <= 2) { w.dive = (w.dive ?? 0) * 1.6; w.power = (w.power ?? 0) * 1.4; }
+  if (g.toGo <= 2) { w.dive = (w.dive ?? 0) * 1.6; w.power = (w.power ?? 0) * 1.4; w.jet_sweep = (w.jet_sweep ?? 0) * 0.6; }
   if (g.toGo >= 7) w.toss = (w.toss ?? 0) * 1.2;
+  // The jet sweep wants a fast slot.
+  w.jet_sweep = (w.jet_sweep ?? 0) * clamp(1 + (A(o, L.WR3, 'spd') - 75) / 30, 0.4, 1.8);
+  w.reverse = trickWeights(g) * 0.8;
   return w;
 }
 

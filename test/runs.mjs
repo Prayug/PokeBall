@@ -47,8 +47,9 @@ for (const call of runs) {
     R.n++;
     if (lp.cut) R.reads[lp.cut] = (R.reads[lp.cut] ?? 0) + 1;
     R.yds.push(lp.result?.yards ?? 0);
-    // A read option kept by the quarterback goes the other way by design.
-    const want = lp.kept ? -side : side;
+    // A read option kept by the quarterback, and a reverse (the back fakes to the called side,
+    // the receiver brings it back), go the other way by design.
+    const want = lp.kept || call === 'reverse' ? -side : side;
     if (crossed) {
       R.cross.push(crossed.y * want); R.when.push(crossed.t);
       // Through its hole (an A-gap run hits right next to the center), on its side, or a cutback it read.
@@ -69,7 +70,9 @@ console.log('checks');
 for (const R of rows) {
   check(R.flip[0] === R.flip[1], `${R.call} runs to the side it is called to (${R.flip.join(' left / ')} right)`);
   // The QB draw and the read keep are reads by the quarterback; everything else goes where it was drawn.
-  const floor = ['qb_draw', 'read_option'].includes(R.call) ? 0.35 : 0.55;
+  // A reverse is boom or bust: when the backside stays home it is often run down behind the
+  // line and never crosses it at all.
+  const floor = ['qb_draw', 'read_option'].includes(R.call) ? 0.35 : R.call === 'reverse' ? 0.45 : 0.55;
   check(R.called / R.n >= floor, `${R.call} hits its own side (or its cutback) on ${(100 * R.called / R.n).toFixed(0)}% of snaps (limit ${Math.round(floor * 100)}%)`);
   check(mean(R.yds) >= 1.5, `${R.call} gains ${mean(R.yds).toFixed(1)} yd a carry (limit 1.5)`);
 }
@@ -85,10 +88,11 @@ if (!ONLY) {
   check(mean(all) > 3 && mean(all) < 7, `designed runs average ${mean(all).toFixed(1)} yd (3 to 7)`);
 }
 
-// The flip at the line mirrors the run: the side, the track and the pullers.
+// The flip at the line mirrors the run: the side, the track and the pullers. (A jet sweep
+// can't be flipped: the motion has already committed it to a side.)
 {
   let ok = 0, n = 0;
-  for (const call of runs.filter((c) => OFF_PLAYS[c].dir !== 'sneak')) {
+  for (const call of runs.filter((c) => OFF_PLAYS[c].dir !== 'sneak' && OFF_PLAYS[c].dir !== 'jet')) {
     const g = game(n, 777 + n);
     const lp = createLivePlay(g, call, 'base', { userSide: g.poss });
     lp.set = true;

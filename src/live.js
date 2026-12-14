@@ -18,6 +18,7 @@ import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, l
 import { atSnap, shiftStep } from './live/presnap.js';
 import { aiSide, conceptOf, defaultSide, designedWant, meshPoint, runnerWant, setupRun } from './live/runs.js';
 import { XP_SPOT, kickStep, kickWant, liveKick, returnerCall, setupKick } from './live/kicks.js';
+import { rpoRead, setupTrick, trickRead, trickStep, trickWant } from './live/tricks.js';
 import { preSnapFoul } from './penalties.js';
 export { dist, DT, event, finish, GRAVITY, isManual, kin, len, mustGain, note, passBlockWant, perceive, RECEIVERS, seek, separate, setCarrier, sgn, SIDE, slowDown, steer, sticks, traitNotes, unengage } from './live/core.js';
 export { DEF_SCHEMES } from './live/defense.js';
@@ -106,6 +107,7 @@ export function createLivePlay(g, offCall, defCall, opts = {}) {
     lp.formationIssues = validateFormation(lp);
   }
   if (opts.from) walkIn(lp, opts.from);
+  startJet(lp);
   // The returner and the punter come on from the sideline straight to their spots (on a
   // kickoff, everyone far from his spot does).
   if (lp.kick && opts.from) for (const p of lp.kick.ko ? lp.players : [lp.kick.returner, lp.kicker]) if (p && dist(p, p.home) > 12) { p.x = p.home.x; p.y = p.home.y; }
@@ -174,7 +176,7 @@ function makePlayer(g, ti, side, slot, id, lp) {
 
 function setupOffense(lp) {
   const O = lp.off, play = lp.play;
-  const rbBlocks = lp.blitz.length > 0 && lp.offCall !== 'screen';
+  const rbBlocks = lp.blitz.length > 0 && lp.offCall !== 'screen' && !play.trick;
   for (const k of ['LT', 'LG', 'C', 'RG', 'RT']) if (O[k]) O[k].role = lp.kind === 'run' ? 'runblock' : 'passblock';
   if (lp.kind === 'run') { setupRun(lp); return; }
   const routes = PLAY_ROUTES[lp.offCall];
@@ -182,8 +184,9 @@ function setupOffense(lp) {
     const p = O[k];
     if (!p) continue;
     let r = routes[k];
-    if (k === 'RB' && rbBlocks) r = 'block';
+    if (k === 'RB' && rbBlocks && r !== 'trick') r = 'block';
     if (r === 'block') { p.role = 'passblock'; continue; }
+    if (r === 'trick') { p.role = 'trick'; continue; }
     if (r === 'stalk') {
       // Block the man over him for the screen.
       p.role = 'stalk';
@@ -200,6 +203,7 @@ function setupOffense(lp) {
   lp.dropX = DROP[lp.depth] + (play.pa ? -0.5 : 0);
   lp.readAt = READ_AT[lp.depth] + (play.pa ? 0.45 : 0);
   lp.eligible = RECEIVERS.filter((k) => O[k] && O[k].role === 'route');
+  if (play.trick) setupTrick(lp);
 }
 
 // The formation check run before every snap. Returns the list of problems (empty when the
@@ -295,12 +299,33 @@ function lineUp(lp) {
   if (done || lp.setT > 7 || (rush && lp.setT - lp.hurry > 1.1)) {
     for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; p.vx = 0; p.vy = 0; p.fx = p.side === 'off' ? 1 : -1; p.fy = 0; }
     lp.set = true;
+    startJet(lp);
   }
+}
+// A jet sweep: once the offense is set, the jet man goes in motion, and the ball is snapped as
+// he gets to the tackle box (see jetMotion).
+function startJet(lp) {
+  const j = lp.kind === 'run' && lp.play.dir === 'jet' && lp.carrier && lp.carrier !== lp.off.RB ? lp.carrier : null;
+  if (j && !lp.jetMotion && lp.set) { lp.jetMotion = { j, y0: j.y, t: 0, to: { x: j.x, y: -lp.runSide * 4.6 } }; lp.set = false; }
+}
+// Jet motion: the jet man sprints flat toward the ball before the snap; the offense is set (and
+// the snap goes) the moment he reaches the tackle box, so he takes the handoff at full speed.
+function jetMotion(lp) {
+  const M = lp.jetMotion, j = M.j;
+  M.t += DT; lp.setT += DT;
+  const dy = M.to.y - j.y;
+  j.want = { vx: (M.to.x - j.x) * 2, vy: sgn(dy) * j.top };
+  kin(j, j.want.vx, j.want.vy, j.top, DT);
+  j.fx = 0; j.fy = sgn(dy);
+  if (dy * lp.runSide <= 0.4 || M.t > 2.5) { M.done = true; lp.set = true; }
 }
 
 // ---------- main step ----------
 export function snap(lp) {
   if (lp.phase !== 'pre') return;
+  // A jet sweep snapped before a single frame of its motion (a headless caller, a test): run the
+  // motion out now, so the play starts the way it always does.
+  if (lp.jetMotion && !lp.jetMotion.done && lp.jetMotion.t === 0) while (!lp.jetMotion.done) jetMotion(lp);
   // Still walking up to the line: snap as soon as everyone is set.
   if (!lp.set) { lp.snapQueued = true; return; }
   lp.phase = 'live';
@@ -359,7 +384,8 @@ export function step(lp, input = null) {
   const b = lp.ball; b.px = b.x; b.py = b.y; b.pz = b.z;
   if (lp.phase === 'pre') {
     animIdle(lp, DT);
-    lineUp(lp);
+    if (lp.jetMotion && !lp.jetMotion.done) jetMotion(lp);
+    else lineUp(lp);
     shiftStep(lp);
     for (const p of lp.players) { orient(lp, p); classify(lp, p); }
     if (lp.set && lp.snapQueued) snap(lp);
@@ -385,10 +411,14 @@ export function step(lp, input = null) {
   // Player two's input rides along on player one's as input.p2.
   if (input?.p2 && lp.p2) { swapPads(lp); try { applyInput(lp, input.p2); } finally { swapPads(lp); } }
 
+  // Trick plays run their own exchanges until the trick is done (live/tricks.js).
+  if (lp.trick && !lp.trick.done) trickStep(lp);
   // Run play handoff: the exchange starts when the quarterback and the back actually meet.
   if (lp.kind === 'run' && !lp.carrierSet && lp.t >= lp.handAt && qbHas(lp)) {
     const rb = lp.carrier, qb = lp.off.QB;
     if (lp.qbRun) setCarrier(lp, qb);
+    // The RPO: at the mesh the quarterback reads the overhang and gives or throws the bubble.
+    else if (lp.play.rpo && !lp.rpo && rb && dist(rb, qb) < rb.r + qb.r + 0.75 && rpoRead(lp)) { /* thrown */ }
     else if (lp.play.dir === 'read' && rb && dist(rb, qb) < rb.r + qb.r + 0.9) {
       // Pull it if the end crashed down on the back, give it if he stayed home.
       const e = lp.readEnd;
@@ -409,6 +439,7 @@ export function step(lp, input = null) {
   }
   // AI quarterback, then the throwing motion
   if (lp.kind === 'pass' && !lp.thrown && !lp.windup) coverageRead(lp);
+  if (lp.trick?.primary) trickRead(lp);
   if (lp.kind === 'pass' && !lp.thrown && !lp.windup && lp.qbState !== 'done') qbBrain(lp);
   windup(lp);
 
@@ -571,6 +602,8 @@ function applyInput(lp, inp) {
   // A called run: the handoff (or the quarterback's own run) happens on its own; the stick
   // takes over once someone is carrying it.
   if (lp.kind === 'run' && !lp.carrierSet && c === lp.off.QB) { inp = { ...inp, mx: 0, my: 0 }; lp.manual = false; }
+  // A trick play steers its own men until the ball has declared itself.
+  if (lp.trick && !lp.trick.done && c.side === 'off') { inp = { ...inp, mx: 0, my: 0, juke: false, spin: false, truck: false }; lp.manual = false; }
   if (lp.handoverLock) { if (mag <= 0.1) lp.handoverLock = false; else inp = { ...inp, mx: 0, my: 0 }; }
   if (!lp.handoverLock && len(inp.mx ?? 0, inp.my ?? 0) > 0.1) lp.manual = true;
   c.input = { mx: mag > 0.1 ? inp.mx / Math.max(1, mag) : 0, my: mag > 0.1 ? inp.my / Math.max(1, mag) : 0, sprint: !!inp.sprint };
@@ -644,7 +677,8 @@ function think(lp, p) {
       // He opens quickly, out of the way of anyone pulling behind the line.
       return seek(p, lp.carrierSet ? { x: -6.5, y: -lp.holeY * 0.3 } : meshPoint(lp), 0.9);
     }
-    case 'fake': return seek(p, { x: -7, y: -sgn(lp.holeY) * 4 }, 0.5);
+    case 'fake': return seek(p, { x: -7, y: -sgn(lp.holeY ?? 1) * 4 }, 0.5);
+    case 'trick': if (!trickWant(lp, p)) seek(p, p, 0.2); return;
     case 'trail':
       // Jog after the play well behind the ball, in case it turns into a return.
       if (!c) return seek(p, { x: p.x, y: p.y }, 0.2);
@@ -692,6 +726,7 @@ function manualWant(lp, p) {
 
 function qbMove(lp, p) {
   if (lp.qbState === 'run') return carrierWant(lp, p);
+  if (lp.trick && trickWant(lp, p)) return;
   const pa = lp.play.pa && lp.t < 0.7;
   const target = { x: lp.dropX, y: pa ? 0.8 : 0 };
   // Bootleg: after the fake the quarterback rolls out to the flood side, set to throw on the move.
@@ -765,8 +800,10 @@ function escortWant(lp, p, c) {
 function carrierWant(lp, p) {
   const g = lp.g;
   const fwd = p.side === 'off' ? 1 : -1;
+  // A trick's man with the ball before it is done (the back on a reverse) goes where it wants him.
+  if (lp.trick && !lp.trick.done && trickWant(lp, p)) return;
   // Designed runs follow their concept's track, with its read (see live/runs.js).
-  if (lp.kind === 'run' && (p.slot === 'RB' || (p.slot === 'QB' && (lp.qbRun || lp.kept) && lp.play.dir !== 'sneak')) && designedWant(lp, p)) return;
+  if (lp.kind === 'run' && (p.slot === 'RB' || p.designed || (p.slot === 'QB' && (lp.qbRun || lp.kept) && lp.play.dir !== 'sneak')) && designedWant(lp, p)) return;
   // A fake punt: the up-back gets to the edge first.
   if (lp.fake === 'punt' && p.x < 0.5 && lp.t - (lp.carrierAt ?? 0) < 1.6) return seek(p, { x: 1.5, y: lp.fakeEdge * 9 }, 1, 0.05);
   // The sneak: straight ahead behind the center, leaning a half step to the softer A gap. The
