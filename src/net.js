@@ -179,6 +179,16 @@ export function join(code, name) {
   name = name || myName();
   begin(saved ? { t: 'resume', code, token: saved.token, name } : { t: 'join', code, name: name || 'Coach' });
 }
+// Find an opponent: the server pairs this page with the next coach who asks, in a head-to-head
+// draft room. Until then the page waits on the home screen; Cancel (leave) takes it out of line.
+export function seek() {
+  begin({ t: 'seek', name: myName() || 'Coach' });
+  // No server to ask (a file:// page with no ?server=): the reason stays up instead.
+  if (S.netMsg && S.netMsg !== 'Connecting…') { wanted = null; ui.render(); return; }
+  S.netSeeking = { at: Date.now() };
+  S.netMsg = '';
+  ui.render();
+}
 function begin(msg) {
   // A new room: drop any old one first.
   if (seat && (msg.t === 'create' || msg.code !== seat.code)) leave({ keepScreen: true });
@@ -213,6 +223,7 @@ export function leave({ keepScreen = false } = {}) {
   S.net = null;
   S.netMsg = '';
   S.netDown = false;
+  S.netSeeking = null;
   if (S.gameMeta?.online) { S.game = null; S.gameMeta = null; }
   // The online league was the server's; the local slots are untouched.
   if (wasLeague) S.league = null;
@@ -237,6 +248,12 @@ function handle(msg) {
     ui.render();
     return;
   }
+  if (msg.t === 'seeking') {
+    S.netSeeking = { at: S.netSeeking?.at ?? Date.now() };
+    if (S.netMsg === 'Connecting…') S.netMsg = '';
+    ui.render();
+    return;
+  }
   if (msg.t === 'pong') {
     if (S.net) S.net.ping = Math.max(0, Math.round(performance.now() - msg.n));
     const el = document.getElementById('net-ping');
@@ -245,6 +262,7 @@ function handle(msg) {
   }
   if (msg.t === 'hello' || msg.t === 'state') {
     if (msg.t === 'hello') {
+      S.netSeeking = null;
       if (msg.token) token = msg.token;
       seat = { code: msg.code, mode: msg.mode };
       keepSeat(msg.code, msg.mode, token);

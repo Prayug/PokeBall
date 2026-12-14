@@ -291,6 +291,7 @@ function quickHtml() {
       <button class="qp-tile" data-act="tutorial"><b>Practice the controls</b><span>Six short drills on the field: call and snap, run, throw, switch, tackle and special moves.</span></button>
     </div>
     <h3 class="mp-sub">Online</h3>
+    ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : `<button class="qp-tile wide" data-act="onlineseek"><b>Find an opponent</b><span>1v1 online: the server pairs you with another coach, you both draft a team head to head, then play each other with it.</span></button>`}
     <div class="qp-online">
       <button class="btn" data-act="onlinequick">Quick match online</button>
       <button class="btn" data-act="onlineh2h" title="You and a friend draft against each other, then play">Head-to-head draft</button>
