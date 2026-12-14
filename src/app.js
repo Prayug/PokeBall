@@ -28,7 +28,7 @@ import { autoAdvance, doCall, renderGame, setDifficulty, setMode, startGame, tog
 import { applyDifficulty } from './difficulty.js';
 import { L3, clearInput, closeHelp, doSnap, ensureStage, fitStage, mountStage, onKey, presnapAct, recall, resetBetweenGames, setCamera, setDebug, stage, startReplay, syncOverlays, toggleDetails, userChallenge } from './screens/live3d.js';
 import { renderLobby } from './screens/lobby.js';
-import { bindUI, create as netCreate, join as netJoin, joinFromHash, leave as netLeave, roomLink, send as netSend, setName as netSetName } from './net.js';
+import { bindUI, create as netCreate, join as netJoin, joinFromHash, leave as netLeave, roomLink, seek as netSeek, send as netSend, setName as netSetName } from './net.js';
 import { openFilm } from './screens/film.js';
 import { csBack, csBook, csMove, csOpen } from './screens/callsheet.js';
 import { beginTutorial, endTutorial, restartTutorial, skipExercise } from './screens/tutorial.js';
@@ -118,6 +118,8 @@ function onClick(e) {
     case 'onlinesim': netSend({ t: 'sim' }); break;
     case 'onlinesimmine': netSend({ t: 'simmine' }); break;
     case 'onlineh2h': netCreate('league', { ...setupFromForm(), h2h: true }); break;
+    case 'onlineseek': netSeek(); break;
+    case 'onlineunseek': netLeave(); break;
     case 'startdraft': netSend({ t: 'startdraft' }); break;
     case 'onlineautodraft': netSend({ t: 'autodraft', on: !S.net?.autoDraft }); break;
     case 'setname': netSetName(document.getElementById('net-name')?.value); el.textContent = 'Saved'; break;

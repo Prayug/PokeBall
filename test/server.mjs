@@ -362,6 +362,52 @@ try {
   check((hroom.league.online.h2hResults || []).length === 1 && hroom.league.phase === 'grades', 'the result is kept and they can play again');
   h1.close(); h2.close();
 
+  // ---------- matchmaking: two strangers ask the server for an opponent ----------
+  const s1 = client('seeker one'), s2 = client('seeker two'), s3 = client('seeker who cancels');
+  await s1.open(); await s2.open(); await s3.open();
+  s3.send({ t: 'seek', name: 'Quitter' });
+  await s3.wait((m) => m.t === 'seeking');
+  s3.send({ t: 'unseek' });
+  await s3.wait((m) => m.t === 'unseeking');
+  const roomsBefore = rooms.size;
+  s1.send({ t: 'seek', name: 'Misty' });
+  await s1.wait((m) => m.t === 'seeking');
+  check(rooms.size === roomsBefore, 'a coach waiting alone opens no room');
+  s2.send({ t: 'seek', name: 'Brock' });
+  const m1 = await s1.wait((m) => m.t === 'hello');
+  const m2 = await s2.wait((m) => m.t === 'hello');
+  check(m1.code === m2.code && m1.h2h, `the two coaches who asked are paired in one head-to-head room (${m1.code}, ${m2.code})`);
+  check(m1.yourTeam === 0 && m2.yourTeam === 1, `the coach who waited longest is team 0 (${m1.yourTeam}, ${m2.yourTeam})`);
+  check(!s3.latest('hello'), 'the coach who cancelled was not paired');
+  const mroom = rooms.get(m1.code);
+  check(mroom.league.online.started && mroom.league.phase === 'draft', 'the matched draft starts at once');
+  const mv = await s2.wait((m) => m.t === 'league' && m.league?.teams?.[0]?.coachName === 'Misty');
+  check(mv.league.teams[1].user && mv.league.teams[1].coachName === 'Brock', 'each coach sees their own team and the other coach by name');
+  s1.send({ t: 'autodraft', on: true }); s2.send({ t: 'autodraft', on: true });
+  const d3 = Date.now() + 60000;
+  while (mroom.league.phase === 'draft' && Date.now() < d3) await sleep(50);
+  check(mroom.league.phase === 'grades', 'the matched draft finished');
+  s1.send({ t: 'readygame' }); s2.send({ t: 'readygame' });
+  await s2.wait((m) => m.t === 'game' && m.g);
+  check(mroom.tables.size === 1, 'the two strangers play each other with the teams they drafted');
+  const mg = [...mroom.tables.values()][0].g;
+  check(mg.teams.some((t) => t.name === mroom.league.teams[0].name) && mg.teams.some((t) => t.name === mroom.league.teams[1].name), 'the game uses the two drafted teams');
+  finishTables(mroom);
+  await s1.wait((m) => m.t === 'game' && m.phase === 'final');
+  await sleep(100);
+  check((mroom.league.online.h2hResults || []).length === 1, 'the matched result is kept');
+  // A seeker who drops off the line before anyone comes is not paired with the next coach.
+  const s4 = client('seeker who drops'), s5 = client('seeker after');
+  await s4.open(); await s5.open();
+  s4.send({ t: 'seek', name: 'Gone' });
+  await s4.wait((m) => m.t === 'seeking');
+  s4.close();
+  await sleep(100);
+  s5.send({ t: 'seek', name: 'Erika' });
+  await s5.wait((m) => m.t === 'seeking');
+  check(!s5.latest('hello'), 'a seeker who closed the page is taken out of line');
+  s1.close(); s2.close(); s3.close(); s5.close();
+
   // ---------- restart ----------
   const code = lh.code;
   host.close(); friend.close();
