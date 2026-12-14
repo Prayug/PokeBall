@@ -246,6 +246,15 @@ export function slowDown(p, dt, k = 6) {
   if (!p.eng) integrate(p, dt);
 }
 
+// The same bleeding off of speed for a player still waiting to react (or down on the turf) in
+// the thinking pass: his speed fades and that is what he wants, and move() carries him once.
+// (slowDown() here would move him too, and move() again: twice his speed for the whole beat.)
+export function coast(p, dt, k = 6) {
+  const f = Math.max(0, 1 - k * dt);
+  p.vx *= f; p.vy *= f;
+  p.want = { vx: p.vx, vy: p.vy };
+}
+
 // Bodies don't pass through each other: overlapping capsules are pushed apart until they
 // just touch. Ball carriers and engaged blockers hold their ground and the other one gives;
 // when both hold, both give. Contact itself (blocks, tackles) happens at the capsule edge.
@@ -287,8 +296,8 @@ export function separate(lp, passes = 2) {
         if (pa || pb) {
           const P = pa ? a : b, O = pa ? b : a, s = pa ? 1 : -1;
           const [lx, ly] = aside(lp, P, O, ux * s, uy * s);
-          P.x -= ux * s * over * 0.1; P.y -= uy * s * over * 0.1;
-          O.x += lx * over * 0.95; O.y += ly * over * 0.95;
+          shove(lp, P, -ux * s * over * 0.1, -uy * s * over * 0.1);
+          shove(lp, O, lx * over * 0.95, ly * over * 0.95);
           slide(O, -lx, -ly);
           continue;
         }
@@ -297,8 +306,8 @@ export function separate(lp, passes = 2) {
         // off the contact instead of being stopped by it.
         const route = (p) => p.role === 'route' && !lp.thrown && !lp.carrierSet;
         if (a.side !== b.side && !a.eng && !b.eng && (route(a) || route(b))) ka = route(a) ? 0.3 : 0.7;
-        a.x -= ux * over * ka; a.y -= uy * over * ka;
-        b.x += ux * over * (1 - ka); b.y += uy * over * (1 - ka);
+        shove(lp, a, -ux * over * ka, -uy * over * ka);
+        shove(lp, b, ux * over * (1 - ka), uy * over * (1 - ka));
         // A body pressed into another loses the speed it had into it (a free player running
         // into a block slides off it instead of grinding in and being shoved back each step).
         if (!a.eng && !inTackle(lp, a) && ka > 0 && !(mate && a.carrier)) { slide(a, ux, uy, route(a) && b.side !== a.side); touch(lp, a, b, ux, uy); }
@@ -306,6 +315,19 @@ export function separate(lp, passes = 2) {
       }
     }
   }
+}
+
+// How far bodies may be pushed apart in one step: squeezed between two blocks (or into a pile)
+// a body is eased out over a few frames instead of being flung clear in one, which would read
+// as a teleport. (About 13 yards a second: faster than anyone runs, slower than a jump cut.)
+const SHOVE_MAX = 0.22;
+function shove(lp, p, dx, dy) {
+  if (p.shoveF !== lp.frame) { p.shoveF = lp.frame; p.shoveLeft = SHOVE_MAX; }
+  const l = len(dx, dy);
+  if (l < 1e-9 || p.shoveLeft <= 0) return;
+  const k = Math.min(1, p.shoveLeft / l);
+  p.x += dx * k; p.y += dy * k;
+  p.shoveLeft -= l * k;
 }
 
 // p pressed against a body in direction (ux, uy): running into it costs him the speed he had
@@ -442,7 +464,7 @@ export function noPush(p, r) {
   w.vx -= nx * rel * k; w.vy -= ny * rel * k;
 }
 
-export function unengage(p) { const q = p.eng; if (q) { q.eng = null; q.shed = null; } p.eng = null; p.shed = null; }
+export function unengage(p) { const q = p.eng; if (q) { q.eng = null; q.shed = null; q.hit = null; } p.eng = null; p.shed = null; p.hit = null; }
 
 // Notes for the traits that acted at a hook (quiet ones only when the caller says so).
 export function traitNotes(lp, T, ctx, who, decided = false) {

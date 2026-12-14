@@ -7,7 +7,7 @@
 import { chance, clamp, eff, fgOdds, onsideLean, onsideOdds, randn, specialist, xpOdds } from '../engine.js';
 import { PLAYERS } from '../ratings.js';
 import { GRAVITY, SIDE, dist, event, finish, isManual, len, seek, setCarrier, setKickResult, sgn, unengage } from './core.js';
-import { buildRoute, flightAt } from './passing.js';
+import { buildRoute, flightAt, flightVel } from './passing.js';
 
 // A kick ends through the shared finish (core.js), which reads its result here.
 setKickResult(kickResult);
@@ -20,6 +20,7 @@ export const XP_SPOT = 85;
 const CATCH_R = 1.6;     // how far a returner reaches for a punt
 const POST_H = 3.33;     // the crossbar, in yards
 const POST_W = 3.08;     // half the distance between the uprights
+const KICK_DRAG = 0.2;   // how much speed the air takes off a kicked ball, per second
 
 // Line both teams up for the kick. `make` builds a player (live.js makePlayer).
 export function setupKick(lp, make) {
@@ -164,7 +165,9 @@ function kickIt(lp) {
     T = Math.hypot(tx - sx, ty - sy) / (22 + (pw - 60) * 0.08);
   }
   const vz = (zc - z0 + 0.5 * GRAVITY * T * T) / T;
-  K.F = { sx, sy, z0, tx, ty, zc, T, vz, t0: lp.t };
+  // The air slows a kicked ball as it goes (as it does a pass): off the foot on a line, it hangs
+  // at the top and turns over to come down steeper than it went up.
+  K.F = { sx, sy, z0, tx, ty, zc, T, vz, t0: lp.t, drag: KICK_DRAG };
   K.landX = tx;
   K.stage = 'air';
   lp.ball = { state: 'air', holder: null, x: sx, y: sy, z: z0 };
@@ -225,8 +228,8 @@ function throughPosts(lp) {
   const K = lp.kick, F = K.F;
   K.stage = 'done';
   // The ball carries on past the posts as the whistle goes.
-  const e = F.T, vx = (F.tx - F.sx) / F.T, vy = (F.ty - F.sy) / F.T;
-  lp.ball = { state: 'loose', holder: null, x: F.tx, y: F.ty, z: F.zc, vx: vx * 0.9, vy: vy * 0.9, vz: F.vz - GRAVITY * e };
+  const v = flightVel(F, F.T);
+  lp.ball = { state: 'loose', holder: null, x: F.tx, y: F.ty, z: F.zc, vx: v.vx, vy: v.vy, vz: v.vz };
   const good = K.good && F.zc > POST_H && Math.abs(F.ty) < POST_W;
   event(lp, good ? 'fg_good' : 'fg_miss', '', lp.kicker);
   finish(lp, { how: good ? 'fg_good' : 'fg_miss' });
@@ -502,7 +505,7 @@ function koKick(lp) {
   const ty = clamp((7 - (ac - 60) * 0.06) * randn(g), -SIDE + 1, SIDE - 1);
   const T = clamp(3.9 + (pw - 60) * 0.012 + 0.2 * randn(g), 3.3, 4.6);
   const zc = 1.2, vz = (zc - z0 + 0.5 * GRAVITY * T * T) / T;
-  K.F = { sx, sy, z0, tx, ty, zc, T, vz, t0: lp.t };
+  K.F = { sx, sy, z0, tx, ty, zc, T, vz, t0: lp.t, drag: KICK_DRAG };
   K.landX = tx; K.stage = 'air';
   lp.ball = { state: 'air', holder: null, x: sx, y: sy, z: z0 };
   if (lp.user === lp.o) {

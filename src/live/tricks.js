@@ -21,7 +21,7 @@
 // The zone RPO and the jet sweep are not tricks, but their reads live here too: the RPO's
 // quarterback reads the overhang defender at the mesh and throws the bubble or gives.
 import { BITES, chance, clamp } from '../engine.js';
-import { DT, RECEIVERS, dist, event, seek, setCarrier, sgn, slowDown } from './core.js';
+import { DT, RECEIVERS, dist, event, seek, setCarrier, sgn, coast } from './core.js';
 import { startThrow } from './passing.js';
 import { landmarks } from './runs.js';
 
@@ -360,7 +360,7 @@ export function trickCover(lp, p) {
   if ((p.zone && p.zone.x >= 15) || (p.slot === 'FS' && !p.man)) {
     p.biteUntil ??= lp.t + 0.45 + (100 - p.a.awr) * 0.006;
     if (lp.t > p.biteUntil) return false;
-    slowDown(p, DT, 4); p.want = { vx: p.vx * 0.5, vy: p.vy * 0.5 };
+    coast(p, DT, 4); p.want = { vx: p.vx * 0.5, vy: p.vy * 0.5 };
     return true;
   }
   // A corner in man peeks into the backfield for a beat, then turns and runs (a sweep, though,
@@ -368,7 +368,7 @@ export function trickCover(lp, p) {
   if (p.man && ['CB1', 'CB2'].includes(p.slot) && T.kind !== 'hbpass') {
     p.biteUntil ??= lp.t + 0.25 + (100 - p.a.awr) * 0.004;
     if (lp.t > p.biteUntil) return false;
-    slowDown(p, DT, 5); p.want = { vx: p.vx * 0.4, vy: p.vy * 0.4 };
+    coast(p, DT, 5); p.want = { vx: p.vx * 0.4, vy: p.vy * 0.4 };
     return true;
   }
   // Everyone else triggers downhill toward the ball, never through the line.

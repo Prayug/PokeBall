@@ -12,7 +12,7 @@ import { OFF_PLAYS, aiTempo, whistleSeconds, chance, clamp, eff, fumbleCheck, nm
 import { bodyOf } from './body.js';
 import { diffOf, diffUser } from './difficulty.js';
 import { CALL_FRONT, DEF_FORMATIONS, NEUTRAL, OFF_FORMATIONS, PLAY_FORMATION, alignFormation, foot, formationsFor, frontX, isGun, lineX, overlapIssues, resolveSpacing } from './formations.js';
-import { dist, DT, event, finish, inTackle, integrate, isManual, kin, len, note, passBlockWant, pocketSpot, RECEIVERS, seek, SEP_MAX, separate, setCarrier, sgn, SIDE, slide, slowDown, steer, sticks, traitNotes, unengage, giveWay, skirt } from './live/core.js';
+import { dist, DT, event, finish, inTackle, integrate, isManual, kin, len, note, passBlockWant, pocketSpot, RECEIVERS, seek, SEP_MAX, separate, setCarrier, sgn, SIDE, slide, slowDown, coast, steer, sticks, traitNotes, unengage, giveWay, skirt } from './live/core.js';
 import { DEF_SCHEMES, coverWant, pursueWant, rushWant, setupDefense } from './live/defense.js';
 import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, looseBall, qbBrain, releasePoint, routeWant, snapFlight, startJump, startThrow, throwAway, windup } from './live/passing.js';
 import { atSnap, shiftStep } from './live/presnap.js';
@@ -380,6 +380,8 @@ export function playState(lp) {
 function qbHas(lp) { return lp.ball.state === 'held' && lp.ball.holder === lp.off.QB; }
 
 export function step(lp, input = null) {
+  // Steps taken, in every phase (the clock stands still before the snap and after the whistle).
+  lp.frame = (lp.frame ?? 0) + 1;
   // Last step's positions, so the renderer can interpolate between fixed steps.
   for (const p of lp.players) { p.px = p.x; p.py = p.y; p.psp = Math.hypot(p.vx, p.vy); p.pfx = p.fx; p.pfy = p.fy; }
   const b = lp.ball; b.px = b.x; b.py = b.y; b.pz = b.z;
@@ -657,7 +659,7 @@ function think(lp, p) {
   p.aim = null;
   if (p.stun > 0 || inTackle(lp, p)) return;
   // On the turf after a fumble: he stays down.
-  if (p.downed) { slowDown(p, DT, 6); return; }
+  if (p.downed) { coast(p, DT, 6); return; }
   if (isManual(lp, p)) { manualWant(lp, p); return; }
   if (lp.fumble?.state === 'loose') { fumbleWant(lp, p); return; }
   const c = lp.carrierSet ? lp.carrier : null;
@@ -913,6 +915,8 @@ function move(lp, p, dt) {
   }
   if (p.stun > 0) { p.stun -= dt; slowDown(p, dt, 9); return; }
   if (p.eng) return; // engaged players move as a pair in blocks()
+  // Down on the turf: he only slides to a stop (think() bleeds the speed off).
+  if (p.downed) { integrate(p, dt); return; }
   let { vx, vy } = p.want ?? { vx: 0, vy: 0 };
   // Nobody but the ball carrier runs off the field into the bench area.
   // Carrying the ball costs a step and long runs wear the carrier down, while pursuers find
@@ -1019,6 +1023,8 @@ function animIdle(lp, dt) { for (const p of lp.players) p.anim += dt * 2; }
 //   DISENGAGED   just released; the defender cannot be re-blocked for a moment
 // Who wins comes from ratings, type and size: mass moves the pair, agility sheds faster.
 const SHED_T = 0.24;
+const HIT_SOAK = 8;     // how fast a block's fit soaks up the hit (per second)
+const HIT_MAX = 3.5;    // the most of it the pair carries on with (yd/s)
 function blocks(lp) {
   const g = lp.g;
   for (const p of lp.players) {
@@ -1120,6 +1126,13 @@ function blocks(lp) {
       push = -push;
     }
     let vx = ux * push, vy = uy * push * 0.6;
+    // What is left of the momentum they met with (see engage()), from the step after contact
+    // (both already ran this one on their own feet).
+    if (b.hit && b.engT > DT * 1.5) {
+      vx += b.hit.vx; vy += b.hit.vy;
+      const f = Math.exp(-DT * HIT_SOAK); b.hit.vx *= f; b.hit.vy *= f;
+      if (len(b.hit.vx, b.hit.vy) < 0.05) b.hit = null;
+    }
     // Hand fighting: the defender works to one shoulder of the blocker (toward the passer, or
     // the side of the ball on a run) and counters back to the other when it stalls; the blocker
     // mirrors him, so the pair shuffles along the line instead of standing frozen. Quicker feet
@@ -1180,7 +1193,18 @@ function jams(lp) {
   }
 }
 
-function engage(lp, b, d) { b.eng = d; d.eng = b; b.engT = 0; d.engT = 0; chip(lp, b); chip(lp, d); }
+function engage(lp, b, d) {
+  b.eng = d; d.eng = b; b.engT = 0; d.engT = 0; chip(lp, b); chip(lp, d);
+  // The collision: the pair carries on for a moment with the momentum they met with (a big
+  // rusher arriving at full speed knocks a light blocker back a step; a blocker who fires out
+  // into a standing man stands him up), and the fit soaks it up over a fraction of a second.
+  // Some of it is lost in the hit itself (the pads, the hands).
+  const m = b.kg + d.kg;
+  let hx = ((b.kg * b.vx + d.kg * d.vx) / m) * 0.7, hy = ((b.kg * b.vy + d.kg * d.vy) / m) * 0.7;
+  const hl = len(hx, hy);
+  if (hl > HIT_MAX) { hx *= HIT_MAX / hl; hy *= HIT_MAX / hl; }
+  b.hit = { vx: hx, vy: hy };
+}
 
 // Sand chip: contact in a sandstorm wears down anyone the weather does not spare.
 function chip(lp, p) {
@@ -1274,7 +1298,7 @@ function popBall(lp, c, q) {
 }
 
 function fumbleWant(lp, p) {
-  if (p.react > 0) { p.react -= DT; slowDown(p, DT, 2); return; }
+  if (p.react > 0) { p.react -= DT; coast(p, DT, 2); return; }
   // Run to where the ball will be a beat from now (it is still rolling).
   const b = lp.ball, lead = clamp(dist(p, b) / p.top, 0, 0.5);
   seek(p, { x: b.x + b.vx * lead, y: b.y + b.vy * lead }, 1, 0.3);
