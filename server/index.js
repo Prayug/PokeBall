@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addClient, canOpenRoom, createOnlineLeague, createQuick, dropClient, hello, loadLeagues, onMessage, resumeClient, roomCount, rooms, saveAll, sweep, tick } from './sim.js';
+import { addClient, canOpenRoom, createMatchRoom, createOnlineLeague, createQuick, dropClient, hello, loadLeagues, onMessage, resumeClient, roomCount, rooms, saveAll, startDraft, sweep, tick } from './sim.js';
 import { handshake, readFrames, sendFrame, sendText } from './ws.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,7 +37,7 @@ function safeFile(urlPath) {
 function serve(req, res) {
   if (req.url === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, rooms: roomCount(), uptime: Math.round(process.uptime()) }));
+    res.end(JSON.stringify({ ok: true, rooms: roomCount(), seeking: seeking.size, uptime: Math.round(process.uptime()) }));
     return;
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -61,6 +61,26 @@ function serve(req, res) {
 }
 
 const sockets = new Set();
+// Coaches waiting for an opponent, oldest first: each entry seats its own socket once matched.
+const seeking = new Map(); // socket -> { name, seat(room, client) }
+export function seekingCount() { return seeking.size; }
+function seek(socket, name, seat, reply) {
+  if (seeking.has(socket)) return;
+  // The oldest coach still waiting is the opponent.
+  for (const [other, entry] of seeking) {
+    if (other === socket || other.destroyed) { seeking.delete(other); continue; }
+    if (!canOpenRoom()) { reply({ t: 'err', text: 'The server is full right now. Try again in a few minutes.' }); return; }
+    seeking.delete(other);
+    const { room, a, b } = createMatchRoom(entry.name, name);
+    entry.seat(room, a);
+    seat(room, b);
+    // Both are in: the draft starts now (the draft order is drawn, as in any league).
+    startDraft(room, a);
+    return;
+  }
+  seeking.set(socket, { name, seat });
+  reply({ t: 'seeking' });
+}
 
 function attach(socket, req) {
   socket.on('error', () => { /* readFrames' close handler cleans up */ });
@@ -76,6 +96,21 @@ function attach(socket, req) {
   sockets.add(socket);
   let client = null, room = null;
   const reply = (msg) => sendText(socket, msg);
+  // Put this socket in a seat: on create or join, or when matchmaking pairs it with someone.
+  const seat = (r, c) => {
+    room = r;
+    client = c;
+    // Back on a new socket: the old one is stale, so close it without dropping the seat.
+    if (client.socket && client.socket !== socket) {
+      const old = client.socket;
+      client.socket = null;
+      try { old.destroy(); } catch { /* already gone */ }
+    }
+    client.socket = socket;
+    client.online = true;
+    client.send = (s) => sendText(socket, s);
+    hello(room, client);
+  };
   readFrames(socket, (text) => {
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
@@ -83,6 +118,8 @@ function attach(socket, req) {
     try {
       if (!client) {
         if (msg.t === 'ping') { reply({ t: 'pong', n: Number(msg.n) || 0 }); return; }
+        if (msg.t === 'seek') { seek(socket, String(msg.name || 'Coach').slice(0, 22), seat, reply); return; }
+        if (msg.t === 'unseek') { seeking.delete(socket); reply({ t: 'unseeking' }); return; }
         if (msg.t === 'create') {
           if (!canOpenRoom()) { reply({ t: 'err', text: 'The server is full right now. Try again in a few minutes.' }); return; }
           room = msg.mode === 'league' ? createOnlineLeague(msg.setup || {}) : createQuick(msg.name);
@@ -94,16 +131,8 @@ function attach(socket, req) {
           if (!client) client = addClient(room, msg.name);
         } else return;
         if (!client) { reply({ t: 'err', code: 'full', text: 'That room is full.' }); room = null; return; }
-        // Back on a new socket: the old one is stale, so close it without dropping the seat.
-        if (client.socket && client.socket !== socket) {
-          const old = client.socket;
-          client.socket = null;
-          try { old.destroy(); } catch { /* already gone */ }
-        }
-        client.socket = socket;
-        client.online = true;
-        client.send = (s) => sendText(socket, s);
-        hello(room, client);
+        seeking.delete(socket);
+        seat(room, client);
         return;
       }
       onMessage(room, client, msg);
@@ -113,6 +142,7 @@ function attach(socket, req) {
     }
   }, () => {
     sockets.delete(socket);
+    seeking.delete(socket);
     // Only the socket that holds the seat drops it; a stale one closing late does nothing.
     if (client && room && client.socket === socket) {
       client.socket = null;

@@ -30,6 +30,7 @@ const AWAY_PICK_MS = 3_000;
 const WEEKLY_OFFER = 0.5;
 // A quick room nobody is in is closed after this long (a finished one sooner).
 const EMPTY_ROOM_MS = 15 * 60_000;
+const MATCH_ROOM_MS = 6 * 60 * 60_000;
 const MAX_ROOMS = 400;
 export const leagueDir = process.env.POKEBALL_LEAGUES || path.join(process.cwd(), 'data', 'leagues');
 
@@ -138,6 +139,17 @@ export function createOnlineLeague(setup = {}) {
   // The commissioner's team waits for the first connection (index.js adds it right after).
   room.claims[0] = 'host';
   return room;
+}
+// Matchmaking: two coaches who asked the server for an opponent get a head-to-head draft room
+// together, one team each, and the draft starts at once (with the pick clock: they are strangers,
+// so nobody waits a day on a pick). index.js keeps the queue and seats the two sockets.
+export function createMatchRoom(nameA, nameB) {
+  const room = createOnlineLeague({ h2h: true });
+  room.league.online.matched = true;
+  room.league.teams[1].coachName = String(nameB || 'Coach').slice(0, 22);
+  const a = addClient(room, nameA);
+  const b = addClient(room, nameB);
+  return { room, a, b };
 }
 export function saveLeague(room) {
   if (room.mode !== 'league' || !room.league) return;
@@ -811,6 +823,12 @@ export function sweep(now = Date.now()) {
     if (room.clients.some((c) => c.online)) { room.emptyAt = 0; continue; }
     room.emptyAt ||= now;
     if (room.mode === 'quick' && now - room.emptyAt > (room.phase === 'final' ? EMPTY_ROOM_MS / 3 : EMPTY_ROOM_MS)) rooms.delete(k);
+    // A matched room belongs to two strangers: once both have been gone a while it is closed
+    // and its file removed, so the folder does not fill with abandoned drafts.
+    if (room.league?.online?.matched && now - room.emptyAt > MATCH_ROOM_MS) {
+      rooms.delete(k);
+      try { fs.rmSync(path.join(leagueDir, `${k}.json`), { force: true }); } catch { /* already gone */ }
+    }
   }
 }
 
