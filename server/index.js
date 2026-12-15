@@ -82,7 +82,7 @@ function seek(socket, name, seat, reply) {
   reply({ t: 'seeking' });
 }
 
-function attach(socket, req) {
+function attach(socket, req, head) {
   socket.on('error', () => { /* readFrames' close handler cleans up */ });
   const key = req.headers['sec-websocket-key'];
   if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
@@ -90,6 +90,9 @@ function attach(socket, req) {
     return;
   }
   handshake(socket, key);
+  // Bytes that came in with the upgrade request (a proxy or tunnel can send the first frame
+  // in the same packet) are the start of the frame stream, not lost.
+  if (head?.length) socket.unshift(head);
   socket.setNoDelay(true);
   socket.setKeepAlive(true, 15_000);
   socket.seen = Date.now();
@@ -100,11 +103,15 @@ function attach(socket, req) {
   const seat = (r, c) => {
     room = r;
     client = c;
-    // Back on a new socket: the old one is stale, so close it without dropping the seat.
+    // Back on a new socket: the old one is stale, so close it without dropping the seat. It is
+    // told why first: if it is still alive (the same seat open in another tab), it stops there
+    // instead of resuming and taking the seat back, which would bounce the two forever.
     if (client.socket && client.socket !== socket) {
       const old = client.socket;
       client.socket = null;
-      try { old.destroy(); } catch { /* already gone */ }
+      sendText(old, { t: 'err', code: 'taken', text: 'This seat was opened in another tab or window, so this one stepped aside.' });
+      try { old.end(); } catch { /* already gone */ }
+      setTimeout(() => { try { old.destroy(); } catch { /* already gone */ } }, 1000).unref?.();
     }
     client.socket = socket;
     client.online = true;
@@ -154,7 +161,7 @@ function attach(socket, req) {
 export function listen(port = Number(process.env.PORT) || 8787, host = '0.0.0.0') {
   loadLeagues();
   const server = http.createServer(serve);
-  server.on('upgrade', (req, socket) => attach(socket, req));
+  server.on('upgrade', (req, socket, head) => attach(socket, req, head));
   server.on('clientError', (err, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { /* gone */ } });
   const timer = setInterval(() => {
     const now = Date.now();
