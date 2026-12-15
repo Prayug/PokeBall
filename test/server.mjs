@@ -180,6 +180,7 @@ try {
   await b3.wait((m) => m.t === 'hello');
   await sleep(300);
   check(b2.closed, 'the stale socket was closed');
+  check(b2.msgs.some((m) => m.t === 'err' && m.code === 'taken'), 'the stale socket is told its seat was taken, so a live tab stops instead of taking it back');
   check(!a.latest('state').paused, 'a stale socket closing does not pause the game');
   a.send({ t: 'game?' });
   await onePlay(a, b3);
