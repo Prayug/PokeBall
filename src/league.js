@@ -47,7 +47,7 @@ export function makeRng(seed) {
 }
 
 export function createLeague({ teamName = 'Pallet Starters', abbr = 'PAL', rounds = 24, legendaries = false,
-  typeCap = true, numTeams = 8, seed = Date.now(), userColor = '#C8102E', userPick = null, scheme = 'balanced' } = {}) {
+  legendCap = null, typeCap = true, numTeams = 8, seed = Date.now(), userColor = '#C8102E', userPick = null, scheme = 'balanced' } = {}) {
   numTeams = Math.max(2, Math.min(MAX_TEAMS, numTeams));
   // A draft the pool can't fill drops to the shortest full roster (every starting slot).
   if (rounds > maxRounds(numTeams, legendaries)) rounds = SLOT_KEYS.length;
@@ -73,7 +73,7 @@ export function createLeague({ teamName = 'Pallet Starters', abbr = 'PAL', round
     for (const id of row) picks.push({ round: r + 1, team: id, player: null, slot: null });
   }
   return {
-    version: 2, seed, rngState: rng.state(), settings: { rounds, legendaries, typeCap, numTeams, userPick },
+    version: 2, seed, rngState: rng.state(), settings: { rounds, legendaries, legendCap, typeCap, numTeams, userPick },
     teams, divisions: makeDivisions(numTeams), picks, pickIndex: 0, phase: 'draft', week: 0, schedule: [], results: [], playoffs: null, champion: null,
     seasonStats: {}, season: 1, history: [], growth: {}, condition: {}, rookies: [], trade: null, offseason: null,
     injuries: {}, weekly: [],
@@ -211,6 +211,11 @@ export function available(L) {
 // Why a Pokémon can't be drafted by this team right now (or null).
 export function blockReason(L, team, id) {
   const p = PLAYERS[id];
+  // A legendary cap keeps a draft with the whole pool fair: nobody stacks a roster of 99s.
+  const cap = L.settings.legendCap;
+  if (cap != null && p.legendary && team.roster.filter((x) => PLAYERS[x].legendary).length >= cap) {
+    return `Already ${cap} legendaries (the cap)`;
+  }
   if (L.settings.typeCap) {
     const same = team.roster.filter((x) => PLAYERS[x].types[0] === p.types[0]).length;
     if (same >= 4) return `Already 4 ${p.types[0]} primary types`;

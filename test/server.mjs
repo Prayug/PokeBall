@@ -15,7 +15,8 @@ process.env.POKEBALL_LEAGUES = dir;
 process.env.POKEBALL_RECONNECT_MS = '400';
 process.env.POKEBALL_AI_PICK_MS = '1';
 const { listen } = await import('../server/index.js');
-const { rooms, loadLeagues } = await import('../server/sim.js');
+const { rooms, loadLeagues, H2H_LEGEND_CAP } = await import('../server/sim.js');
+const { PLAYERS } = await import('../src/ratings.js');
 const { simUntil } = await import('../src/engine.js');
 
 let server = await listen(0, '127.0.0.1');
@@ -354,6 +355,8 @@ try {
   const d2 = Date.now() + 60000;
   while (hroom.league.phase === 'draft' && Date.now() < d2) await sleep(50);
   check(hroom.league.phase === 'grades', 'the head-to-head draft finished');
+  const legends = hroom.league.teams.map((t) => t.roster.filter((x) => PLAYERS[x].legendary).length);
+  check(hroom.league.settings.legendaries && legends.every((n) => n >= 1 && n <= H2H_LEGEND_CAP), `head to head drafts legendaries, at most ${H2H_LEGEND_CAP} a team (${legends})`);
   h1.send({ t: 'readygame' }); h2.send({ t: 'readygame' });
   await h1.wait((m) => m.t === 'game' && m.g);
   check(hroom.tables.size === 1, 'the head-to-head game starts');

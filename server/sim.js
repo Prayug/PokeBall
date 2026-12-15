@@ -122,11 +122,15 @@ export function rematch(room) {
 }
 
 // ---------- league ----------
+// Head to head (with a friend or matched) drafts from every Pokémon, legendaries, Ultra Beasts and
+// Paradox Pokémon included, with each coach allowed this many of them.
+export const H2H_LEGEND_CAP = 3;
 export function createOnlineLeague(setup = {}) {
   const seed = Math.floor(Math.random() * 2 ** 31) || 1;
   const L = createLeague({
     teamName: String(setup.name || 'Pallet Starters').slice(0, 30), abbr: String(setup.abbr || 'PAL').slice(0, 4), rounds: setup.rounds === 28 ? 28 : 24,
-    legendaries: !!setup.legendaries, typeCap: setup.typeCap !== false, numTeams: setup.h2h ? 2 : 8, seed, scheme: setup.scheme || 'balanced',
+    legendaries: !!setup.legendaries || !!setup.h2h, legendCap: setup.h2h ? H2H_LEGEND_CAP : null,
+    typeCap: setup.typeCap !== false, numTeams: setup.h2h ? 2 : 8, seed, scheme: setup.scheme || 'balanced',
   });
   // Nothing is picked until the commissioner starts the draft, so friends can join and claim
   // their teams first. Head to head: two coaches draft against each other, then play.

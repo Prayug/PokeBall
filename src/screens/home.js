@@ -294,7 +294,7 @@ function quickHtml() {
     ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : `<button class="qp-tile wide" data-act="onlineseek"><b>Find an opponent</b><span>1v1 online: the server pairs you with another coach, you both draft a team head to head, then play each other with it.</span></button>`}
     <div class="qp-online">
       <button class="btn" data-act="onlinequick">Quick match online</button>
-      <button class="btn" data-act="onlineh2h" title="You and a friend draft against each other, then play">Head-to-head draft</button>
+      <button class="btn" data-act="onlineh2h" title="You and a friend draft against each other from every Pokémon (up to 3 legendaries each), then play">Head-to-head draft</button>
       <span class="qp-join"><input id="net-code" maxlength="8" placeholder="Room code" aria-label="Room code"><button class="btn" data-act="onlinejoin">Join</button></span>
     </div>
     ${seat?.code ? `<div class="actions"><button class="btn primary" data-act="onlinerejoin" data-code="${esc(seat.code)}">Rejoin ${seat.mode === 'league' ? 'online league' : 'room'} ${esc(seat.code)}</button></div>` : ''}
