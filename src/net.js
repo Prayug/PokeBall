@@ -68,7 +68,7 @@ function savedSeat(code) {
   return null;
 }
 function keepSeat(code, mode, tok) {
-  const box = store(mode);
+  const box = store(tabOnly ? 'quick' : mode);
   if (!box || !code || !tok) return;
   try {
     let all = JSON.parse(box.getItem('pokeball.net') || 'null');
@@ -177,7 +177,41 @@ export function join(code, name) {
   if (!code) { S.netMsg = 'Type the room code your friend sent.'; ui.render(); return; }
   const saved = savedSeat(code);
   name = name || myName();
-  begin(saved ? { t: 'resume', code, token: saved.token, name } : { t: 'join', code, name: name || 'Coach' });
+  if (!saved) { begin({ t: 'join', code, name: name || 'Coach' }); return; }
+  // The seat saved in this browser may be in use by another tab right now (the room's own link
+  // opened in a second tab, to play both sides or by mistake). Taking it would knock that tab
+  // off, it would take it back, and both would show "Connection lost" forever. So ask first:
+  // if another tab answers, this one joins as a new coach and keeps its seat to this tab.
+  S.netMsg = 'Connecting…';
+  ui.render();
+  seatInUse(saved.token).then((busy) => {
+    if (busy) begin({ t: 'join', code, name: name || 'Coach' }, { tabOnly: true });
+    else begin({ t: 'resume', code, token: saved.token, name });
+  });
+}
+
+// ---------- tabs in this browser ----------
+// Tabs share localStorage, so they share league seat tokens (and a duplicated tab copies the
+// quick-match one). A tab that holds a seat answers when another asks about its token.
+let tabOnly = false; // this tab's seat lives in sessionStorage: another tab has this browser's
+const chan = typeof BroadcastChannel === 'function' ? new BroadcastChannel('pokeball.seat') : null;
+const tabId = Math.random().toString(36).slice(2);
+if (chan) {
+  chan.onmessage = (ev) => {
+    const m = ev.data || {};
+    if (m.q && m.from !== tabId && wanted && token && m.q === token) chan.postMessage({ a: m.q, to: m.from });
+  };
+}
+function seatInUse(tok) {
+  if (!chan || !tok) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; chan.removeEventListener('message', hear); resolve(v); };
+    const hear = (ev) => { if (ev.data?.a === tok && ev.data.to === tabId) finish(true); };
+    chan.addEventListener('message', hear);
+    chan.postMessage({ q: tok, from: tabId });
+    setTimeout(() => finish(false), 250);
+  });
 }
 // Find an opponent: the server pairs this page with the next coach who asks, in a head-to-head
 // draft room. Until then the page waits on the home screen; Cancel (leave) takes it out of line.
@@ -189,9 +223,10 @@ export function seek() {
   S.netMsg = '';
   ui.render();
 }
-function begin(msg) {
+function begin(msg, opts = {}) {
   // A new room: drop any old one first.
   if (seat && (msg.t === 'create' || msg.code !== seat.code)) leave({ keepScreen: true });
+  tabOnly = !!opts.tabOnly;
   leaving = false;
   wanted = msg;
   token = msg.t === 'resume' ? msg.token : '';
@@ -232,6 +267,13 @@ export function leave({ keepScreen = false } = {}) {
 }
 
 function handle(msg) {
+  if (msg.t === 'err' && msg.code === 'taken') {
+    // Another tab or window took this seat: step aside rather than take it back.
+    leave({ keepScreen: true });
+    S.netMsg = 'This room is open in another tab or window, so this one stepped aside. Carry on in that one.';
+    if (S.screen !== 'home') ui.setScreen('home'); else ui.render();
+    return;
+  }
   if (msg.t === 'err') {
     S.netMsg = msg.text;
     // The room is gone (closed, or the server restarted and it was a quick match): stop trying.
