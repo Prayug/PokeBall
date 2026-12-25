@@ -35,9 +35,13 @@ await page.waitForFunction(() => window.__pb?.stage && window.__pb.L3.flow === '
 await page.evaluate(() => window.__pb.setMode('coach'));
 // A pre-snap flag ends a play before the snap; the flow checks here are about plays that run.
 await page.evaluate(() => { const R = window.__pb.RATES; R.falseStart = 0; R.offside = 0; });
-// The first game opens with the controls card; it pauses play until it is dismissed.
-await page.waitForSelector('#help-ov:not([hidden])', { timeout: 10000 });
-await page.click('[data-act="helpok"]');
+// A game opens on a title card over the stadium. Any key moves on, once everyone has loaded.
+await page.waitForSelector('#bc-open:not([hidden])', { timeout: 10000 });
+await page.screenshot({ path: join(out, '0-open.png') });
+// (Within three seconds: left alone, the card goes by itself after six.)
+await page.waitForFunction(() => window.__pb.stage.loaded >= 1, null, { timeout: 60000 });
+await page.keyboard.press('Space');
+await page.waitForSelector('#bc-open', { state: 'hidden', timeout: 3000 });
 
 const OFF = ['slant', 'inside_run', 'post', 'outside_run', 'curl'], DEF = ['base', 'cover2', 'pass_blitz', 'cover3', 'man_press'];
 const shot = async (name) => page.screenshot({ path: join(out, `${name}.png`) });
@@ -52,11 +56,12 @@ const state = () => page.evaluate(() => {
 const results = [];
 for (let n = 0; n < plays; n++) {
   const r = { play: n + 1, problems: [], samples: [] };
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 120000 });
+  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay, null, { timeout: 120000 });
   await page.waitForTimeout(600);
   const before = await state();
   await shot(`${n + 1}-0-selection`);
-  const traceAt = await page.evaluate(() => window.__pb.L3.trace.length);
+  // (The other team's kickoff lines itself up, so it may be on its way already.)
+  const traceAt = await page.evaluate(() => { const T = window.__pb.L3.trace; let i = T.length; while (i > 0 && T[i - 1].state !== 'PLAY_SELECTION') i--; return i; });
   r.call = await page.evaluate(([o, d]) => { window.__pb.doCall(o); window.__pb.doCall(d); return { off: window.__pb.L3.off, def: window.__pb.L3.def }; }, [OFF[n % OFF.length], DEF[n % DEF.length]]);
   await page.waitForFunction(() => ['PRE_SNAP', 'SNAP', 'LIVE_PLAY'].includes(window.__pb.L3.flow), null, { timeout: 180000 });
   await shot(`${n + 1}-1-presnap`);
@@ -88,7 +93,8 @@ for (let n = 0; n < plays; n++) {
   r.result = res.banner;
   if (!res.banner) r.problems.push('no result card at PLAY_RESULT');
   await shot(`${n + 1}-3-result`);
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' || window.__pb.S.game.final, null, { timeout: 120000 });
+  // (A highlight or a review of the call runs first: Y would stop that one, not start its own.)
+  await page.waitForFunction(() => (window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay) || window.__pb.S.game.final, null, { timeout: 120000 });
   const after = await state();
   if (n === 0) {
     // Instant replay: Y re-runs the play from the recording, and it must end where it did.
@@ -111,8 +117,9 @@ for (let n = 0; n < plays; n++) {
   // between downs).
   const dn = { pat: 'Try', kickoff: 'Kickoff', penalty: 'Flag' }[after.phase] ?? ['1st', '2nd', '3rd', '4th'][after.down - 1];
   if (after.downCell && !after.downCell.toLowerCase().includes(dn.toLowerCase())) r.problems.push(`scoreboard says "${after.downCell}" but it should say ${dn}`);
-  // Camera: the aim point stays with the ball (deep passes lean ahead of it, so allow room).
-  const far = r.samples.filter((s) => s.camToBall != null && s.camToBall > 22);
+  // Camera: the aim point stays with the ball (deep passes lean ahead of it, so allow room). A
+  // kickoff coming to you is watched from behind your returner, who waits deep for it.
+  const far = before.phase === 'kickoff' ? [] : r.samples.filter((s) => s.camToBall != null && s.camToBall > 22);
   if (far.length) r.problems.push(`camera ${far[0].camToBall.toFixed(1)} yd from the ball at t=${far[0].t?.toFixed(2)}`);
   r.before = { down: before.down, toGo: before.toGo, poss: before.poss, score: before.score };
   r.after = { down: after.down, toGo: after.toGo, poss: after.poss, score: after.score, scoreboard: after.downCell };

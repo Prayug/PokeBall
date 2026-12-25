@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEF_PLAYS, OFF_PLAYS, addLog, aiDefenseCall, aiOffenseCall, callTimeout, createGame, runLivePlay, runPlay, simUntil, snapClock } from '../src/engine.js';
+import { playFacts } from '../src/broadcast.js';
 import { clipJson } from '../src/film.js';
 import { CALL_FRONT, DT, PLAY_FORMATION, createLivePlay, hurry, playSeconds, snap, step } from '../src/live.js';
 import { liveKick } from '../src/live/kicks.js';
@@ -647,7 +648,7 @@ function beginPlay(t, spec, clock = true) {
 
 // What the page needs to draw a body the way the play moves it: a juke, a spin, a truck, a
 // dive, a block, a shed, a fall. Only what is set goes out, and other bodies go as side:slot.
-const ANIM = ['dive', 'stun', 'truck', 'spin', 'juke', 'fallU', 'stunFall', 'sprinting', 'jukeSide', 'spinDir', 'recover', 'contact', 'caughtAt'];
+const ANIM = ['dive', 'stun', 'truck', 'spin', 'juke', 'fallU', 'stunFall', 'sprinting', 'jukeSide', 'spinDir', 'recover', 'contact', 'caughtAt', 'downed'];
 const key = (p) => (p && p.slot ? `${p.side}:${p.slot}` : null);
 function packAnim(p) {
   let a = null;
@@ -681,12 +682,16 @@ function packSnap(t, all = false) {
   return {
     t: 'snap', n: lp.events.length, phase: lp.phase, set: !!lp.set, simT: lp.t,
     ball: { state: lp.ball.state, x: round(lp.ball.x), y: round(lp.ball.y), z: round(lp.ball.z ?? 0), vx: round(lp.ball.vx), vy: round(lp.ball.vy), vz: round(lp.ball.vz), holder: holder ? `${holder.side}:${holder.slot}` : null },
-    bodies: lp.players.map((p) => ({ side: p.side, slot: p.slot, x: round(p.x), y: round(p.y), vx: round(p.vx), vy: round(p.vy), fx: round(p.fx), fy: round(p.fy), act: p.act,
+    bodies: lp.players.map((p) => ({ side: p.side, slot: p.slot, x: round(p.x), y: round(p.y), vx: round(p.vx), vy: round(p.vy), fx: round(p.fx), fy: round(p.fy), act: p.act, ...(p.openState ? { open: p.openState } : null),
       ...(p.jump != null ? { jump: round(p.jump), jumpT: round(p.jumpT), jumpH: round(p.jumpH) } : null), a: packAnim(p) })),
     tackle: packRefs(lp.tackle), windup: packRefs(lp.windup),
+    // Whose ball it is: the camera follows him, and his moves are on the touch pad.
+    carrier: lp.carrierSet ? key(lp.carrier) : null, qbState: lp.qbState ?? null,
     kick: lp.kick?.F ? { stage: lp.kick.stage, onside: !!lp.kick.onside, ko: !!lp.kick.ko, punt: !!lp.kick.punt, kickedAt: lp.kick.kickedAt ?? null, F: { tx: round(lp.kick.F.tx), ty: round(lp.kick.F.ty), T: lp.kick.F.T, t0: lp.kick.F.t0, sx: round(lp.kick.F.sx), sy: round(lp.kick.F.sy), z0: lp.kick.F.z0, zc: lp.kick.F.zc, vz: lp.kick.F.vz } } : (lp.kick ? { stage: lp.kick.stage, onside: !!lp.kick.onside, ko: !!lp.kick.ko, punt: !!lp.kick.punt } : null),
     // The whole flight, so the page draws the ball's arc and the spot it comes down (the circle).
     thrown: lp.thrown ? { tx: round(lp.thrown.tx), ty: round(lp.thrown.ty), T: lp.thrown.T, t0: lp.thrown.t0, sx: round(lp.thrown.sx), sy: round(lp.thrown.sy), z0: lp.thrown.z0, zc: lp.thrown.zc, vz: lp.thrown.vz, kind: lp.thrown.kind ?? null, away: !!lp.thrown.away, slot: lp.thrown.target?.slot ?? null } : null,
+    // How it ended and who had the ball: a touchdown is celebrated on both screens.
+    end: lp.phase === 'dead' && lp.end && lp.scored !== undefined ? { how: lp.end.how, scored: lp.scored, carrier: lp.carrier ? `${lp.carrier.side}:${lp.carrier.slot}` : null } : null,
     ctrl: [lp.control ? `${lp.control.side}:${lp.control.slot}` : null, lp.p2?.control ? `${lp.p2.control.side}:${lp.p2.control.slot}` : null],
     events,
   };
@@ -715,15 +720,19 @@ function doSnap(t) {
 function commit(t) {
   if (t.committed || !t.lp) return;
   t.committed = true;
-  const lp = t.lp, g = t.g;
+  const lp = t.lp, g = t.g, was = [...g.score];
   const entry = runLivePlay(g, t.off, t.def, lp.result, playSeconds(lp));
+  // What it was worth on the books: a touchdown, a good try for two ('two'), or neither (a flag still
+  // to be answered). The stadiums celebrate by it (see commitPlay in src/screens/live3d.js).
+  lp.scored = g.score.some((v, i) => v - was[i] >= 6) || (!!entry?.conversion && entry.highlight === 'td' && 'two');
   let clip = null;
   if (t.rec?.atSnap) {
+    t.rec.scored = lp.scored;
     try { clip = clipJson(t.rec, { label: 'Online', text: entry?.text ?? '' }); t.film.push(clip); if (t.film.length > 40) t.film.shift(); } catch { clip = null; }
   }
   const last = packSnap(t);
   if (last) broadcast(t, last);
-  broadcast(t, { t: 'whistle', g: plain(g), entry, clip });
+  broadcast(t, { t: 'whistle', g: plain(g), entry, clip, facts: playFacts(lp) });
   t.lp = null;
   t.playMsg = null;
   t.calls = {};
@@ -790,12 +799,14 @@ function stepTable(t, now) {
     }
     if (lp.phase === 'dead') { commit(t); break; }
     const both = humanSide(t, 0) && humanSide(t, 1);
-    const pad0 = t.pad[0] || null, pad1 = t.pad[1] || null;
-    const inp = both ? { ...(pad0 || {}), p2: pad1 } : (humanSide(t, 0) ? pad0 : pad1);
+    const pad0 = t.pad[0] || null, pad1 = t.pad[1] || null, own = humanSide(t, 0) ? pad0 : pad1;
+    // (Copies: the recording keeps them, and the buttons are let go of below.)
+    const inp = both ? { ...pad0, p2: pad1 && { ...pad1 } } : own && { ...own };
     step(lp, inp);
-    if (t.rec && lp.phase === 'live') t.rec.log.push(inp ?? null);
+    // (The step that ends the play is part of it.)
+    if (t.rec) t.rec.log.push(inp ?? null);
     // One-shot buttons count once.
-    for (const p of [pad0, pad1]) if (p) { p.juke = p.dive = p.truck = p.spin = p.throwAway = false; p.throwTo = p.throwType = p.switchTo = null; }
+    for (const p of [pad0, pad1]) if (p) { p.juke = p.dive = p.truck = p.spin = p.throwAway = p.fair = false; p.throwTo = p.throwType = p.switchTo = null; }
     if (lp.phase === 'dead') { commit(t); break; }
   }
   if (t.lp === lp && !t.committed && now - t.lastSnapSent >= SNAP_EVERY_MS) {
@@ -976,18 +987,26 @@ export function onMessage(room, client, msg) {
     const prev = t.pad[s];
     const str = (v) => (typeof v === 'string' ? v.slice(0, 40) : null);
     const num = (v) => { const x = Number(v); return Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0; };
+    // The man to switch to: the best one ('ball'), one by name, or the one in a direction.
+    const man = (v) => (v && typeof v === 'object' ? { x: num(v.x), y: num(v.y) } : str(v));
     // A button press stays down until a step has seen it, even if newer input arrives first.
     t.pad[s] = {
       mx: num(msg.mx), my: num(msg.my), sprint: !!msg.sprint,
       juke: !!msg.juke || !!prev?.juke, dive: !!msg.dive || !!prev?.dive, truck: !!msg.truck || !!prev?.truck, spin: !!msg.spin || !!prev?.spin,
       throwTo: str(msg.throwTo) || prev?.throwTo || null, throwType: str(msg.throwTo) ? str(msg.throwType) : prev?.throwType ?? null, throwAway: !!msg.throwAway || !!prev?.throwAway,
-      switchTo: str(msg.switchTo) || prev?.switchTo || null,
+      switchTo: man(msg.switchTo) || prev?.switchTo || null, fair: !!msg.fair || !!prev?.fair,
     };
   }
 }
 function applyPresnap(t, s, msg) {
   const lp = t.lp;
   if (!lp || lp.phase !== 'pre') return;
+  // (The play is built for the first seat: while a change is made it belongs to whoever asked for it.)
+  const seat = lp.user;
+  lp.user = s;
+  try { changeAtLine(t, lp, s, msg); } finally { lp.user = seat; }
+}
+function changeAtLine(t, lp, s, msg) {
   const mine = s === lp.o;
   if (msg.act === 'aud' && mine && has(OFF_PLAYS, msg.arg) && audibles(lp, msg.arg).includes(msg.arg)) {
     beginPlay(t, { off: msg.arg, def: t.def, formation: lp.formation, front: lp.defFormation, flip: false }, false);

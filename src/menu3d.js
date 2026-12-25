@@ -19,11 +19,16 @@ import { TYPE_COLORS } from './types.js';
 import { footballGeometry, footballTexture, webglAvailable } from './field3d.js';
 import { glowTexture } from './venue3d.js';
 import { fitText } from './kitdraw.js';
+import { posName } from './broadcast.js';
+import { placeholder, rock, releaseLight, drawRelease, grown } from './figure3d.js';
+import { compileAhead, quietShaders } from './warm.js';
 
 const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 // The PokeBall palette: Poké red, dark navy, white, stadium gold.
 export const BRAND = { red: '#d81e2c', navy: '#0b1a33', white: '#f5f7fb', gold: '#e2b23c' };
+// Lettering on gold: on a lit panel the navy goes brown.
+const INK = '#05070b';
 const HOME = { name: 'PokeBall', abbr: 'PKB', color: '#c8102e', kit: { color2: '#0b1a33', style: 'block', wordmark: 'POKEBALL', stadium: 'classic' } };
 const AWAY = { name: 'PokeBall', abbr: 'PKB', color: '#13294b', kit: { color2: '#e2b23c', style: 'outline', wordmark: 'POKEBALL', stadium: 'classic' } };
 
@@ -33,7 +38,7 @@ const AWAY = { name: 'PokeBall', abbr: 'PKB', color: '#13294b', kit: { color2: '
 // size over its game size (Gyarados looms at the back).
 export const LINEUP = [
   { id: 448, role: 'QB', x: 41, z: 0.2, pose: { throwArm: -3.3, armsFwd: 0.3, twist: -0.25, crouch: 0.12, lean: 0.08 }, ball: true, line: 'Field general. Reads the coverage before the snap.' },
-  { id: 445, role: 'LE', x: 39.6, z: -4, pose: { crouch: 0.55, lean: 0.75, armsFwd: 0.6 }, line: 'Edge rusher. Gets home before the pocket forms.' },
+  { id: 445, role: 'LE', x: 39.6, z: -4, side: 0.1, pose: { crouch: 0.55, lean: 0.75, armsFwd: 0.6 }, line: 'Edge rusher. Gets home before the pocket forms.' },
   { id: 135, role: 'WR1', x: 42.6, z: 3.6, pose: { crouch: 0.8, lean: 0.6 }, line: 'Burner. Nobody stays with Jolteon past ten yards.' },
   { id: 248, role: 'DT1', x: 35.8, z: -8.4, pose: { crouch: 0.45, lean: 0.55, down: 0.9, armsFwd: 0.25 }, line: 'Nose tackle. Takes two blockers, minimum.' },
   { id: 65, role: 'WR3', x: 37.8, z: 5.8, pose: { armsFwd: 0.45, twist: 0.18, lean: 0.12 }, line: 'Sees the play three steps ahead of the defense.' },
@@ -58,6 +63,7 @@ export class MenuStage {
     r.toneMappingExposure = 1.05;
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
+    quietShaders(r);
     this.renderer = r;
     this.maxRatio = Math.min(window.devicePixelRatio || 1, 1.5);
     this.ratio = this.maxRatio;
@@ -70,9 +76,12 @@ export class MenuStage {
     this.stadium.paint([HOME, AWAY], 1);
     this.stadium.setVenue({ stadium: 'classic', time: 'night' });
     this.stadium.follow(37, 0);
-    this.paintRibbon();
-    this.paintBanners();
+    const letter = () => { this.paintRibbon(); this.paintBanners(); this.paintTunnel(); };
     this.buildTunnels();
+    letter();
+    // (What is lettered before the typeface has arrived is lettered again once it has.)
+    const face = '800 40px "Barlow Condensed"';
+    if (document.fonts && !document.fonts.check(face)) document.fonts.load(face).then(letter, () => {});
     this.buildAtmosphere();
     this.buildSpot();
     this.ball = new THREE.Mesh(footballGeometry(), new THREE.MeshStandardMaterial({ map: footballTexture(), roughness: 0.5 }));
@@ -109,33 +118,40 @@ export class MenuStage {
     return a;
   }
 
-  // The stand-in while a model loads: a glass capsule the Pokémon's size in its type color,
-  // with a ring turning on the turf under it.
+  // The stand-in while a model loads: his Poké Ball, with a ring in his type's color turning on
+  // the turf round it.
   placeholder(a) {
     const col = new THREE.Color(TYPE_COLORS[PLAYERS[a.id]?.types[0]] ?? '#8aa0b8');
-    const g = new THREE.Group();
-    const h = bodyOf(a.id).height, r = Math.min(h * 0.32, bodyOf(a.id).r * 1.1);
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(r, Math.max(0.05, h - r * 2), 6, 16),
-      new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35, transparent: true, opacity: 0.32, roughness: 0.3, depthWrite: false }));
-    body.position.y = h / 2;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(r * 1.5, r * 1.75, 48, 1, 0, Math.PI * 1.5),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.8, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+    const g = new THREE.Group(), ball = placeholder();
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.72, 48, 1, 0, Math.PI * 1.5),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.8, depthWrite: false, fog: false, side: THREE.DoubleSide, forceSinglePass: true }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03;
-    g.add(body, ring);
-    g.userData = { body, ring };
+    g.add(ball, ring);
+    g.userData = { ball, ring };
     a.ph = g;
     a.root.add(g);
   }
 
-  // A real model once its template is ready: swap it in for the placeholder.
+  // A real model once its template and its shaders (warm.js) are ready: he comes out of the ball.
   syncActor(a) {
     if (a.fig || !hasModel(a.id)) return;
     const M = modelTemplate(a.id);
-    if (!M.ready) { a.failed = M.failed; return; }
-    if (a.ph) { a.root.remove(a.ph); a.ph.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); a.ph = null; }
-    a.fig = makeModelFigure(M);
+    if (!M.ready) { if (!!M.failed !== !!a.failed) { a.failed = M.failed; this.onModel?.(a.id); } return; }
+    if (!a.next) {
+      const n = a.next = { fig: makeModelFigure(M), ready: false };
+      compileAhead(this.renderer, n.fig.group, this.camera, this.scene).then(() => { n.ready = true; });
+    }
+    if (!a.next.ready) return;
+    if (a.ph) { a.root.remove(a.ph); const { ring } = a.ph.userData; ring.geometry.dispose(); ring.material.dispose(); a.ph = null; }
+    a.fig = a.next.fig; a.next = null;
     a.root.add(a.fig.group);
     playClip(a.fig, 'idle', 0);
+    this.onModel?.(a.id);
+    if (reduceMotion || !this.compiled) return;
+    a.out = 0;
+    a.light = releaseLight();
+    a.light.position.y = bodyOf(a.id).height * 0.45;
+    a.root.add(a.light);
   }
 
   // Which Pokémon are on screen as real models (the nameplate says when one is still loading).
@@ -155,13 +171,18 @@ export class MenuStage {
     a.turn += (want - a.turn) * (1 - Math.exp(-dt * 3));
     a.root.rotation.y = a.yaw + a.turn;
     if (a.ph) {
-      const { body, ring } = a.ph.userData;
+      const { ball, ring } = a.ph.userData;
       ring.rotation.z = -t * 1.8;
-      body.material.opacity = 0.26 + Math.sin(t * 3) * 0.06;
-      body.position.y = bodyOf(a.id).height / 2 + Math.sin(t * 1.6) * 0.04;
+      ball.rotation.z = reduceMotion ? 0 : rock(this.t, a.id);
       return;
     }
     const f = a.fig;
+    if (a.light) {
+      a.out = Math.min(1, a.out + dt / 0.45);
+      f.group.scale.setScalar(grown(a.out * 1.4));
+      drawRelease(a.light, bodyOf(a.id).height, a.out);
+      if (a.out >= 1) { a.root.remove(a.light); a.light.material.dispose(); a.light = null; }
+    }
     // A reaction: a clip of its own for a moment (a cheer, a roar, a lunge), then back to idle.
     const reacting = a.react && this.t < a.react.until;
     if (a.react && !reacting) a.react = null;
@@ -238,24 +259,34 @@ export class MenuStage {
     const a = this.actors.find((x) => x.id === this.feature);
     if (!a) return { pos: WIDE.pos, look: WIDE.look, off: portrait ? 0 : this.panel ? 0.3 : 0.17, offY: portrait ? 0.06 : 0 };
     const p = a.root.position, h = a.height;
-    // In front of it and a little to its right, at about chest height, close enough that it
-    // fills most of the screen's height.
+    // In front of it and a little to its right, close enough that it fills most of the screen's
+    // height. Upright the lens is at chest height; on a wide screen it is down by the waist and
+    // looks up, so the whole video board stands in the sky behind it.
     const d = (portrait ? 3.2 : 2.3) + h * (portrait ? 2.6 : 2.05);
-    const dir = Math.atan2(FACE.x - p.x, FACE.z - p.z) + this.clearAngle(a, d);
-    const pos = new THREE.Vector3(p.x + Math.sin(dir) * d, Math.max(1.0, h * 0.62 + 0.35), p.z + Math.cos(dir) * d);
+    const dir = Math.atan2(FACE.x - p.x, FACE.z - p.z) + this.clearAngle(a, d, portrait ? undefined : a.side);
+    const pos = new THREE.Vector3(p.x + Math.sin(dir) * d, portrait ? Math.max(1.0, h * 0.62 + 0.35) : Math.max(0.6, h * 0.35), p.z + Math.cos(dir) * d);
     const look = new THREE.Vector3(p.x, h * 0.52, p.z);
-    return { pos, look, off: portrait ? 0 : this.panel ? 0.3 : 0.22, offY: portrait ? 0.14 : 0 };
+    return { pos, look, off: portrait ? 0 : this.beside(), offY: portrait ? 0.14 : 0 };
+  }
+
+  // How far right of the middle the featured Pokémon stands (in screen widths): in the middle of
+  // the room an open panel leaves beside it, and out of sight behind the panel if that is too narrow.
+  beside() {
+    if (!this.panel) return 0.22;
+    const W = this.el.clientWidth || 1, room = W - this.panel.offsetLeft - this.panel.offsetWidth;
+    return room < 200 ? 0.3 : 0.5 - room / 2 / W;
   }
 
   // The angle off its facing (toward its right first) the lens can see the featured Pokémon from
-  // with nobody else standing in between.
-  clearAngle(a, d) {
+  // with nobody else standing in between. first: the angle to try first (a lineup spot's side,
+  // where the usual one would put the video board behind the title).
+  clearAngle(a, d, first = -0.32) {
     this.clear ??= new Map();
     const key = `${a.id}|${d.toFixed(1)}`;
     if (this.clear.has(key)) return this.clear.get(key);
     const p = a.root.position, face = Math.atan2(FACE.x - p.x, FACE.z - p.z);
-    let best = -0.32;
-    for (const off of [-0.32, -0.55, -0.15, 0.1, 0.32, -0.8, 0.55, 0.8, -1.05, 1.05]) {
+    let best = first;
+    for (const off of [first, -0.32, -0.55, -0.15, 0.1, 0.32, -0.8, 0.55, 0.8, -1.05, 1.05]) {
       const cx = p.x + Math.sin(face + off) * d, cz = p.z + Math.cos(face + off) * d;
       const blocked = this.actors.some((o) => {
         if (o === a) return false;
@@ -305,19 +336,19 @@ export class MenuStage {
     if (w && h) cam.setViewOffset(w, h, -w * C.off, h * C.offY, w, h);
   }
   launch() { this.launchAt = performance.now(); }
-  // With a panel open beside the menu, the featured Pokémon stands further right.
-  setPanel(open) { this.panel = !!open; }
+  // The panel open beside the menu (its element), or null.
+  setPanel(el) { this.panel = el ?? null; }
 
   // ---------- stadium dressing ----------
   // The LED ribbons around the bowl, in the brand's colors (Stadium.update scrolls them).
   paintRibbon() {
     const c = this.stadium.ribbonCanvas, r = c.getContext('2d'), W = c.width, H = c.height;
     r.fillStyle = '#060a12'; r.fillRect(0, 0, W, H);
-    const segs = [[BRAND.red, '#fff', 'POKEBALL'], [BRAND.navy, BRAND.gold, 'DRAFT · COACH · WIN'], [BRAND.gold, BRAND.navy, `${ALL_IDS.length} POKÉMON`], [BRAND.navy, '#fff', 'GEN 1 TO 9'], [BRAND.red, '#fff', 'POKEBALL'], [BRAND.navy, BRAND.gold, 'GAME DAY']];
+    const segs = [[BRAND.red, '#fff', 'POKEBALL'], [BRAND.navy, BRAND.gold, 'DRAFT · COACH · WIN'], [BRAND.gold, INK, `${ALL_IDS.length} POKÉMON`], [BRAND.navy, '#fff', 'GEN 1 TO 9'], [BRAND.red, '#fff', 'POKEBALL'], [BRAND.navy, BRAND.gold, 'GAME DAY']];
     const sw = W / segs.length;
     segs.forEach(([bg, ink, text], i) => {
       r.fillStyle = bg; r.fillRect(i * sw + 4, 5, sw - 8, H - 10);
-      r.fillStyle = ink; r.font = '700 28px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; r.textAlign = 'center'; r.textBaseline = 'middle';
+      r.fillStyle = ink; r.font = '800 36px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; r.textAlign = 'center'; r.textBaseline = 'middle';
       fitText(r, text, sw - 30);
       r.fillText(text, i * sw + sw / 2, H / 2 + 1);
     });
@@ -327,12 +358,12 @@ export class MenuStage {
   // The banner strip along the wall around the field.
   paintBanners() {
     const st = this.stadium, c = st.bannerCanvas, x = c.getContext('2d'), W = c.width, H = c.height;
-    const blocks = [[BRAND.navy, BRAND.white, 'POKEBALL'], [BRAND.red, BRAND.white, 'DRAFT POKÉMON'], [BRAND.navy, BRAND.gold, 'COACH FOOTBALL'], [BRAND.gold, BRAND.navy, 'GAME DAY']];
+    const blocks = [[BRAND.navy, BRAND.white, 'POKEBALL'], [BRAND.red, BRAND.white, 'DRAFT POKÉMON'], [BRAND.navy, BRAND.gold, 'COACH FOOTBALL'], [BRAND.gold, INK, 'GAME DAY']];
     const bw = W / blocks.length;
     blocks.forEach(([bg, ink, text], i) => {
       x.fillStyle = bg; x.fillRect(i * bw, 0, bw, H);
       x.fillStyle = 'rgba(255,255,255,0.1)'; x.fillRect(i * bw, 0, bw, H * 0.16);
-      x.fillStyle = ink; x.font = '700 38px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillStyle = ink; x.font = '800 48px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
       fitText(x, text, bw - 30);
       x.fillText(text, i * bw + bw / 2, H / 2 + 2);
     });
@@ -344,12 +375,7 @@ export class MenuStage {
   // red with navy bands, a gold arch at the mouth and a dark opening in the wall behind it.
   buildTunnels() {
     const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-    const x = c.getContext('2d');
-    x.fillStyle = BRAND.red; x.fillRect(0, 0, 512, 128);
-    x.fillStyle = BRAND.navy; for (const v of [0, 104]) x.fillRect(0, v, 512, 24);
-    x.fillStyle = '#fff'; x.font = '800 52px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText('POKEBALL', 256, 66);
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const tex = this.tunnelTex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
     const skin = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, side: THREE.FrontSide });
     const inner = new THREE.MeshBasicMaterial({ color: '#05070b', side: THREE.BackSide });
     const gold = new THREE.MeshStandardMaterial({ color: BRAND.gold, roughness: 0.4, metalness: 0.3 });
@@ -373,6 +399,15 @@ export class MenuStage {
     }
   }
 
+  paintTunnel() {
+    const x = this.tunnelTex.image.getContext('2d');
+    x.fillStyle = BRAND.red; x.fillRect(0, 0, 512, 128);
+    x.fillStyle = BRAND.navy; for (const v of [0, 104]) x.fillRect(0, v, 512, 24);
+    x.fillStyle = '#fff'; x.font = '800 52px "Barlow Condensed", "Arial Narrow", Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText('POKEBALL', 256, 66);
+    this.tunnelTex.needsUpdate = true;
+  }
+
   // Light shafts from the towers at the far end, haze hanging over the field and smoke curling
   // out of the tunnels.
   buildAtmosphere() {
@@ -389,7 +424,7 @@ export class MenuStage {
       const L = from.distanceTo(to);
       const geo = new THREE.CylinderGeometry(3, 16, L, 24, 1, true);
       geo.translate(0, -L / 2, 0);
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0.075, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false }));
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0.075, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, forceSinglePass: true, fog: false }));
       m.position.copy(from);
       m.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), to.clone().sub(from).normalize());
       this.scene.add(m);
@@ -462,26 +497,17 @@ export class MenuStage {
     let slide = B.slide;
     if (slide === 1 && !P) slide = 0;
     if (slide === 2 && !info) slide = 0;
-    if (slide === 0) {
-      x.fillStyle = BRAND.red; x.fillRect(0, H - 34, W, 34);
-      drawEmblem(x, 92, 82, 52);
-      x.font = `italic ${font(800, 92)}`; x.fillStyle = BRAND.white; x.textAlign = 'left';
-      x.fillText('POKEBALL', 160, 84);
-      x.textAlign = 'center'; x.font = font(700, 22); x.fillStyle = BRAND.white;
-      x.fillText('DRAFT POKÉMON  ·  COACH FOOTBALL', W / 2, H - 17);
-    } else if (slide === 1) {
-      const tc = TYPE_COLORS[P.types[0]] ?? BRAND.gold;
-      x.fillStyle = tc; x.fillRect(0, 0, 14, H);
-      x.font = font(600, 26); x.fillStyle = BRAND.gold; x.fillText('ON THE FIELD', W / 2, 34);
-      x.font = font(800, 84); x.fillStyle = BRAND.white; fitText(x, P.name.toUpperCase(), W - 60); x.fillText(P.name.toUpperCase(), W / 2, 94);
-      const a = this.actors.find((q) => q.id === this.feature);
-      x.font = font(700, 30); x.fillStyle = BRAND.white; x.fillText(`${a.role}  ·  ${P.ovr[a.role]} OVR  ·  ${P.types.join(' / ').toUpperCase()}`, W / 2, 152);
-    } else {
-      x.fillStyle = info.color; x.fillRect(0, 0, W, 54);
-      x.font = font(800, 40); x.fillStyle = info.ink; fitText(x, info.name.toUpperCase(), W - 40); x.fillText(info.name.toUpperCase(), W / 2, 29);
-      x.font = font(800, 74); x.fillStyle = BRAND.white; x.fillText(info.big, W / 2, 106);
-      x.font = font(600, 26); x.fillStyle = BRAND.gold; fitText(x, info.small, W - 40); x.fillText(info.small, W / 2, 160);
-    }
+    // The low shots of one Pokémon see only the lower half of the board over the stand, so all of
+    // the words are there; the top is bands of color with the emblem, which can be cut anywhere.
+    const top = slide === 1 ? TYPE_COLORS[P.types[0]] ?? BRAND.gold : slide === 2 ? info.color : BRAND.red, name = slide === 1 ? P.name.toUpperCase() : slide === 2 ? info.name.toUpperCase() : 'GAME DAY';
+    x.fillStyle = top; x.fillRect(0, 0, W, 92); x.fillStyle = 'rgba(0,0,0,0.2)';
+    for (let i = -2; i < 14; i++) { x.beginPath(); x.moveTo(i * 44, 92); x.lineTo(i * 44 + 18, 92); x.lineTo(i * 44 + 54, 0); x.lineTo(i * 44 + 36, 0); x.fill(); }
+    for (const u of [0.2, 0.5, 0.8]) drawEmblem(x, W * u, 46, 34);
+    const line = (text, px, y, ink, w = 800) => { x.font = font(w, px); x.fillStyle = ink; fitText(x, text, W - 36); x.fillText(text, W / 2, y); };
+    line(name, 64, 128, BRAND.white);
+    if (slide === 0) { x.fillStyle = BRAND.red; x.fillRect(0, H - 34, W, 34); line('DRAFT POKÉMON  ·  COACH FOOTBALL', 28, H - 16, BRAND.white, 700); }
+    else if (slide === 1) { const a = this.actors.find((q) => q.id === this.feature); line(`${posName(a.role)}  ·  ${P.ovr[a.role]} OVR  ·  ${P.types.join(' / ').toUpperCase()}`, 34, 171, BRAND.gold, 700); }
+    else line(`${info.big}  ·  ${info.small}`, 36, 171, BRAND.gold, 700);
     if (!reduceMotion) {
       // A sweep of light across the panels.
       const u = (this.t * 0.35) % 1.6 - 0.3, sx = u * W;
@@ -512,6 +538,7 @@ export class MenuStage {
     this.el.remove();
   }
   setQuality(q) {
+    if (q === this.quality) return; // (asked again every time the home screen is drawn)
     this.quality = q;
     this.renderer.shadowMap.enabled = q !== 'low';
     this.applyRatio(q === 'low' ? 1 : this.maxRatio);
@@ -546,7 +573,9 @@ export class MenuStage {
     this.updateAtmosphere();
     this.stadium.update(this.t, dt, this.cam.look);
     this.updateBoard();
-    this.renderer.render(this.scene, this.camera);
+    // (The first picture waits for the stadium's shaders; the menu itself is there meanwhile.)
+    if (this.compiled) this.renderer.render(this.scene, this.camera);
+    else if (this.compiled == null) { this.compiled = false; compileAhead(this.renderer, this.scene, this.camera).then(() => { this.compiled = true; this.el.classList.add('on'); }); }
   }
 }
 

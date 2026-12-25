@@ -3,10 +3,12 @@
 // without changing the game's random stream), and over simulated games the drive charts, the
 // booth's lines, the stingers and the player lower-thirds read sensibly from the game's record.
 // Usage: node test/broadcast.mjs [games=40]
-import { createGame, simPlay } from '../src/engine.js';
+import { aiDefenseCall, aiOffenseCall, createGame, OFF_PLAYS, runLivePlay, runPlay, simPlay } from '../src/engine.js';
+import { createLivePlay, playSeconds, snap, step } from '../src/live.js';
 import * as LG from '../src/league.js';
 import { STADIUM_KEYS, CHANT_KEYS, CHANTS, cleanKit, defaultKit, kitOf, venueFor, venueOf, wordmarkOf } from '../src/kits.js';
-import { boothAfter, boothBefore, driveSegs, driveTime, playerToWatch, statLine, stingerFor } from '../src/broadcast.js';
+import { boothAfter, boothBefore, driveSegs, driveTime, plainSlots, playFacts, playerToWatch, posName, resultCard, starOfGame, statLine, stingerFor } from '../src/broadcast.js';
+import { afterLines, createBooth, liveLine, sameEntry } from '../src/commentary.js';
 
 const games = Number(process.argv[2] ?? 40);
 let checks = 0, fails = 0;
@@ -60,9 +62,14 @@ const old = createGame({ home: LG.teamForGame(qa), away: LG.teamForGame(qb), see
 delete old.venue;
 ok(venueOf(old).stadium === kitOf(qa).stadium && old.venue, 'a game saved before kits gets its venue');
 
+// ---------- position names ----------
+ok([['WR2', 'WR'], ['CB1', 'CB'], ['DT1', 'DT'], ['OLB', 'LB'], ['MLB', 'LB'], ['QB', 'QB'], ['TE', 'TE'], ['FS', 'FS']].every(([slot, name]) => posName(slot) === name), 'a slot is read out as its position');
+ok(plainSlots('Holding, offense, Tyranitar (WR2)') === 'Holding, offense, Tyranitar (WR)', 'and so is one inside a sentence');
+
 // ---------- the broadcast over simulated games ----------
 const text = (s) => typeof s === 'string' && !/undefined|NaN|null|\[object/.test(s);
-let segsTotal = 0, lines = 0, ot = 0, stingers = { td: 0, to: 0, fg: 0, quarter: 0, final: 0 }, tds = 0;
+const SLOT = /\b(WR|CB|DT)\d\b|\b[OM]LB\b/;
+let cards = 0, moments = 0, segsTotal = 0, lines = 0, ot = 0, stingers = { td: 0, to: 0, fg: 0, quarter: 0, final: 0 }, tds = 0;
 for (let n = 0; n < games; n++) {
   const R = LG.quickRosters(100 + n);
   const g = createGame({ home: LG.teamForGame(R.teams[0]), away: LG.teamForGame(R.teams[1]), seed: 500 + n });
@@ -84,9 +91,22 @@ for (let n = 0; n < games; n++) {
       const st = stingerFor(g, e, before);
       if (st) { stingers[st.kind]++; ok(text(st.text) && (st.ti == null || st.ti === 0 || st.ti === 1), `a stinger names its team (${st.text})`); }
       if (e.highlight === 'td') tds++;
+      // The card after the whistle: one headline, one line that adds to it, what comes next.
+      const c = resultCard(g, e, null, before);
+      if (!c) continue;
+      cards++;
+      const says = `${c.head} / ${c.text} / ${c.note?.text ?? ''}`;
+      ok(text(c.head) && c.head.length > 2 && c.head.length <= 48 && text(c.text) && c.text.length <= 100, `the result card reads cleanly (${says})`);
+      ok(!SLOT.test(says) && (!c.text || !c.text.toLowerCase().startsWith(c.head.toLowerCase())), `the card names positions plainly and says a thing once (${says})`);
+      ok(!/\bnobody\b/i.test(says), `the card knows who it was (${says})`);
+      if (c.next) ok(text(c.next.down) && c.next.down.length > 2 && text(c.next.spot), `the card says what comes next (${c.next.down}, ${c.next.spot})`);
+      if (c.moment) { moments++; ok(text(c.moment.word) && (c.ti === 0 || c.ti === 1), `a big moment belongs to a team (${c.moment.word})`); }
+      if (e.highlight === 'td' && !e.conversion) ok(c.moment?.word === 'Touchdown', `a touchdown is a big moment (${says})`);
     }
   }
   ok(g.final, 'the game finishes');
+  const star = starOfGame(g);
+  ok(star && text(star.name) && text(star.line) && star.line.length > 3, `the final has a player of the game (${star?.name}: ${star?.line})`);
   if (g.quarter >= 5) ot++;
   for (const d of g.drives) {
     const segs = driveSegs(g, d);
@@ -101,11 +121,57 @@ for (let n = 0; n < games; n++) {
   }
   for (const ti of [0, 1]) for (const id of Object.values(g.teams[ti].lineup)) ok(text(statLine(g, ti, id)), 'stat lines read cleanly');
 }
+// ---------- a play run on the field ----------
+// An online page is told what happened with the whistle (playFacts): its card has to be the very one
+// that the page which ran the play would have put up, and its booth has to wrap the play up the same
+// way (what it called while the play ran is no news after the whistle).
+const told = { cards: 0, qb: 0, by: 0, int: 0 };
+for (let i = 0; i < 160; i++) {
+  const g = createGame({ home: LG.teamForGame(qa), away: LG.teamForGame(qb), seed: 900 + i });
+  g.phase = 'play'; g.spot = 12 + ((i * 29) % 80); g.down = 1 + (i % 4); g.toGo = Math.min(10, 100 - g.spot); g.poss = i % 2;
+  const off = i % 3 ? aiOffenseCall(g) : 'four_verts', def = aiDefenseCall(g);
+  if (!['run', 'pass'].includes(OFF_PLAYS[off].kind)) continue;
+  const lp = createLivePlay(g, off, def, {}), before = { poss: g.poss, down: g.down, toGo: g.toGo, spot: g.spot, score: [...g.score], quarter: g.quarter };
+  const booths = [createBooth(i), createBooth(i)];
+  snap(lp);
+  for (let s = 0, n = 0; s < 60 * 20 && !lp.result; s++) {
+    step(lp, null);
+    if (!lp.result) while (n < lp.events.length) { const ev = lp.events[n++]; for (const B of booths) liveLine(B, lp, ev); }
+  }
+  const e = runLivePlay(g, off, def, lp.result, playSeconds(lp));
+  const facts = { ...JSON.parse(JSON.stringify(playFacts(lp))), o: lp.o, d: lp.d, user: lp.user, live: lp };
+  const [here, there] = booths.map((B, k) => afterLines(B, g, e, before, k ? facts : lp).map((l) => l.text).join(' '));
+  ok(here === there, `both booths wrap the play up the same way (${here} / ${there})`);
+  if (lp.result?.turnover === 'int') told.int++;
+  // (The booth looks for the play in the record that comes with it: both are copies there.)
+  const wire = JSON.parse(JSON.stringify({ log: g.log, entry: e }));
+  ok(wire.log.filter((x) => sameEntry(x, wire.entry)).length === 1, 'an online page finds the play in the record that came with it');
+  const own = resultCard(g, e, lp, before), sent = resultCard(g, e, facts, before);
+  ok(JSON.stringify(own) === JSON.stringify(sent), `both pages put up the same card (${own?.head} / ${own?.text} / ${own?.note?.text ?? ''}, and ${sent?.head} / ${sent?.text} / ${sent?.note?.text ?? ''})`);
+  ok(!/\bnobody\b/i.test(`${own?.head} ${own?.text}`), `the card knows who it was (${own?.head} / ${own?.text})`);
+  if (own) { told.cards++; if (/^From \w/.test(own.text)) told.qb++; if (/Tackled by/.test(own.text)) told.by++; }
+}
+ok(told.cards > 80 && told.qb > 10 && told.by > 20 && told.int > 1, `plays from the field name the passer and the tackler (${JSON.stringify(told)})`);
+// A two-point pass that is picked off: the card says so, and does not count the thief among the passers.
+let picked = 0;
+for (let s = 0; s < 400 && picked < 4; s++) {
+  const g = createGame({ home: LG.teamForGame(qa), away: LG.teamForGame(qb), seed: 2000 + s });
+  g.phase = 'pat'; g.poss = s % 2; g.spot = 98; g.score[g.poss] = 6;
+  const before = { poss: g.poss, down: g.down, toGo: g.toGo, spot: g.spot, score: [...g.score], quarter: g.quarter }, team = g.teams[g.poss].name;
+  runPlay(g, 'slant', aiDefenseCall(g));
+  const e = g.log.findLast((x) => x.conversion);
+  if (!/INTERCEPTED/.test(e?.text ?? '')) continue;
+  picked++;
+  const c = resultCard(g, e, null, before);
+  ok(/^Intercepted by \w/.test(c.text) && !c.text.includes(team) && c.ti === 1 - before.poss, `an intercepted try names the man who took it (${c.head} / ${c.text})`);
+}
+ok(picked > 0, 'a two-point pass gets intercepted now and then');
 ok(stingers.td === tds && tds > 0, `every touchdown gets a stinger (${stingers.td} of ${tds})`);
 // (A game won in overtime ends on the score, not a quarter break: the screen adds the final.)
 ok(stingers.quarter >= games * 3 && stingers.final >= games - ot, `quarter breaks and finals get stingers (${JSON.stringify(stingers)})`);
 ok(lines > games * 5, `the booth has something to say (${lines} lines in ${games} games)`);
 ok(segsTotal > games * 60, `drive charts have their snaps (${segsTotal})`);
+ok(cards > games * 100 && moments > games * 4, `every play gets its card, and the big ones a band (${cards} cards, ${moments} of them big, in ${games} games)`);
 
 console.log(`${checks - fails} of ${checks} checks passed in ${Date.now() - t0} ms`);
 if (fails) process.exit(1);

@@ -401,7 +401,8 @@ export function designedWant(lp, p) {
     if (setter) {
       const up = lp.lm?.end ? lp.lm.end.y + out * 0.9 : lp.holeY - out * 3;
       const back = lp.cutY ?? lp.lm?.backB ?? 0;
-      lp.cut = laneTraffic(lp, p, back) + 0.15 < laneTraffic(lp, p, up) * 0.6 ? 'back' : 'up';
+      // (Never back on a reverse: that is where everyone he fooled is.)
+      lp.cut = lp.trick?.kind !== 'reverse' && laneTraffic(lp, p, back) + 0.15 < laneTraffic(lp, p, up) * 0.6 ? 'back' : 'up';
       lp.holeY = lp.cut === 'back' ? back : up;
       lp.bounced = true;
       event(lp, lp.cut === 'back' ? 'cutback' : 'bounce', '', p, setter);

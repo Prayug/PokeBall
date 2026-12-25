@@ -6,6 +6,8 @@
 //   - before the snap the switch key steps through the defense, and back again
 //   - covering a kickoff or a punt, the switch button works for the kicking team too
 //   - with the ball (a pick, your own carrier) it does nothing
+//   - a defender clicked on is taken over as part of the play's input, so its replay takes him too
+//   - someone who only watches (Coach, Auto and Watch mode) is never handed anyone, whatever he presses
 // Exits non-zero on any failure.
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import { createGame } from '../src/engine.js';
@@ -116,6 +118,31 @@ for (const [seed, call, setup] of [[3, 'kick_deep', (g) => { g.phase = 'kickoff'
   settle(lp); snap(lp);
   run(lp, 1.4);
   check(switchRanking(lp).length === 0, 'on offense the switch has nobody to hand you');
+}
+
+// ---- The man clicked on, by name ----
+for (const [seed, off, slot] of [[1, 'inside_run', 'FS'], [2, 'slant', 'CB1'], [4, 'outside_run', 'OLB']]) {
+  const lp = createLivePlay(game(seed, 1), off, 'cover2', { userSide: 0 });
+  settle(lp); snap(lp);
+  const again = structuredClone(lp), log = [];
+  for (let i = 0; i < 60 * 14 && lp.phase === 'live'; i++) {
+    const inp = { ...none, switchTo: i === 40 ? `def:${slot}` : i === 60 ? 'off:RB' : i === 70 ? 'nobody' : null, mx: i > 45 ? 1 : 0, sprint: i > 45, dive: i === 80 };
+    log.push(inp); step(lp, inp);
+    if (i === 40 || i === 71) check(lp.control?.slot === slot || lp.carrier?.ti === lp.user, `seed ${seed}: the click takes ${slot}, and only a man of yours (${lp.control?.slot})`);
+  }
+  for (const inp of log) step(again, inp);
+  check(again.phase === 'dead' && again.end?.how === lp.end?.how && Math.abs(again.ball.x - lp.ball.x) < 1e-6 && again.control?.slot === lp.control?.slot, `seed ${seed}: the same play again ends the same way`);
+}
+
+// ---- Only watching ----
+for (const [seed, call, setup, poss] of [[1, 'inside_run', null, 0], [2, 'slant', null, 0], [3, 'post', null, 1], [4, 'punt', (g) => { g.down = 4; g.toGo = 9; g.spot = 30; }, 0], [5, 'punt', (g) => { g.down = 4; g.toGo = 9; g.spot = 30; }, 1],
+  [6, 'kick_deep', (g) => { g.phase = 'kickoff'; g.spot = 35; }, 0], [7, 'kick_deep', (g) => { g.phase = 'kickoff'; g.spot = 35; }, 1], [8, 'flea_flicker', null, 0]]) {
+  const lp = createLivePlay(game(seed, poss, setup), call, 'cover2', { userSide: 0, watch: true, autoQB: true });
+  settle(lp); snap(lp);
+  let handed = null;
+  for (let i = 0; i < 60 * 20 && lp.phase === 'live'; i++) { step(lp, { mx: 0, my: 1, sprint: true, juke: i % 30 === 0, switchTo: i % 50 === 0 ? 'ball' : null }); handed ??= lp.control; }
+  check(!handed, `watching a ${call} (${poss ? 'theirs' : 'yours'}): nobody is handed to you (${handed?.slot})`);
+  check(lp.phase === 'dead', `watching a ${call}: the play ends by itself`);
 }
 
 console.log(`${checks - failures} of ${checks} checks passed`);

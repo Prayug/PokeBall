@@ -125,7 +125,8 @@ export function bidProblem(L, team, id, release, amount) {
   if (full && (release == null || !team.roster.includes(release))) return 'Pick someone to release: your roster is full.';
   if (!full) release = null;
   if (!Number.isFinite(amount) || amount < askingPrice(id)) return `Bid at least the asking price of $${askingPrice(id)}M.`;
-  if (amount > maxBid(L, team, release)) return `That is over the cap: you can bid up to $${maxBid(L, team, release)}M.`;
+  const max = maxBid(L, team, release);
+  if (amount > max) return max > 0 ? `That is over the cap: you can bid up to $${max}M.` : 'You have no room under the cap for a bid.';
   if (!typeCapOk(L, team, id, release)) return `Already 4 ${PLAYERS[id].types[0]} types.`;
   return null;
 }

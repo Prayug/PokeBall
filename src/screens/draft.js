@@ -1,11 +1,11 @@
 // Draft room and draft grades, with the post-draft trade offer (and the deal cards the trade desk shares).
-import { ATTRS, BASELINE, DEF_SLOTS, OFF_SLOTS, PLAYERS, SLOT_KEYS, ST_SLOTS } from '../ratings.js';
+import { ATTRS, BASELINE, DEF_SLOTS, OFF_SLOTS, PLAYERS, SLOT, SLOT_KEYS, ST_SLOTS } from '../ratings.js';
 import { TYPE_COLORS, TYPE_TRAITS } from '../types.js';
 import * as LG from '../league.js';
 import { SCHEMES, coachLabel } from '../coach.js';
 import { render, setScreen } from '../app.js';
 import { S, clearTimers, save, timers } from '../state.js';
-import { ATTR_SHORT, P, abilityText, bar, esc, ovr, powerHtml, roleHtml, sprite, teamBadge, teamMark, typeChips, user } from '../ui.js';
+import { ATTR_SHORT, P, abilityText, bar, esc, ovr, pageHead, posJob, posName, powerHtml, roleHtml, sprite, teamBadge, teamMark, typeChips, user } from '../ui.js';
 import { shareCardHtml } from './share.js';
 import { send as netSend } from '../net.js';
 import * as TR from '../trades.js';
@@ -49,33 +49,44 @@ const nth = (n) => (n === 1 ? 'Best' : `${n}${(n % 100 >= 11 && n % 100 <= 13) ?
 
 // One line for the board: why the Fit is what it is.
 function fitShort(f, rank) {
-  if (f.rated) return `${nth(rank)} ${f.slot} left`;
-  if (f.open) return `${nth(rank)} ${f.slot} left · open`;
-  return `Backs up ${f.slot}`;
+  if (f.rated) return `${nth(rank)} ${posName(f.slot)} left`;
+  if (f.open) return `${nth(rank)} ${posName(f.slot)} left`;
+  return `Backs up your ${posName(f.slot)}`;
+}
+
+// The ratings that count at a spot, the most important first: the ones its overall is made of,
+// then the next most useful there. (All fifteen in every row were a wall of numbers that pushed
+// the Draft button off the table.)
+const ALSO = { QB: ['awr', 'agi'], RB: ['agi', 'acl'], OL: ['sta', 'awr', 'spd'], WR: ['acl', 'agi'], TE: ['spd', 'acc'], DL: ['tkl', 'sta', 'spd'], LB: ['awr', 'spd'], CB: ['acl', 'awr', 'tkl'], S: ['awr', 'acl'], K: ['awr'], P: ['awr'] };
+const madeOf = (slot) => Object.entries(SLOT[slot].w).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+function ratingsHtml(p, slot, by = null) {
+  const own = madeOf(slot), show = [...new Set([...own, ...ALSO[SLOT[slot].group]])].slice(0, 5);
+  if (ATTRS[by] && !show.includes(by)) show[show.length - 1] = by;
+  return show.map((k) => `<span class="${own.includes(k) ? 'own' : ''} ${k === by ? 'by' : ''}" title="${ATTRS[k]}"><i>${ATTR_SHORT[k]}</i><b>${p.attrs[k]}</b></span>`).join('');
 }
 
 // The longer case for a pick, for the detail card.
 function whyHtml(L, team, id) {
-  const f = draftFit(team, id), p = P(id);
+  const f = draftFit(team, id), p = P(id), at = posName(f.slot);
   const rank = rankerFor(L, team)(id, f.slot);
   const cur = team.slots[f.slot];
   const lines = [];
   if (f.rated) {
-    lines.push(`${nth(rank)} ${f.slot} left at ${f.v}.${cur != null ? ` You start ${esc(P(cur).name)} (${P(cur).ovr[f.slot]}) there.` : ` Your ${f.slot} spot is open.`}`);
+    lines.push(`${nth(rank)} ${at} left at ${f.v}.${cur != null ? ` You start ${esc(P(cur).name)} (${P(cur).ovr[f.slot]}) there.` : ` Your ${at} spot is open.`}`);
   } else if (f.open) {
-    lines.push(`${nth(rank)} ${f.slot} left, and your ${f.slot} spot is open.`);
-    lines.push(`Fit ${fitNum(f)}: ${f.v} at ${f.slot} against ${BASELINE[f.slot]} for a typical starter, times how much the ${f.slot} spot counts.`);
+    lines.push(`${nth(rank)} ${at} left, and you still need one.`);
+    lines.push(`Fit ${fitNum(f)}: ${f.v} at ${at} against ${BASELINE[f.slot]} for a typical starter, times how much the ${at} spot counts.`);
   } else {
     const inc = f.incumbent != null ? P(f.incumbent) : null;
     const gap = inc ? f.v - inc.ovr[f.slot] : 0;
-    lines.push(inc ? (gap > 0 ? `Beats your ${f.slot} ${esc(inc.name)} (${inc.ovr[f.slot]}) by ${gap}: it would start.` : `Backup ${f.slot}, ${-gap} under ${esc(inc.name)} (${inc.ovr[f.slot]}).`) : `Backup ${f.slot}.`);
-    lines.push(`Fit ${fitNum(f)}: 90% of that gap, times how much the ${f.slot} spot counts.`);
+    lines.push(inc ? (gap > 0 ? `Beats your ${at} ${esc(inc.name)} (${inc.ovr[f.slot]}) by ${gap}: it would start.` : `Backup ${at}, ${-gap} under ${esc(inc.name)} (${inc.ovr[f.slot]}).`) : `Backup ${at}.`);
+    lines.push(`Fit ${fitNum(f)}: 90% of that gap, times how much the ${at} spot counts.`);
   }
   const next = nextOwnPick(L, team.id);
   if (next != null) {
     const between = next - L.pickIndex - (L.picks[L.pickIndex]?.team === team.id ? 1 : 0);
     const better = rank - 1;
-    lines.push(between > 0 ? `${between} pick${between === 1 ? '' : 's'} before your next turn${L.picks[L.pickIndex]?.team === team.id ? ' after this one' : ''}${better ? `; ${better} better ${f.slot}${better === 1 ? ' is' : 's are'} still on the board` : ''}.` : 'You pick again right after this.');
+    lines.push(between > 0 ? `${between} pick${between === 1 ? '' : 's'} before your next turn${L.picks[L.pickIndex]?.team === team.id ? ' after this one' : ''}${better ? `; ${better} better ${at}${better === 1 ? ' is' : 's are'} still on the board` : ''}.` : 'You pick again right after this.');
   }
   if (p.legendary) lines.push('Legendary.');
   return `<div class="why"><h4>Why this player</h4>${lines.map((l) => `<p class="small">${l}</p>`).join('')}</div>`;
@@ -130,11 +141,17 @@ function boardIds() {
   return rows;
 }
 
+// The board's first name you can take: who the card and the phone's bar put forward until you
+// pick a row yourself.
+let topId = null;
+const shownId = () => S.draft.sel ?? topId;
+
 export function boardRowsHtml() {
   const L = S.league, me = user();
   const myTurn = LG.currentPick(L)?.team === me.id;
   const rows = boardIds();
-  if (!rows.length) return `<tr><td colspan="17" class="empty">No Pokémon match. Clear the search, type, generation or open-spots filter.</td></tr>`;
+  topId = rows.find(({ id }) => !LG.blockReason(L, me, id))?.id ?? null;
+  if (!rows.length) return `<tr><td colspan="4" class="empty">No Pokémon match. Clear the search, type, generation or open-spots filter.</td></tr>`;
   const rank = rankerFor(L, me);
   const queued = new Set(draftQueue(L, me));
   const canQueue = !S.online;
@@ -144,20 +161,22 @@ export function boardRowsHtml() {
     const why = fitShort(fit, rank(id, fit.slot));
     return `<tr class="${S.draft.sel === id ? 'sel' : ''}" data-act="select" data-id="${id}">
       <td class="pk">${sprite(id, 'sm')}<span><b>${esc(p.name)}</b>${p.legendary ? '<i class="leg">Legendary</i>' : ''}${roleHtml(p)}<span class="types">${typeChips(p.types)}</span></span></td>
-      <td class="fit" title="${esc(why)}"><div class="fitcell"><b class="fitnum">${fitNum(fit)}</b><span class="fitsub"><span class="slot">${fit.slot}</span>${fit.rated ? '' : ovr(fit.v)}</span><span class="fitwhy">${esc(why)}</span></div></td>
-      ${Object.keys(ATTRS).map((k) => `<td class="num a-${k}">${p.attrs[k]}</td>`).join('')}
+      <td class="fit" title="${esc(why)}"><div class="fitcell"><span class="fitsub"><span class="slot">${posName(fit.slot)}</span>${ovr(fit.v)}${fit.rated ? '' : `<b class="fitnum">${fitNum(fit)}</b>`}</span><span class="fitwhy">${esc(why)}</span></div></td>
+      <td class="rat"><div>${ratingsHtml(p, fit.slot, S.draft.sort)}</div></td>
       <td class="acts">${canQueue ? `<button class="btn tiny ghost star ${queued.has(id) ? 'on' : ''}" data-act="queue" data-id="${id}" aria-pressed="${queued.has(id)}" title="${queued.has(id) ? 'Take off your queue' : 'Add to your queue'}">${queued.has(id) ? '★' : '☆'}</button>` : ''}<button class="btn tiny ${myTurn && !block ? 'primary' : ''}" data-act="draftbtn" data-id="${id}" ${myTurn && !block ? '' : 'disabled'} title="${block ? esc(block) : ''}">${block ? 'Blocked' : 'Draft'}</button></td>
     </tr>`;
   }).join('');
 }
 
-// Pinned over the board: the slots still open, each a filter.
+// Pinned over the board: the positions still open, each a filter (and how many, when it is more
+// than one).
 function needsHtml(team) {
   const open = LG.openSlots(team), d = S.draft;
-  if (!open.length) return `<div class="needs"><span class="muted small">Every slot is filled. Fit now rates each Pokémon as a backup.</span></div>`;
+  if (!open.length) return `<div class="needs"><span class="muted small">Every spot is filled. Fit now rates each Pokémon as a backup.</span></div>`;
+  const by = new Map();
+  for (const k of open) by.set(posName(k), [...(by.get(posName(k)) ?? []), k]);
   return `<div class="needs"><span class="needs-l">Still need</span>
-    ${open.map((k) => `<button class="chip-btn ${d.needs === k ? 'on' : ''}" data-act="needslot" data-slot="${k}" aria-pressed="${d.needs === k}">${k}</button>`).join('')}
-    <label class="check small"><input type="checkbox" id="d-needs" ${d.needs ? 'checked' : ''}> Open spots only</label></div>`;
+    ${[...by].map(([n, ks]) => { const on = ks.includes(d.needs); return `<button class="chip-btn ${on ? 'on' : ''}" data-act="needslot" data-slot="${on ? d.needs : ks[0]}" title="${esc(posJob(n))}" aria-pressed="${on}">${n}${ks.length > 1 ? ` <i>${ks.length}</i>` : ''}</button>`; }).join('')}</div>`;
 }
 
 function queueHtml(L, team, myTurn) {
@@ -168,7 +187,7 @@ function queueHtml(L, team, myTurn) {
     ${q.length ? `<ol class="qlist">${q.map((id, i) => {
     const block = LG.blockReason(L, team, id);
     const f = draftFit(team, id, { ...d, rate: 'fit', needs: false });
-    return `<li class="${block ? 'blocked' : ''}">${sprite(id, 'xs')}<button class="qname" data-act="select" data-id="${id}">${esc(P(id).name)}</button><span class="slot">${f.slot}</span>${ovr(f.v)}
+    return `<li class="${block ? 'blocked' : ''}">${sprite(id, 'xs')}<button class="qname" data-act="select" data-id="${id}">${esc(P(id).name)}</button><span class="slot">${posName(f.slot)}</span>${ovr(f.v)}
       <span class="qbtns"><button class="btn tiny ghost" data-act="queueup" data-id="${id}" ${i ? '' : 'disabled'} aria-label="Move ${esc(P(id).name)} up">↑</button><button class="btn tiny ghost" data-act="queuedown" data-id="${id}" ${i < q.length - 1 ? '' : 'disabled'} aria-label="Move ${esc(P(id).name)} down">↓</button><button class="btn tiny ghost" data-act="queue" data-id="${id}" aria-label="Take ${esc(P(id).name)} off your queue">✕</button></span></li>`;
   }).join('')}</ol>` : '<p class="small muted">Star Pokémon on the board (☆) to line them up. When the pick clock runs out, or auto-draft picks for you, it takes the top of your queue first.</p>'}
     ${q.length ? `<div class="actions"><button class="btn primary" data-act="draftqueue" ${myTurn && top != null ? '' : 'disabled'}>${top != null ? `Draft ${esc(P(top).name)}` : 'Nobody you can draft'}</button>
@@ -201,16 +220,69 @@ export function draftSwap(teamId) {
   afterPick();
 }
 
+// The latest picks across the banner, newest first: how the other teams' turns go by while you
+// wait. (told: how many picks the last render showed, so only the new ones slide in.)
+let told = 0;
+function tickerHtml(L) {
+  const list = L.picks.slice(0, L.pickIndex).map((p, i) => ({ p, no: i + 1 })).slice(-12).reverse();
+  const fresh = L.pickIndex > told ? Math.min(3, L.pickIndex - told) : 0;
+  told = L.pickIndex;
+  if (!list.length) return '<p class="ticker muted small">The picks go by here as they are made.</p>';
+  return `<ol class="ticker" aria-label="Latest picks">${list.map(({ p, no }, i) => {
+    const t = L.teams[p.team];
+    return `<li class="${t.user ? 'me' : ''} ${i < fresh ? 'new' : ''}" style="--team:${t.color}" title="${esc(t.name)}"><em>${no}</em>${teamMark(t, 22)}${sprite(p.player, 'xs')}<b>${esc(P(p.player).name)}</b><span>${p.slot === 'BENCH' ? 'Bench' : posName(p.slot)}</span></li>`;
+  }).join('')}</ol>`;
+}
+
+// Your own pick, announced over the banner for a moment. The other teams' turns redraw the page
+// under it, so it carries on from where it was rather than starting over.
+const PICK_SHOW_MS = 2800;
+function announce(id) {
+  const L = S.league, i = L.pickIndex - 1, slot = L.picks[i]?.slot;
+  S.draft.took = { id, no: i + 1, round: L.picks[i]?.round, slot: SLOT[slot] ? slot : P(id).best[0], at: performance.now() };
+  setTimeout(() => document.querySelector('.picked')?.remove(), PICK_SHOW_MS);
+}
+function tookHtml(me) {
+  const T = S.draft.took, ms = T ? performance.now() - T.at : PICK_SHOW_MS;
+  if (ms >= PICK_SHOW_MS) return '';
+  return `<div class="picked" style="--team:${me.color};--t:-${Math.round(ms)}ms"><span class="pk-crest">${teamMark(me, 76)}</span>${sprite(T.id, 'lg')}
+    <div><p class="eyebrow">Round ${T.round}, pick ${T.no} · ${esc(me.name)} take</p><p class="pk-name">${esc(P(T.id).name)}</p></div><p class="pk-at"><b>${posName(T.slot)}</b><span>${P(T.id).ovr[T.slot]}</span></p></div>`;
+}
+
+// On a phone the pick is made from a bar along the bottom edge: the row you tapped (or the best
+// fit), and Draft. While others pick it says whose turn it is and how long until yours.
+export function pickBarHtml() {
+  const L = S.league, me = user(), pk = LG.currentPick(L);
+  if (!pk) return '';
+  if (pk.team !== me.id) {
+    const next = nextOwnPick(L, me.id), away = next - L.pickIndex;
+    return `<span class="pb-t"><span><b>${esc(L.teams[pk.team].name)} pick</b><small>${next == null ? 'You have no picks left' : `You are up in ${away} pick${away === 1 ? '' : 's'}`}</small></span></span>
+      ${S.online ? '' : `<button class="btn primary" data-act="draftskip">${S.draft.autoAll ? 'Finish the draft' : 'Skip to my pick'}</button>`}`;
+  }
+  const id = shownId();
+  if (id == null) return '<span class="pb-t"><span><b>You are on the clock</b><small>Nobody matches the filters</small></span></span>';
+  const f = draftFit(me, id), block = LG.blockReason(L, me, id);
+  return `<button class="pb-t" data-act="draftinfo" aria-label="More about ${esc(P(id).name)}">${sprite(id, 'sm')}<span><b>${esc(P(id).name)}</b><small>${S.draft.sel == null ? 'Best fit · ' : ''}${posName(f.slot)} ${f.v}</small></span></button>
+    <button class="btn primary" data-act="draftbtn" data-id="${id}" ${block ? 'disabled' : ''}>${block ? esc(block) : `Pick ${L.pickIndex + 1} · Draft`}</button>`;
+}
+// A row picked: its card and the phone's bar follow.
+export function showPicked() {
+  for (const [id, html] of [['detail', detailHtml], ['pickbar', pickBarHtml]]) { const el = document.getElementById(id); if (el) el.innerHTML = html(); }
+  document.querySelectorAll('#board-body tr.sel').forEach((r) => r.classList.remove('sel'));
+  document.querySelector(`#board-body tr[data-id="${S.draft.sel}"]`)?.classList.add('sel');
+}
+
 export function renderDraft() {
   const L = S.league, me = user(), d = S.draft;
   const pk = LG.currentPick(L);
   const onClock = pk ? L.teams[pk.team] : null;
   const myTurn = onClock?.id === me.id;
   const types = Object.keys(TYPE_COLORS);
-  const head = (k, label) => `<th class="num a-${k}"><button class="sort ${d.sort === k ? 'on' : ''}" data-act="sort" data-key="${k}" title="${ATTRS[k] ?? ''}">${label}</button></th>`;
-  const recent = L.picks.slice(0, L.pickIndex).slice(-10).reverse();
+  // One entry per position in the rating list: WR1 and WR2 are the same job.
+  const jobs = [...new Map(SLOT_KEYS.map((k) => [posName(k), k]).reverse()).entries()].reverse();
   return `<section class="draft">
     <div class="draft-head">
+      ${tookHtml(me)}
       <div>
         <p class="eyebrow">${(L.season ?? 1) > 1 ? `Season ${L.season} rookie draft · ` : ''}Round ${pk?.round ?? '-'} of ${L.picks[L.picks.length - 1].round} · Pick ${L.pickIndex + 1} of ${L.picks.length}${pk?.from != null ? ` · ${esc(L.teams[pk.from].abbr)}'s pick, traded` : ''}</p>
         <h1>${myTurn ? 'You are on the clock' : `${esc(onClock?.name ?? '')} are picking`}</h1>
@@ -226,6 +298,7 @@ export function renderDraft() {
     : `${!myTurn || d.autoAll ? `<button class="btn primary" data-act="draftskip">${d.autoAll ? 'Finish the draft now' : 'Skip to my pick'}</button>` : ''}
         <button class="btn" data-act="autodraft">${d.autoAll ? 'Stop auto-draft' : 'Auto-draft the rest'}</button>`}
       </div>
+      ${tickerHtml(L)}
     </div>
     <div class="draft-grid">
       <div class="board card">
@@ -233,14 +306,16 @@ export function renderDraft() {
           <input id="d-search" type="search" placeholder="Search Pokémon" value="${esc(d.search)}" aria-label="Search Pokémon">
           <select id="d-type" aria-label="Type filter"><option value="">All types</option>${types.map((t) => `<option ${d.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
           <select id="d-gen" aria-label="Generation filter"><option value="">All gens</option>${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<option value="${n}" ${String(d.gen ?? '') === String(n) ? 'selected' : ''}>Gen ${n}</option>`).join('')}</select>
-          <select id="d-rate" aria-label="Rate at position"><option value="fit" ${d.rate === 'fit' ? 'selected' : ''}>Fit: value to your roster</option>${SLOT_KEYS.map((k) => `<option value="${k}" ${d.rate === k ? 'selected' : ''}>Rate at ${k}</option>`).join('')}</select>
+          <select id="d-rate" aria-label="Rate at position"><option value="fit" ${d.rate === 'fit' ? 'selected' : ''}>Best open spot</option>${jobs.map(([n, k]) => `<option value="${k}" ${d.rate === k ? 'selected' : ''}>Rate at ${n}</option>`).join('')}</select>
+          <select id="d-sort" aria-label="Sort the board"><option value="fit" ${d.sort === 'fit' ? 'selected' : ''}>Sort by fit</option><option value="name" ${d.sort === 'name' ? 'selected' : ''}>Sort by name</option>${Object.entries(ATTRS).map(([k, l]) => `<option value="${k}" ${d.sort === k ? 'selected' : ''}>Sort by ${l.toLowerCase()}</option>`).join('')}</select>
+          ${LG.openSlots(me).length ? `<label class="check small"><input type="checkbox" id="d-needs" ${d.needs ? 'checked' : ''}> Open spots only</label>` : ''}
         </div>
         ${needsHtml(me)}
         <div class="tablewrap">
           <table class="board-table">
             <thead><tr><th><button class="sort ${d.sort === 'name' ? 'on' : ''}" data-act="sort" data-key="name">Pokémon</button></th>
-            <th><button class="sort ${d.sort === 'fit' ? 'on' : ''}" data-act="sort" data-key="fit" title="${d.rate === 'fit' ? 'Value to your roster: the slot weight times the rating over a typical starter, at your best open slot' : `Rating at ${d.rate}`}">${d.rate === 'fit' ? 'Fit' : d.rate}</button></th>
-            ${Object.keys(ATTRS).map((k) => head(k, ATTR_SHORT[k])).join('')}<th></th></tr></thead>
+            <th><button class="sort ${d.sort === 'fit' ? 'on' : ''}" data-act="sort" data-key="fit" title="${d.rate === 'fit' ? 'Value to your roster: the slot weight times the rating over a typical starter, at your best open slot' : `Rating at ${posName(d.rate)}`}">${d.rate === 'fit' ? 'Fit' : posName(d.rate)}</button></th>
+            <th class="rat">Key ratings there</th><th class="acts"><span class="sr">Draft</span></th></tr></thead>
             <tbody id="board-body">${boardRowsHtml()}</tbody>
           </table>
         </div>
@@ -253,19 +328,16 @@ export function renderDraft() {
           <h3>Your roster <span class="muted">${me.roster.length} of ${L.settings.rounds}</span></h3>
           ${rosterSlotsHtml(me)}
         </div>
-        <div class="card">
-          <h3>Recent picks</h3>
-          <ol class="feed">${recent.map((p) => `<li>${teamBadge(L.teams[p.team])}${sprite(p.player, 'xs')}<span>${esc(P(p.player).name)}</span><em>${p.slot}</em></li>`).join('') || '<li class="muted">No picks yet</li>'}</ol>
-        </div>
       </aside>
     </div>
+    <div class="pickbar" id="pickbar">${pickBarHtml()}</div>
   </section>`;
 }
 
 function rosterSlotsHtml(team) {
   const col = (keys) => keys.map((k) => {
     const id = team.slots[k];
-    return `<li><span class="slot">${k}</span>${id ? `${sprite(id, 'xs')}<span>${esc(P(id).name)}</span>${ovr(P(id).ovr[k])}` : '<span class="muted">Open</span>'}</li>`;
+    return `<li><span class="slot">${posName(k)}</span>${id ? `${sprite(id, 'xs')}<span>${esc(P(id).name)}</span>${ovr(P(id).ovr[k])}` : '<span class="muted">Open</span>'}</li>`;
   }).join('');
   return `<div class="slots"><ul>${col(OFF_SLOTS)}</ul><ul>${col(DEF_SLOTS)}${col(ST_SLOTS)}</ul></div>
     ${team.bench.length ? `<p class="muted small">Bench: ${team.bench.map((id) => esc(P(id).name)).join(', ')}</p>` : ''}`;
@@ -275,37 +347,43 @@ function rosterSlotsHtml(team) {
 function rivalEdgeHtml({ good, bad, total }) {
   if (!total) return '<p class="small muted">Type matchups show here once rivals have drafted.</p>';
   const names = (ids) => ids.slice(0, 3).map((x) => esc(P(x).name)).join(', ') + (ids.length > 3 ? ` and ${ids.length - 3} more` : '');
+  if (!good.length && !bad.length) return '<p class="small muted">No type edge either way on the rosters drafted so far.</p>';
   return `<p class="small">Against the ${total} Pokémon on rival rosters: <span class="good">you have the edge on <b>${good.length}</b></span>${good.length ? ` (${names(good)})` : ''},
     <span class="bad">they have the edge on <b>${bad.length}</b></span>${bad.length ? ` (${names(bad)})` : ''}.</p>`;
 }
 
+// The card beside the board: who, Draft, and why, then the facts. With no row picked it puts
+// the best fit forward while you are on the clock.
 export function detailHtml() {
-  const id = S.draft.sel;
-  if (id == null || !PLAYERS[id]) return `<p class="muted">Select a Pokémon on the board to see its positions, ability, power and type matchups.</p>`;
-  const L = S.league, me = user(), p = P(id);
-  const taken = !LG.available(L).includes(id);
+  const L = S.league, me = user();
   const myTurn = LG.currentPick(L)?.team === me.id;
+  const id = S.draft.sel ?? (myTurn ? topId : null);
+  if (id == null || !PLAYERS[id]) return `<p class="muted">Pick a row on the board to read up on a Pokémon while the others choose: its positions, ability, power and type matchups.</p>`;
+  const p = P(id), fit = draftFit(me, id);
+  const taken = !LG.available(L).includes(id);
   const block = LG.blockReason(L, me, id);
   const open = LG.openSlots(me);
   const bestOpen = LG.bestOpenSlot(me, id);
   const edge = LG.rivalEdge(L, id);
   const s = p.stats;
-  return `<div class="dhead">${sprite(id, 'lg')}<div><h3>${esc(p.name)}</h3>${roleHtml(p)}<div class="types">${typeChips(p.types)}</div>
-      <p class="small muted">Gen ${p.gen} · ${(p.height / 10).toFixed(1)} m · ${(p.weight / 10).toFixed(1)} kg</p></div></div>
+  return `${S.draft.sel == null ? '<p class="eyebrow">Best fit for you</p>' : ''}<div class="dhead">${sprite(id, 'lg')}<div><h3>${esc(p.name)}</h3><p class="dh-at"><span class="slot">${posName(fit.slot)}</span>${ovr(fit.v)}</p><p class="dh-job small muted">${esc(posJob(fit.slot))}</p><div class="types">${typeChips(p.types)}</div></div></div>
+    ${taken ? '<p class="muted">Already drafted.</p>' : `<div class="draftto">
+      <button class="btn primary" data-act="draftsel" ${myTurn && !block ? '' : 'disabled'}>${block ? esc(block) : myTurn ? `Draft ${esc(p.name)}` : 'Wait for your pick'}</button>
+      <select id="d-slot" aria-label="Draft into slot">${open.map((k) => `<option value="${k}" ${k === bestOpen ? 'selected' : ''}>as ${k} · ${p.ovr[k]}</option>`).join('')}${open.length === 0 ? '<option value="BENCH">to the bench</option>' : ''}</select>
+    </div>`}
     ${taken ? '' : whyHtml(L, me, id)}
+    <div class="rat">${ratingsHtml(p, fit.slot)}</div>
     ${typeCapHtml(L, me, p)}
     <p class="small"><b>${esc(p.ability)}.</b> ${esc(abilityText(id))}</p>
     ${p.types.map((t) => `<p class="small"><b>${t} trait.</b> ${TYPE_TRAITS[t].text}</p>`).join('')}
     ${powerHtml(id)}
     ${rivalEdgeHtml(edge)}
     <h4>Best positions</h4>
-    <ul class="best">${p.best.slice(0, 3).map((k) => `<li><span class="slot">${k}</span>${bar(p.ovr[k])}${ovr(p.ovr[k])}</li>`).join('')}</ul>
-    <p class="small muted mono">HP ${s.hp} · Atk ${s.atk} · Def ${s.def} · SpA ${s.spa} · SpD ${s.spd} · Spe ${s.spe}</p>
-    ${taken ? '<p class="muted">Already drafted.</p>' : `<div class="draftto">
-      <select id="d-slot" aria-label="Draft into slot">${open.map((k) => `<option value="${k}" ${k === bestOpen ? 'selected' : ''}>${k} · ${p.ovr[k]}</option>`).join('')}${open.length === 0 ? '<option value="BENCH">Bench</option>' : ''}</select>
-      <button class="btn primary" data-act="draftsel" ${myTurn && !block ? '' : 'disabled'}>${block ? esc(block) : myTurn ? `Draft ${esc(p.name)}` : 'Wait for your pick'}</button>
-    </div>`}`;
+    <ul class="best">${bestAt(p).map((k) => `<li title="${esc(posJob(k))}"><span class="slot">${posName(k)}</span>${bar(p.ovr[k])}${ovr(p.ovr[k])}</li>`).join('')}</ul>
+    <p class="small muted mono">${roleHtml(p)} Gen ${p.gen} · ${(p.height / 10).toFixed(1)} m · ${(p.weight / 10).toFixed(1)} kg<br>HP ${s.hp} · Atk ${s.atk} · Def ${s.def} · SpA ${s.spa} · SpD ${s.spd} · Spe ${s.spe}</p>`;
 }
+// Its best three positions, each named once (WR1 and WR2 are one job).
+const bestAt = (p) => p.best.filter((k, i) => p.best.findIndex((x) => posName(x) === posName(k)) === i).slice(0, 3);
 
 // The primary-type cap, and how many of your Pokémon share each of this one's types either way,
 // so a dual-type stack the cap lets through still shows.
@@ -403,29 +481,26 @@ export function renderGrades() {
     rank[k] = grades.map((g) => sorted.indexOf(g[k].value) + 1);
   }
   const n = L.teams.length;
-  const meter = (k, i) => `<span class="gmeter" style="--f:${Math.round(((n - rank[k][i]) / Math.max(1, n - 1)) * 100)}%"><i></i></span>`;
+  // Each bar in the color of its own letter.
+  const meter = (k, i) => `<span class="gmeter g-${grades[i][k].grade[0]}" style="--f:${Math.round(((n - rank[k][i]) / Math.max(1, n - 1)) * 100)}%"><i></i></span>`;
   const me = L.teams.findIndex((t) => t.user);
   const mine = me >= 0 ? `<div class="card gspot" style="--team:${L.teams[me].color}">
       ${teamMark(L.teams[me], 96, 'gs-crest')}
-      <div class="gs-head"><p class="eyebrow">Your draft</p><h2>${esc(L.teams[me].name)}</h2><p class="muted small">${esc(coachLabel(L.teams[me]))}</p></div>
+      <div class="gs-head"><p class="eyebrow">Your draft</p><h2>${esc(L.teams[me].name)}</h2><p class="muted small">Style: ${esc(schemeOf(L.teams[me]))}</p></div>
       <div class="gs-units">${units.map(([k, l]) => `<div class="gs-unit"><span class="grade g-${grades[me][k].grade[0]}">${grades[me][k].grade}</span><b>${l}</b>${meter(k, me)}<em>${ordinal(rank[k][me])} of ${n}</em></div>`).join('')}</div>
     </div>` : '';
   return `<section class="grades">
-    <p class="eyebrow">Draft complete</p>
-    <h1>Draft grades</h1>
-    <p class="lede">Each unit is graded against the other ${n - 1} teams. Starters only; your bench subs in as starters tire.</p>
+    ${pageHead({ kicker: `Season ${L.season ?? 1} · Draft complete`, title: 'Draft grades', line: `Each unit is graded against the other ${n - 1} teams. Starters only${L.teams[me]?.bench.length ? '; your bench subs in as they tire' : ''}.`,
+    side: '<button class="btn" data-act="go" data-to="depth">Edit depth chart</button>',
+    main: S.online ? onlineGradesActions(L) : L.phase === 'grades' ? '<button class="btn primary" data-act="startseason">Start the season</button>' : '<button class="btn primary" data-act="go" data-to="season">Go to season</button>' })}
     ${mine}
     <div class="tablewrap card"><table class="gtable">
-      <thead><tr><th>Team</th><th>Coach</th>${units.map(([, l]) => `<th>${l}</th>`).join('')}</tr></thead>
-      <tbody>${order.map(({ t, g }, i) => `<tr class="${t.user ? 'me' : ''}"><td>${teamBadge(t)} ${esc(t.name)}</td><td class="muted">${esc(coachLabel(t))}${t.favTypes ? ` (${t.favTypes.join(', ')})` : ''}</td>
+      <thead><tr><th>Team</th><th>Style</th>${units.map(([, l]) => `<th>${l}</th>`).join('')}</tr></thead>
+      <tbody>${order.map(({ t, g }, i) => `<tr class="${t.user ? 'me' : ''}"><td>${teamBadge(t)} <span class="tn">${esc(t.name)}</span></td><td class="muted">${esc(schemeOf(t))}${t.favTypes ? ` (${t.favTypes.join(', ')})` : ''}</td>
         ${units.map(([k]) => `<td title="${g[k].value} · ${ordinal(rank[k][i])} of ${n}"><span class="grade g-${g[k].grade[0]}">${g[k].grade}</span>${meter(k, i)}</td>`).join('')}</tr>`).join('')}</tbody>
     </table></div>
     ${tradeCardHtml(L)}
-    ${S.online ? '' : `<div class="card share"><h3>Share this league</h3>${shareCardHtml(L)}</div>`}
-    <div class="actions">
-      <button class="btn" data-act="go" data-to="depth">Edit depth chart</button>
-      ${S.online ? onlineGradesActions(L) : L.phase === 'grades' ? '<button class="btn primary" data-act="startseason">Start the season</button>' : '<button class="btn primary" data-act="go" data-to="season">Go to season</button>'}
-    </div>
+    ${S.online ? '' : S.shareOpen ? `<div class="card share"><h3>Share this league</h3>${shareCardHtml(L)}</div>` : `<div class="shareline">${shareCardHtml(L)}<span class="small muted">A friend can draft against the same teams and try to beat your season.</span></div>`}
   </section>`;
 }
 
@@ -436,12 +511,15 @@ function onlineGradesActions(L) {
   if (n.h2h) {
     const ready = (n.players || []).some((p) => p.team === n.yourTeam && p.ready);
     const past = L.online?.h2hResults ?? [];
-    const rec = past.length ? `<span class="small muted">Series: ${L.teams[0].abbr} ${past.filter((r) => r.winner === 0).length}, ${L.teams[1].abbr} ${past.filter((r) => r.winner === 1).length}</span>` : '';
+    const rec = past.length ? `<span class="small muted">Series: ${esc(L.teams[0].abbr)} ${past.filter((r) => r.winner === 0).length}, ${esc(L.teams[1].abbr)} ${past.filter((r) => r.winner === 1).length}</span>` : '';
     return (ready ? '<span class="muted">You are ready. Waiting for the other coach.</span>' : `<button class="btn primary" data-act="onlineready">${past.length ? 'Play again' : 'Play the game'}</button>`) + rec;
   }
   if (L.phase !== 'grades') return '<button class="btn primary" data-act="go" data-to="season">Go to season</button>';
   return n.yourTeam === 0 ? '<button class="btn primary" data-act="startseason">Start the season</button>' : '<span class="muted">Waiting for the commissioner to start the season.</span>';
 }
+
+// How a team drafts and plays: the scheme you chose, or the other general manager's way.
+const schemeOf = (t) => (t.user && !t.human ? SCHEMES[t.coach]?.name ?? 'Balanced' : coachLabel(t));
 
 export function tradeCardHtml(L) {
   const T = L.trade;
@@ -457,18 +535,18 @@ export function tradeCardHtml(L) {
   }
   if (!TR.tradeOpen(L)) return '';
   const note = T.week != null ? 'The offer stands until your next game.' : 'The offer stands until your first game.';
-  return `<div class="card trade"><h3>Trade offer <span class="muted">${teamBadge(from)} ${esc(from.coachName)}</span></h3>
-    <div class="tswap">${dealSideHtml(L, T.get, T.getPicks, 'You get')}<span class="at">for</span>${dealSideHtml(L, T.send, T.sendPicks, 'You send')}</div>
-    <p class="small muted">${esc(from.name)} want ${[names(T.send), ...T.sendPicks.map((k) => esc(TR.pickLabel(L, k)))].filter(Boolean).join(' and ')}. By overall, your best lineup ${T.gain >= 0 ? `improves by ${T.gain}` : `drops by ${-T.gain}`} points. ${note}</p>
+  return `<div class="card trade"><h3>Trade offer <span class="muted">${teamBadge(from)} ${esc(from.name)}</span></h3>
+    <div class="toffer"><div class="tswap">${dealSideHtml(L, T.get, T.getPicks, 'You get')}<span class="at">for</span>${dealSideHtml(L, T.send, T.sendPicks, 'You send')}</div>
+    <div class="tsay"><p class="muted">${esc(from.name)} want ${[names(T.send), ...T.sendPicks.map((k) => esc(TR.pickLabel(L, k)))].filter(Boolean).join(' and ')}. By overall, your best lineup ${T.gain >= 0 ? `improves by ${T.gain}` : `drops by ${-T.gain}`} points. ${note}</p>
     ${tradeKickingHtml(L)}
-    <div class="actions"><button class="btn primary" data-act="tradeyes">Accept</button><button class="btn" data-act="tradeno">Decline</button><button class="btn ghost" data-act="go" data-to="trades">Trade desk</button></div></div>`;
+    <div class="actions"><button class="btn primary" data-act="tradeyes">Accept</button><button class="btn" data-act="tradeno">Decline</button>${S.screen === 'trades' ? '' : '<button class="btn ghost" data-act="go" data-to="trades">Trade desk</button>'}</div></div></div></div>`;
 }
 
 // One side of a deal: each Pokémon with its best slot and overall, then any picks.
 export function dealSideHtml(L, ids, picks, label) {
   const card = (id) => {
     const p = P(id), k = p.best[0];
-    return `<span class="tp">${sprite(id, 'md')}<b>${esc(p.name)}</b><span class="types">${typeChips(p.types)}</span><span><span class="slot">${k}</span>${ovr(p.ovr[k])}</span></span>`;
+    return `<span class="tp">${sprite(id, 'md')}<b>${esc(p.name)}</b><span class="tp-at"><span class="slot">${posName(k)}</span>${ovr(p.ovr[k])}</span><span class="types">${typeChips(p.types)}</span></span>`;
   };
   return `<div class="tside"><span class="muted small">${label}</span>${ids.map(card).join('')}${picks.map((k) => `<span class="pickchip">${esc(TR.pickLabel(L, k))}</span>`).join('')}</div>`;
 }
@@ -496,7 +574,7 @@ export function tradeKickingHtml(L, deal = L.trade) {
 }
 
 export function userDraft(id, slot) {
-  if (S.online) { netSend({ t: 'pick', id, slot }); return; }
+  if (S.online) { netSend({ t: 'pick', id, slot }); backToTop(); return; }
   const L = S.league;
   if (id == null || L.phase !== 'draft') return;
   const pk = LG.currentPick(L);
@@ -504,7 +582,15 @@ export function userDraft(id, slot) {
   if (pk.team !== me.id || LG.blockReason(L, me, id) || !LG.available(L).includes(id)) return;
   clearTimers();
   LG.makePick(L, id, slot && slot !== 'BENCH' && me.slots[slot] == null ? slot : null);
+  announce(id);
+  backToTop();
   afterPick();
+}
+// After a pick the board starts over from the top, with nobody picked out.
+function backToTop() {
+  S.draft.sel = null;
+  document.querySelector('.board .tablewrap')?.scrollTo(0, 0);
+  window.scrollTo(0, 0);
 }
 
 const GROUP_NAMES = { QB: 'quarterbacks', RB: 'running backs', WR: 'receivers', TE: 'tight ends', OL: 'linemen', DL: 'the defensive line', LB: 'linebackers', CB: 'corners', S: 'safeties' };

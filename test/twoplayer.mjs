@@ -103,12 +103,18 @@ if (parts.includes('2p')) {
   await page.click('[data-panel="quick"]');
   await page.click('[data-act="quick2"]');
   await page.waitForFunction(() => window.__pb?.stage && window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 90000 });
-  await page.waitForSelector('#help-ov:not([hidden])', { timeout: 10000 });
-  await page.screenshot({ path: join(out, '2p-0-controls.png') });
-  await page.click('[data-act="helpok"]');
+  // The title card a game opens on says who plays with which keys. Any key moves on.
+  await page.waitForSelector('#bc-open:not([hidden])', { timeout: 10000 });
+  await page.screenshot({ path: join(out, '2p-0-open.png') });
+  const open2 = await page.textContent('#bc-open');
+  check(/Player 1: WASD/.test(open2) && /Player 2: arrow keys/.test(open2), 'the opening card says which keys each player has');
+  // (Within three seconds: left alone, the card goes by itself after six.)
+  await page.waitForFunction(() => window.__pb.stage.loaded >= 1, null, { timeout: 60000 });
+  await page.keyboard.press('Space');
+  await page.waitForSelector('#bc-open', { state: 'hidden', timeout: 3000 });
   // Play two downs so both teams have the ball at least once if the first ends in a change.
   for (let n = 0; n < 2; n++) {
-    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && document.querySelector('.callsheet'), null, { timeout: 120000 });
+    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay && document.querySelector('.callsheet'), null, { timeout: 120000 });
     await page.waitForTimeout(500);
     const poss = await page.evaluate(() => window.__pb.S.game.poss);
     const who1 = await page.textContent('.cs-who');
@@ -168,19 +174,20 @@ if (parts.includes('pad')) {
   check(found, 'D-pad moves focus through the home screen to the quick game button');
   await tap(page, 0);
   await page.waitForFunction(() => window.__pb?.stage && window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 90000 });
-  await page.waitForSelector('#help-ov:not([hidden])', { timeout: 10000 });
+  await page.waitForSelector('#bc-open:not([hidden])', { timeout: 10000 });
+  await page.waitForFunction(() => window.__pb.stage.loaded >= 1, null, { timeout: 60000 });
   await tap(page, 0);
-  check(await page.evaluate(() => document.getElementById('help-ov').hidden), 'A closes the controls card');
+  check(await page.waitForSelector('#bc-open', { state: 'hidden', timeout: 3000 }).then(() => true, () => false), 'A moves on from the opening card');
   // Get past the kickoff to a sheet of plays (a kick's sheet has one category and no pages).
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && document.querySelector('.callsheet'), null, { timeout: 120000 });
+  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay && document.querySelector('.callsheet'), null, { timeout: 120000 });
   for (let i = 0; i < 12 && (await page.evaluate(() => window.__pb.S.game.phase !== 'play')); i++) {
     const pre = await page.evaluate(() => window.__pb.L3.lp?.phase === 'pre');
     if (pre) await page.evaluate(() => window.__pb.doSnap());
     else if (await page.$('.callsheet')) await page.keyboard.press('Enter');
     await page.waitForTimeout(1500);
-    await page.waitForFunction(() => { const L = window.__pb.L3; return (L.flow === 'PLAY_SELECTION' && document.querySelector('.callsheet')) || L.lp?.phase === 'pre'; }, null, { timeout: 180000 }).catch(() => {});
+    await page.waitForFunction(() => { const L = window.__pb.L3; return (L.flow === 'PLAY_SELECTION' && !L.replay && document.querySelector('.callsheet')) || L.lp?.phase === 'pre'; }, null, { timeout: 180000 }).catch(() => {});
   }
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && document.querySelector('.callsheet'), null, { timeout: 120000 });
+  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay && document.querySelector('.callsheet'), null, { timeout: 120000 });
   const onOff = await page.evaluate(() => window.__pb.S.game.poss === 0);
   // Call sheet: RB turns the page, the D-pad picks a card, A calls it.
   const tab0 = await page.evaluate(() => window.__pb.S.csTab ?? 'categories');

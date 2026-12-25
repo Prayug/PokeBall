@@ -54,9 +54,11 @@ export function setCarrier(lp, p) {
   lp.carrierTeam = p.side;
   lp.carrierAt = lp.t;
   p.runFrom = p.x;
-  // The user takes over the ball carrier on their own team.
-  if (lp.user != null && p.ti === lp.user && lp.control !== p) { lp.control = p; lp.manual = false; }
-  if (lp.p2 && p.ti === lp.p2.user && lp.p2.control !== p) { lp.p2.control = p; lp.p2.manual = false; }
+  // The user takes over the ball carrier on their own team (unless he only watches).
+  if (!lp.handsOff) {
+    if (lp.user != null && p.ti === lp.user && lp.control !== p) { lp.control = p; lp.manual = false; }
+    if (lp.p2 && p.ti === lp.p2.user && lp.p2.control !== p) { lp.p2.control = p; lp.p2.manual = false; }
+  }
   // Everyone switches to the ball once it is handed off, caught or picked.
   for (const q of lp.players) {
     if (q === p) continue;
@@ -291,8 +293,10 @@ export function separate(lp, passes = 2) {
         if (mate && !a.eng && !b.eng) ka = a.carrier ? 0.35 : 0.65;
         // The passer in his drop (or whoever a person is steering) brushes past a free teammate:
         // the teammate is moved out of his lane, sideways to it, and he keeps his feet.
-        const pa = row[i] && !row[j] && a.side === b.side && !b.eng && !inTackle(lp, b);
-        const pb = row[j] && !row[i] && a.side === b.side && !a.eng && !inTackle(lp, a);
+        // (Lining up, that goes for both sides: whoever has the longer way to his spot is let through.)
+        const yields = a.side === b.side || lp.phase === 'pre';
+        const pa = row[i] > row[j] && yields && !b.eng && !inTackle(lp, b);
+        const pb = row[j] > row[i] && yields && !a.eng && !inTackle(lp, a);
         if (pa || pb) {
           const P = pa ? a : b, O = pa ? b : a, s = pa ? 1 : -1;
           const [lx, ly] = aside(lp, P, O, ux * s, uy * s);
@@ -352,8 +356,10 @@ export function slide(p, ux, uy, fight = false) {
 }
 
 // Who teammates make room for: the quarterback holding the ball in his drop on a pass (before
-// the throw, the handoff or the scramble), and whoever a person is steering.
+// the throw, the handoff or the scramble), and whoever a person is steering. Before the snap it is
+// the length of his walk to his spot (0 once he is there, see lineUp in live.js): the longer one goes first.
 export function rightOfWay(lp, p) {
+  if (lp.phase === 'pre') return p.togo ?? 0;
   if (p.eng || p.stun > 0) return false;
   if (isManual(lp, p)) return true;
   const qb = lp.off?.QB;

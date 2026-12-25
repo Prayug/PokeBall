@@ -74,6 +74,12 @@ export function switchBest(lp) {
   return pick && pick !== lp.control ? pick : null;
 }
 
+// One of your men by name ('def:FS', the one you clicked on), if he is yours to take.
+export function switchNamed(lp, name) {
+  const side = chasingSide(lp);
+  return (side && lp.players.find((p) => p !== lp.control && p.ti === lp.user && p.side === side && !p.downed && `${p.side}:${p.slot}` === name)) || null;
+}
+
 // The nearest of your men in a direction (dx, dy in the play frame: x downfield for the
 // offense, y across) from the one you have: within 60 degrees of it, nearer and straighter
 // first. Before the snap your men are the defense (on a kick, nobody: the returner is set).

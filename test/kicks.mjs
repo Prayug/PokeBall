@@ -20,10 +20,16 @@ function play(call, spot, i, setup) {
   const odds = fgOdds(g);
   const lp = createLivePlay(g, call, 'base', {});
   snap(lp);
-  let last = null;
+  let last = null, kicked = false;
   for (let k = 0; k < 60 * 16 && lp.phase === 'live'; k++) {
     step(lp, null);
     const b = lp.ball;
+    // The foot meets the ball: it leaves from right in front of the kicker.
+    if (lp.kick?.F && !kicked) {
+      kicked = true;
+      const F = lp.kick.F, kp = lp.kicker, far = Math.hypot(F.sx - kp.x, F.sy - kp.y) - kp.r;
+      if (far > 0.55) problems.push(`${call} seed ${i}: kicked from ${far.toFixed(2)} yd in front of the kicker`);
+    }
     if (last && Math.hypot(b.x - last.x, b.y - last.y) > 1.2 && !(b.holder && last.holder !== b.holder)) problems.push(`${call} seed ${i}: ball jumped ${Math.hypot(b.x - last.x, b.y - last.y).toFixed(2)} yds at t=${lp.t.toFixed(2)}`);
     if (Math.abs(b.y) > SIDE + 12 || b.z > 40) problems.push(`${call} seed ${i}: ball left the stadium`);
     last = { x: b.x, y: b.y, holder: b.holder };

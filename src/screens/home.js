@@ -7,15 +7,17 @@
 import * as LG from '../league.js';
 import { render, setScreen } from '../app.js';
 import { S, firstFreeSlot, reduceMotion, savedSlots } from '../state.js';
-import { P, esc } from '../ui.js';
+import { P, esc, posName } from '../ui.js';
 import { teamLogo } from '../logos.js';
 import { autoAdvance, difficultyHtml } from './game.js';
+import { resetBetweenGames } from './live3d.js';
+import { finishLeagueGame } from './season.js';
 import { SCHEMES, SCHEME_KEYS } from '../coach.js';
 import { sharedInHtml } from './share.js';
 import { LEAGUE_SIZES, roundLabel } from '../geometry.js';
 import { quarterText } from '../engine.js';
 import { TYPE_COLORS } from '../types.js';
-import { lastSeat } from '../net.js';
+import { lastSeat, serverUrl } from '../net.js';
 import { inkOn, kitOf, venueName } from '../kits.js';
 import { paintEndZone } from '../kitdraw.js';
 import { crowdReact, soundOn, ui } from '../audio.js';
@@ -27,8 +29,13 @@ function resumeScreen(L, game) {
   return { draft: 'draft', grades: 'grades', offseason: 'offseason', freeagency: 'freeagency' }[L.phase] ?? 'season';
 }
 export function loadSnapshot(snap) {
+  // Whatever was on the field (a quick game's play, its replay or review) stays behind.
+  resetBetweenGames();
+  S.menuOpen = S.detailsOpen = S.helpOpen = S.coachDown = S.takeOver = false; S.p2Call = null;
   S.league = LG.migrateLeague(snap.league); S.game = LG.replaceRetiredInGame(snap.game ?? null, S.league); S.gameMeta = snap.gameMeta ?? null;
   S.offCuts = null; S.subSel = null; S.resultIdx = null; S.desk = null;
+  // (A game left on its final card is over: it counts.)
+  if (S.game?.final && S.gameMeta && !S.gameMeta.quick) finishLeagueGame({ go: false });
   setScreen(resumeScreen(S.league, S.game));
   if (S.screen === 'game') autoAdvance();
 }
@@ -71,12 +78,13 @@ function pickSlot(slots) {
 const meOf = (L) => L.teams.find((t) => t.user) ?? L.teams[0];
 
 function itemDesc(k, slots) {
-  const n = pickSlot(slots), save = slots.find((x) => x.n === n)?.save;
+  // (With an empty slot picked on the franchise panel, the line still tells of the one there is.)
+  const n = pickSlot(slots), save = slots.find((x) => x.n === n)?.save ?? slots.find((x) => x.save)?.save;
   switch (k) {
     case 'continue': return save ? `${meOf(save.league).name} · Season ${save.league.season ?? 1} · ${phaseLabel(save.league)}` : 'No franchise saved yet. Start one with New franchise.';
     case 'quick': return S.game && !S.game.final && S.gameMeta?.quick ? `Your quick game is still on: ${quickScore(S.game)}.` : 'Two AI-drafted rosters and kickoff right away. Solo, two players, watch or online.';
     case 'new': return 'Name your team, pick a league size and a scheme, then run the draft.';
-    case 'team': return 'Your colors, end-zone wordmark, stadium and chant, plus the depth chart and trades.';
+    case 'team': return 'Your crest, colors, stadium and chant, plus the depth chart and trades.';
     case 'settings': return 'Difficulty, sound, graphics and your save files.';
     default: return '';
   }
@@ -149,7 +157,7 @@ function plateHtml(id) {
   const state = peekMenu()?.modelState(id);
   return `<p class="mp-kicker" style="--tc:${TYPE_COLORS[p.types[0]]}">${p.types.map((t) => `<span class="mp-type" style="--tc:${TYPE_COLORS[t]}">${t}</span>`).join('')}</p>
     <p class="mp-name">${esc(p.name)}</p>
-    <p class="mp-rate"><b>${L.role}</b><span>${p.ovr[L.role]}</span><small>OVR</small></p>
+    <p class="mp-rate"><b>${posName(L.role)}</b><span>${p.ovr[L.role]}</span><small>OVR</small></p>
     <p class="mp-line">${esc(L.line)}${state === 'loading' ? ' <em class="mp-load">3D model loading</em>' : state === 'missing' ? ' <em class="mp-load">3D model not downloaded: run npm run models</em>' : ''}</p>`;
 }
 
@@ -235,7 +243,7 @@ function franchiseCard(n, save) {
       <div class="fr-morebox"><button class="fr-morebtn" data-act="menumore" data-slot="${n}" aria-haspopup="menu" aria-expanded="${more}" aria-label="Save options for slot ${n}">⋯</button>
         ${more ? `<div class="fr-menu" role="menu">${confirm
     ? `<p class="small">Delete ${esc(me.name)} for good?</p><button class="fr-mi danger" role="menuitem" data-act="slotdelete" data-slot="${n}">Delete</button><button class="fr-mi" role="menuitem" data-act="slotkeep">Keep it</button>`
-    : `<button class="fr-mi" role="menuitem" data-act="exportsave" data-slot="${n}">Export save file</button><button class="fr-mi" role="menuitem" data-act="slotgo" data-slot="${n}" data-to="kit">Edit franchise kit</button><button class="fr-mi danger" role="menuitem" data-act="slotconfirm" data-slot="${n}">Delete franchise…</button>`}</div>` : ''}</div>
+    : `<button class="fr-mi" role="menuitem" data-act="exportsave" data-slot="${n}">Export save file</button><button class="fr-mi" role="menuitem" data-act="slotgo" data-slot="${n}" data-to="kit">Edit the kit</button><button class="fr-mi danger" role="menuitem" data-act="slotconfirm" data-slot="${n}">Delete franchise…</button>`}</div>` : ''}</div>
     </div>
     <dl class="fr-facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
     ${next ? `<div class="fr-next" style="--opp:${next.opp.color}"><span class="fr-nl">Next · ${esc(next.label)}</span>
@@ -282,26 +290,27 @@ function quickHtml() {
   const g = S.game;
   const resume = g && !g.final && S.gameMeta?.quick
     ? `<button class="qp-resume" data-act="go" data-to="game">${icon('continue')}<span><b>Back to your game</b><small>${esc(quickScore(g))}</small></span></button>` : '';
+  // Without a server to ask, the online games say so and cannot be pressed.
+  const online = !!serverUrl(), off = online ? '' : 'disabled';
   const seat = !S.online && lastSeat();
   return `${resume}
     <div class="qp-grid">
       <button class="qp-tile big" data-act="quick">${icon('quick')}<b>Play now</b><span>You coach the home side. Two AI-drafted rosters, kickoff right away.</span></button>
-      <button class="qp-tile" data-act="quick2"><b>Two players, one screen</b><span>Player 1 on WASD, player 2 on the arrows, or two gamepads. Each side calls its own plays.</span></button>
-      <button class="qp-tile" data-act="watchgame"><b>Watch a game</b><span>The AI plays both sides under a big scoreboard. Press O to call the next play yourself.</span></button>
-      <button class="qp-tile" data-act="tutorial"><b>Practice the controls</b><span>Six short drills on the field: call and snap, run, throw, switch, tackle and special moves.</span></button>
+      <button class="qp-tile" data-act="quick2"><b>Two players, one screen</b><span><span class="with-keys">Player 1 on WASD, player 2 on the arrows, or two gamepads.</span><span class="with-touch">For two gamepads or one keyboard.</span> Each side calls its own plays.</span></button>
+      <button class="qp-tile" data-act="watchgame"><b>Watch a game</b><span>The AI plays both sides under a big scoreboard.<span class="with-keys"> Press O to call the next play yourself.</span></span></button>
+      <button class="qp-tile" data-act="tutorial"><b>Practice the controls</b><span>Seven short drills on the field: call and snap, run, reach the yellow line, throw, switch, tackle and special moves.</span></button>
     </div>
     <h3 class="mp-sub">Online</h3>
-    ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : `<button class="qp-tile wide" data-act="onlineseek"><b>Find an opponent</b><span>1v1 online: the server pairs you with another coach, you both draft a team head to head, then play each other with it.</span></button>`}
+    ${online ? (S.netMsg ? `<p class="qp-note bad" role="alert">${esc(S.netMsg)}</p>` : '') : '<p class="qp-note">Online play is not available from this copy of the game.</p>'}
+    ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : `<button class="qp-tile wide" data-act="onlineseek" ${off}><b>Find an opponent</b><span>You are paired with another coach. You both draft a team head to head, then play each other with it.</span></button>`}
     <div class="qp-online">
-      <button class="btn" data-act="onlinequick">Quick match online</button>
-      <button class="btn" data-act="onlineh2h" title="You and a friend draft against each other from every Pokémon (up to 3 legendaries each), then play">Head-to-head draft</button>
-      <span class="qp-join"><input id="net-code" maxlength="8" placeholder="Room code" aria-label="Room code"><button class="btn" data-act="onlinejoin">Join</button></span>
+      <button class="btn" data-act="onlinequick" ${off}>Quick match online</button>
+      <button class="btn" data-act="onlineh2h" ${off} title="You and a friend draft against each other from every Pokémon (up to 3 legendaries each), then play">Head-to-head draft</button>
+      <span class="qp-join"><input id="net-code" maxlength="8" placeholder="Room code" aria-label="Room code" ${off}><button class="btn" data-act="onlinejoin" ${off}>Join</button></span>
     </div>
-    ${seat?.code ? `<div class="actions"><button class="btn primary" data-act="onlinerejoin" data-code="${esc(seat.code)}">Rejoin ${seat.mode === 'league' ? 'online league' : 'room'} ${esc(seat.code)}</button></div>` : ''}
-    ${S.netMsg ? `<p class="small bad">${esc(S.netMsg)}</p>` : ''}
+    ${online && seat?.code ? `<div class="actions"><button class="btn primary" data-act="onlinerejoin" data-code="${esc(seat.code)}">Rejoin ${seat.mode === 'league' ? 'online league' : 'room'} ${esc(seat.code)}</button></div>` : ''}
     <h3 class="mp-sub">Difficulty</h3>
-    ${difficultyHtml()}
-    <p class="small muted">For a stream, open the game with <code>?watch</code> on the address and every final rolls into the next game.</p>`;
+    ${difficultyHtml()}`;
 }
 
 function setupHtml(slots) {
@@ -337,7 +346,7 @@ function setupHtml(slots) {
     <div class="nf-foot">
       <label>Save to${slotSelect('f-slot', slots, target)}</label>
       <button class="btn primary mm-cta" type="submit">Start the draft</button>
-      <button class="btn" type="button" data-act="onlineleague">Online league</button>
+      ${serverUrl() ? '<button class="btn" type="button" data-act="onlineleague">Online league</button>' : ''}
     </div>
   </form>`;
 }
@@ -355,14 +364,14 @@ function teamHtml(slots) {
   const roster = LINEUP.map((a) => {
     const p = P(a.id);
     return `<button class="tb-mon ${S.menuTeamPick === a.id ? 'on' : ''}" data-act="menufeature" data-id="${a.id}" style="--tc:${TYPE_COLORS[p.types[0]]}">
-      <span class="tb-n">${esc(p.name)}</span><span class="tb-r">${a.role} <b>${p.ovr[a.role]}</b></span><span class="tb-t">${p.types.join(' / ')}</span></button>`;
+      <span class="tb-n">${esc(p.name)}</span><span class="tb-r">${posName(a.role)} <b>${p.ovr[a.role]}</b></span><span class="tb-t">${p.types.join(' / ')}</span></button>`;
   }).join('');
   const go = (to, title, text, ok = true) => `<button class="tb-tile" ${save ? `data-act="slotgo" data-slot="${n}"` : 'data-act="go"'} data-to="${to}" ${ok ? '' : 'disabled'}><b>${title}</b><span>${text}</span></button>`;
   return `<p class="small muted">Every rating comes from real base stats: Speed makes receivers, Defense and HP make linemen, Sp. Atk makes quarterbacks. Type matchups decide the trenches.</p>
     <div class="tb-roster" role="group" aria-label="The lineup on the field">${roster}</div>
     <h3 class="mp-sub">${me ? `${esc(me.name)} · slot ${n}` : 'Your next franchise'}</h3>
     <div class="tb-tiles">
-      ${go('kit', 'Franchise kit', me ? 'Colors, end-zone wordmark, home stadium, kickoff time and crowd chant.' : 'Colors, wordmark, stadium and chant for quick games and your next league.')}
+      ${go('kit', 'Kit', me ? 'Crest, colors, end-zone wordmark, home stadium, kickoff time and crowd chant.' : 'Crest, colors, stadium and chant for quick games and your next league.')}
       ${me ? go('depth', 'Depth chart', 'Set your starters and the bench.', L.phase !== 'draft') : ''}
       ${me ? go('trades', 'Trade desk', 'Offer Pokémon and picks to the other general managers.', L.schedule.length > 0) : ''}
       ${me ? go('records', 'Records', 'League and franchise record book.') : ''}
@@ -380,8 +389,8 @@ function settingsHtml(slots) {
     <details class="importbox" ${S.importMsg ? 'open' : ''}><summary>Import a save or a shared league</summary>
       <p class="small muted">Load a league from an exported file, or paste its contents, a league code or a share link, into the slot you pick.</p>
       <label>Load into${slotSelect('i-slot', slots, target)}</label>
-      <input type="file" id="import-file" accept="application/json,.json">
-      <textarea id="import-text" rows="3" placeholder="Paste save JSON, a league code or a link"></textarea>
+      <input type="file" id="import-file" accept="application/json,.json" aria-label="Save file to import">
+      <textarea id="import-text" rows="3" aria-label="Save, league code or link to import" placeholder="Paste save JSON, a league code or a link"></textarea>
       <button class="btn" data-act="importpaste">Load what I pasted</button>
       ${S.importMsg ? `<p class="small bad">${esc(S.importMsg)}</p>` : ''}
     </details>
@@ -408,9 +417,11 @@ export function afterHomeRender() {
   if (m) {
     m.setQuality(S.quality ?? 'auto');
     m.mount(host);
-    m.setPanel(S.menuPanel);
+    m.setPanel(document.querySelector('.mm-panel'));
     m.setFeature(featureOf());
     m.setBoardInfo(boardInfo());
+    // (The nameplate stops saying that a model is loading once he stands there.)
+    m.onModel = (id) => { const plate = document.getElementById('mm-plate'); if (plate && id === featureOf()) plate.innerHTML = plateHtml(id); };
   }
   for (const c of document.querySelectorAll('canvas[data-art-slot]')) {
     const save = savedSlots().find((x) => x.n === Number(c.dataset.artSlot))?.save;
@@ -420,6 +431,8 @@ export function afterHomeRender() {
     const el = document.querySelector(wantFocus);
     wantFocus = null;
     el?.focus({ preventScroll: true });
+    // (The name in the box is only a suggestion: typing replaces it.)
+    if (el?.matches('input[type="text"], input:not([type])')) el.select();
   }
 }
 // The franchise on the video board: the save the menu is showing.
@@ -431,9 +444,10 @@ function boardInfo() {
 }
 
 // Hovering or focusing a menu item selects it: it lights up, its line shows, a tick plays and
-// the camera finds its Pokémon. No re-render, so the pointer never loses its place.
+// the camera finds its Pokémon. No re-render, so the pointer never loses its place. While a
+// panel is open its own item stays lit, whatever the pointer or the focus passes over.
 function select(k) {
-  if (!k || S.menuSel === k) return;
+  if (!k || S.menuSel === k || S.menuPanel) return;
   S.menuSel = k;
   for (const b of document.querySelectorAll('.mm-item')) b.classList.toggle('sel', b.dataset.sel === k);
   if (soundOn()) ui('tab');
@@ -471,16 +485,19 @@ export function homeAct(act, el) {
     default: return false;
   }
 }
-function openPanel(k) {
+export function openPanel(k) {
   S.menuPanel = k; S.menuSel = k; S.menuMore = null; S.confirmDelete = null;
   if (k !== 'new') S.menuNewSlot = null;
   if (soundOn()) { ui('click'); crowdReact('cheer', 0.35); }
-  wantFocus = { continue: '.fr-go, .fr-empty .btn', quick: '.qp-resume, .qp-tile', new: '#f-name', team: '.tb-mon', settings: '.mm-panel .diffs .btn.on' }[k];
+  // (On a phone the name box would bring the keyboard up over the form.)
+  const touch = matchMedia('(pointer: coarse)').matches;
+  wantFocus = { continue: '.fr-go, .fr-empty .btn', quick: '.qp-resume, .qp-tile', new: touch ? '.mm-panel [data-act="menuclose"]' : '#f-name', team: '.tb-mon', settings: '.mm-panel .diffs .btn.on' }[k];
   render();
 }
-function closePanel() {
+export function closePanel() {
   const k = S.menuPanel;
   S.menuPanel = null; S.menuMore = null; S.confirmDelete = null; S.importMsg = ''; S.netMsg = '';
+  if (S.menuSlot != null && !savedSlots().find((x) => x.n === S.menuSlot)?.save) S.menuSlot = null;
   wantFocus = k ? `.mm-item[data-sel="${k}"]` : null;
   render();
 }
@@ -514,17 +531,20 @@ export function homeKey(e) {
     return false;
   }
   if (typing) return false;
+  // With nothing focused yet, Enter opens the item that is lit.
+  if ((code === 'Enter' || code === 'NumpadEnter') && document.activeElement === document.body) return pressLit(e);
+  // The item the keys are on: the focused one, else the lit one.
+  const cur = inMenu ? items.indexOf(e.target.closest('.mm-item')) : items.findIndex((b) => b.dataset.sel === S.menuSel);
   if ((code === 'ArrowDown' || code === 'ArrowUp') && (inMenu || !inPanel)) {
     e.preventDefault();
-    const cur = Math.max(0, items.findIndex((b) => b.dataset.sel === S.menuSel));
-    const next = items[(cur + (code === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
-    next.focus();
+    items[(Math.max(0, cur) + (code === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
     return true;
   }
   if (code === 'ArrowRight' && inMenu) {
     e.preventDefault();
-    if (!S.menuPanel || S.menuPanel !== S.menuSel) { openPanel(S.menuSel); return true; }
-    document.querySelector('.mm-panel button, .mm-panel input')?.focus();
+    const k = items[cur]?.dataset.sel;
+    if (S.menuPanel !== k) { items[cur]?.click(); return true; }
+    document.querySelector('.mm-panel :is(button:not(.mp-back), input):not(:disabled)')?.focus();
     return true;
   }
   if (inPanel && (code === 'ArrowLeft' || code === 'ArrowRight') && e.target.classList?.contains('fr-tab')) {
@@ -548,6 +568,15 @@ export function homeKey(e) {
     return true;
   }
   return false;
+}
+
+// Opens the lit item, or steps into the panel that is open (Enter, and A on a gamepad).
+export function pressLit(e) {
+  if (S.screen !== 'home' || S.shareIn) return false;
+  e?.preventDefault();
+  if (S.menuPanel) document.querySelector('.mm-panel :is(button:not(.mp-back), input):not(:disabled)')?.focus();
+  else document.querySelector('.mm-item.sel')?.click();
+  return true;
 }
 
 // Hover and focus select, once for the page.

@@ -6,7 +6,7 @@ import * as TR from '../trades.js';
 import { SLOT_KEYS } from '../ratings.js';
 import { render } from '../app.js';
 import { S, save } from '../state.js';
-import { P, esc, ovr, sprite, teamBadge, user } from '../ui.js';
+import { P, esc, ovr, pageHead, posName, sprite, teamBadge, user } from '../ui.js';
 import { dealSideHtml, tradeCardHtml, tradeKickingHtml, tradeMovesHtml } from './draft.js';
 import { latestPower } from '../weekly.js';
 import { send as netSend } from '../net.js';
@@ -31,9 +31,8 @@ export function renderTrades() {
   const st = LG.standings(L);
   const order = latestPower(L) ?? st.map((r) => r.id);
   return `<section class="trades">
-    <p class="eyebrow">Season ${L.season ?? 1} · ${when}</p>
-    <h1>Trade desk</h1>
-    <p class="lede">Trade up to ${TR.MAX_PLAYERS} Pokémon each way, plus next season's first- and second-round picks. Rosters stay at ${L.settings.rounds}: take in more than you send and your lowest keep-value goes; send more and you sign the best Pokémon nobody has. A pick moves its slot in the rookie draft, so a first-rounder from a bad team is worth the most.</p>
+    ${pageHead({ kicker: `Season ${L.season ?? 1} · ${when}`, title: 'Trade desk',
+    line: `Trade up to ${TR.MAX_PLAYERS} Pokémon each way, plus next season's first- and second-round picks. Rosters stay at ${L.settings.rounds}: take in more than you send and your least useful Pokémon goes; send more and you sign the best one nobody has.` })}
     <div class="season-grid">
       <div class="col">
         ${D.msg ? `<div class="card verdict ${D.ok ? 'yes' : 'no'}" role="status"><p>${esc(D.msg)}</p>${D.ok && D.entry ? tradeMovesHtml(L, D.entry) : ''}</div>` : ''}
@@ -47,7 +46,7 @@ export function renderTrades() {
           const t = L.teams[id], s = TR.teamStance(L, id, order), rec = st.find((r) => r.id === id);
           return `<li>${teamBadge(t)} ${esc(t.name)} <span class="small muted">${rec.w}-${rec.l}${rec.t ? `-${rec.t}` : ''} · ${STANCE[s]}</span>${open ? ` <button class="btn tiny" data-act="deskteam" data-team="${id}">Talk</button>` : ''}</li>`;
         }).join('')}</ul>
-          <p class="small muted">Contenders want help now and value picks less; rebuilders take picks over Pokémon.</p></div>
+          <p class="small muted">Contenders want help now and value picks less; rebuilders take picks over Pokémon. A pick from a bad team is the best kind.</p></div>
         ${logHtml(L)}
       </div>
     </div>
@@ -60,7 +59,7 @@ function builderHtml(L, me, D) {
   const empty = !D.send.length && !D.get.length && !D.sendPicks.length && !D.getPicks.length;
   const ev = empty ? null : TR.evaluateTrade(L, deal);
   return `<div class="card"><h3>Build a deal</h3>
-    <label>Trade with <select id="desk-team">${L.teams.filter((t) => !t.user && !t.human).map((t) => `<option value="${t.id}" ${t.id === D.team ? 'selected' : ''}>${esc(t.name)} (${esc(t.coachName)})</option>`).join('')}</select></label>
+    <label>Trade with <select id="desk-team">${L.teams.filter((t) => !t.user && !t.human).map((t) => `<option value="${t.id}" ${t.id === D.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
     <div class="desk-cols">
       <div><h4>You send</h4>${rosterList(L, me, 'send', D.send)}${pickChips(L, TR.picksOwned(L, me.id), 'send', D.sendPicks)}</div>
       <div><h4>${esc(ai.abbr)} send</h4>${rosterList(L, ai, 'get', D.get)}${pickChips(L, TR.picksOwned(L, ai.id), 'get', D.getPicks)}</div>
@@ -79,7 +78,7 @@ function rosterList(L, team, side, chosen) {
     const hurt = L.injuries?.[id];
     const dis = !on && full;
     return `<li><label class="${on ? 'on' : ''} ${dis ? 'dis' : ''}"><input type="checkbox" data-desk="${side}" value="${id}" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''}>
-      ${sprite(id, 'xs')}<span class="pn">${esc(P(id).name)}</span><span class="tag">${slotOf(id) ?? 'BN'}</span>${ovr(P(id).ovr[k])}<span class="sal">$${salary(L, id)}M</span>${hurt ? ' <span class="cond hurt">Hurt</span>' : ''}</label></li>`;
+      ${sprite(id, 'xs')}<span class="pn">${esc(P(id).name)}</span><span class="tag">${slotOf(id) ? posName(slotOf(id)) : 'BN'}</span>${ovr(P(id).ovr[k])}<span class="sal">$${salary(L, id)}M</span>${hurt ? ' <span class="cond hurt">Hurt</span>' : ''}</label></li>`;
   }).join('')}</ul>`;
 }
 
@@ -95,7 +94,7 @@ function verdictHtml(L, ev, D) {
   const C = D.counter;
   return `<div class="trade"><div class="tswap">${dealSideHtml(L, ev.deal.get, ev.deal.getPicks, 'You get')}<span class="at">for</span>${dealSideHtml(L, ev.deal.send, ev.deal.sendPicks, 'You send')}</div></div>
     <div class="verdict ${ev.verdict}"><p><b>${esc(TR.verdictText(L, ev))}</b></p>
-      <p class="small">Your best lineup ${g > 0 ? `improves by ${g}` : g < 0 ? `drops by ${-g}` : 'stays the same'} points${ev.deal.getPicks.length || ev.deal.sendPicks.length ? ', before the picks' : ''}.</p>
+      <p class="small">Your best lineup ${g > 0 ? `improves by ${g} ${g === 1 ? 'point' : 'points'}` : g < 0 ? `drops by ${-g} ${g === -1 ? 'point' : 'points'}` : 'stays the same'}${ev.deal.getPicks.length || ev.deal.sendPicks.length ? ', before the picks' : ''}.</p>
       ${ev.you.payroll != null ? `<p class="small">Payroll after: you $${ev.you.payroll}M (${capLine(L, ev.you.payroll)}), ${esc(L.teams[ev.deal.team].abbr)} $${ev.them.payroll}M (${capLine(L, ev.them.payroll)}).</p>` : ''}
       ${moves}${tradeKickingHtml(L, ev.deal)}</div>
     ${C ? `<div class="verdict yes"><p class="small">${esc(L.teams[C.deal.team].name)} would take it like this:</p>

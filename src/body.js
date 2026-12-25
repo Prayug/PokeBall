@@ -73,6 +73,32 @@ export function setMeasured(id, side, front, back) {
   b.measured = true;
 }
 
+// How far the bulk of a long body reaches ahead of its middle and behind it (tenths of a yard; the
+// middle 80% of the drawn model, halved, as the animation lab measures it). Bodies as round as their
+// capsule are left out. The measured footprint above is only known where the models are drawn; this
+// is written down so that a server and a replay give a Hippowdon the same room as the page does.
+const LONG = {
+  24: [321],
+  22: [382],
+  19: [130, 713],
+  18: [890],
+  17: [87, 350, 618, 902],
+  16: [384],
+  15: [208, 250, 383, 452, 646, 975],
+  14: [24, 450, 469, 847],
+  13: [226, 381, 639],
+  12: [162, 206, 336, 473, 771, 799, 828, 844, 966, 980, 984, 1003],
+  11: [245, 699, 702, 804, 809, 896, 941],
+  10: [134, 367, 483, 750, 888, 1005, 1021],
+  9: [59, 80, 128, 131, 323, 324, 340, 357, 380, 411, 424, 485, 626, 638, 643, 697, 770, 834, 911],
+  8: [3, 38, 53, 119, 171, 232, 243, 264, 365, 373, 400, 488, 526, 558, 563, 604, 738, 746, 752, 784, 880, 908, 916, 943, 967, 978, 1001],
+  7: [101, 168, 203, 205, 211, 219, 368, 435, 468, 508, 518, 693, 735, 748, 832, 973],
+  6: [89, 135, 136, 286, 303, 617, 871, 927, 985],
+  5: [51, 213, 291, 480, 492, 596, 632, 826, 842, 1004],
+};
+const HALF = new Map(Object.entries(LONG).flatMap(([k, ids]) => ids.map((id) => [id, k / 10])));
+export const halfLength = (id) => HALF.get(id) ?? bodyOf(id).r;
+
 // Fit a model to its body. Takes the model's rest-pose extents (in model units):
 //   h:     height of the body (feet to the top of the head, ignoring the last few percent of
 //          spikes, antennae and wing tips above it)
@@ -90,10 +116,11 @@ export function fitModel(B, h, core, tips) {
   lim(Math.max(tips.front, tips.back), B.r * TIP_DEPTH);
   s = Math.max(s, full * MIN_FIT);
   // But never a body a whole formation wide (Kyogre's fins, Wailord, a lying Steelix): past
-  // this the model shrinks after all, down to half its class height at the least.
-  const hard = TIP_HARD * B.r;
+  // this the model shrinks after all, down to half its class height at the least (less for one as
+  // flat as a plate: Stunfisk covered six yards of turf at a foot and a half high).
+  const hard = TIP_HARD * B.r, flat = Math.min(1, Math.max(0.25, (2.6 * h) / Math.max(1e-6, tips.side)));
   s = Math.min(s, hard * TIP_SIDE / Math.max(1e-6, tips.side), hard * TIP_DEPTH / Math.max(1e-6, tips.front, tips.back));
-  return Math.max(s, full * 0.5);
+  return Math.max(s, full * 0.5 * flat);
 }
 
 // The older box-only fit, for the generated figures (their sprite bodies have no appendages

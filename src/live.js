@@ -17,13 +17,15 @@ import { DEF_SCHEMES, coverWant, pursueWant, rushWant, setupDefense } from './li
 import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, looseBall, qbBrain, releasePoint, routeWant, snapFlight, startJump, startThrow, throwAway, windup } from './live/passing.js';
 import { atSnap, shiftStep } from './live/presnap.js';
 import { aiSide, conceptOf, defaultSide, designedWant, meshPoint, runnerWant, setupRun } from './live/runs.js';
-import { switchBest, switchToward } from './live/switching.js';
+import { switchBest, switchNamed, switchToward } from './live/switching.js';
 import { XP_SPOT, kickStep, kickWant, liveKick, returnerCall, setupKick } from './live/kicks.js';
+import { afterAct, afterStep, layOut, pileOn, pileView, settle } from './live/aftermath.js';
 import { rpoRead, setupTrick, trickRead, trickStep, trickWant } from './live/tricks.js';
 import { preSnapFoul } from './penalties.js';
 export { dist, DT, event, finish, GRAVITY, isManual, kin, len, mustGain, note, passBlockWant, perceive, RECEIVERS, seek, separate, setCarrier, sgn, SIDE, slowDown, steer, sticks, traitNotes, unengage } from './live/core.js';
 export { DEF_SCHEMES } from './live/defense.js';
-export { liveKick, returnPrompt } from './live/kicks.js';
+export { finale } from './live/aftermath.js';
+export { clockRun, liveKick, returnPrompt } from './live/kicks.js';
 export { ROUTES, PLAY_ROUTES, OPENNESS, releasePoint, catchHeight, flightAt, flightVel } from './live/passing.js';
 export { OFF_FORMATIONS as FORMATIONS, DEF_FORMATIONS, PLAY_FORMATION, CALL_FRONT, NEUTRAL, isGun };
 
@@ -110,13 +112,17 @@ export function createLivePlay(g, offCall, defCall, opts = {}) {
   if (opts.from) walkIn(lp, opts.from);
   startJet(lp);
   // The returner and the punter come on from the sideline straight to their spots (on a
-  // kickoff, everyone far from his spot does).
-  if (lp.kick && opts.from) for (const p of lp.kick.ko ? lp.players : [lp.kick.returner, lp.kicker]) if (p && dist(p, p.home) > 12) { p.x = p.home.x; p.y = p.home.y; }
+  // kickoff, everyone far from his spot does). Whoever was out there already runs back himself.
+  if (lp.kick && opts.from) for (const p of lp.kick.ko ? lp.players : [lp.kick.returner, lp.kicker]) if (p && dist(p, p.home) > 12 && (lp.kick.ko || !opts.from.has(`${p.ti}:${p.id}`))) { p.x = p.home.x; p.y = p.home.y; }
+  // (Drawn before the first step is taken, he stands here, not on the formation's own mark for him.)
+  for (const p of lp.players) { p.px = p.x; p.py = p.y; }
   if (!lp.kick?.ko) lp.ball.holder = lp.off.C ?? lp.off.QB;
   syncBall(lp);
   trackPossession(lp);
-  // Coach mode (opts.watch): the user called the play and the AI plays every Pokémon.
-  if (opts.watch) lp.control = null;
+  // Coach mode (opts.watch): the user called the play and the AI plays every Pokémon, to the end
+  // (whoever gets the ball later is not handed over either).
+  lp.handsOff = !!opts.watch;
+  if (lp.handsOff) lp.control = null;
   // A kick: the receiving side has the returner; the kicking side takes a cover man once it is away.
   else if (lp.kick) lp.control = lp.user === d && lp.kick.returner ? lp.kick.returner : null;
   else if (lp.user === o) lp.control = lp.off.QB;
@@ -248,30 +254,56 @@ export function validateFormation(lp) {
   return issues;
 }
 
-// Between plays: everyone starts where they finished the last play (or in a huddle when the
-// ball moved far) and jogs to the new spot. from: Map "team:id" -> world { ax, az }.
+// Between plays: everyone starts where they finished the last play and jogs to the new spot.
+// from: Map "team:id" -> world { ax, az, ... } (see worldSpots). He carries on from exactly how he
+// was, facing that way, at that pace, as far up off the turf as he had got, so calling the next
+// play in the middle of the last one's ending never makes anyone jump. When the ball moved a long
+// way the picture cuts (see setPlay in field3d.js), and the men far behind it come into the new one on
+// the run, from the side they are really coming from. When it does not cut they run all of it.
+const FAR = 26, FAR_SEEN = 66, FAR_RUSH = 48;
+// Which way the camera looks: from behind your own team, or the offense when there is none. seat:
+// whose picture it is (from.seat online, where the play is made for both coaches).
+const lens = (lp, seat = lp.p2 ? null : lp.user) => (seat != null && seat === lp.d && !(lp.kick && !lp.kick.ko && !lp.kick.punt) ? -1 : 1) * (lp.o === 0 ? 1 : -1);
 function walkIn(lp, from) {
   const los = lp.o === 0 ? lp.spot : 100 - lp.spot, dir = lp.o === 0 ? 1 : -1;
+  const far = from.lens !== lens(lp, from.seat) || Math.abs(los - from.los) > 30 ? FAR : from.rush ? FAR_RUSH : FAR_SEEN;
   const huddle = { off: { x: -10, y: 0, n: 0 }, def: { x: 8, y: 0, n: 0 } };
   for (const p of lp.players) {
     const f = from.get(`${p.ti}:${p.id}`);
     let x, y;
-    if (f) { x = (f.ax - los) * dir; y = f.az * dir; }
-    if (!f || Math.hypot(x - p.home.x, y - p.home.y) > 24) {
-      // A huddle a few yards off the ball.
+    if (f) {
+      x = (f.ax - los) * dir; y = f.az * dir;
+      const d = Math.hypot(x - p.home.x, y - p.home.y);
+      if (f.hx != null) { p.fx = f.hx * dir; p.fy = f.hz * dir; p.vx = f.vx * dir; p.vy = f.vz * dir; }
+      // Down on the turf after the last play: get up before jogging over.
+      if (f.down) { p.recover = f.down === true ? 0.9 : f.down; if (f.lie) p.lie = { ...f.lie, x: f.lie.x * dir, y: f.lie.y * dir }; }
+      // (A long way to go, or already on it: faster than a jog, to be there with the others.)
+      p.long = d > FAR || Math.hypot(p.vx, p.vy) > p.top;
+      if (d > far) {
+        const k = (FAR - 8 + (p.slot.charCodeAt(0) % 4) * 1.6) / d;
+        x = p.home.x + (x - p.home.x) * k; y = p.home.y + (y - p.home.y) * k;
+        p.fx = (p.home.x - x) / (d * k); p.fy = (p.home.y - y) / (d * k);
+        p.vx = p.fx * p.top * 0.6; p.vy = p.fy * p.top * 0.6; p.recover = 0; p.lie = null;
+      }
+    } else {
+      // Nobody we have seen yet: a huddle a few yards off the ball.
       const H = huddle[p.side], k = H.n++, ang = (k / 11) * Math.PI * 2;
       x = H.x + Math.cos(ang) * 2.6; y = H.y + Math.sin(ang) * 2.6;
     }
     p.x = x; p.y = clamp(y, -SIDE - 3, SIDE + 3);
-    // Down on the turf after the last play: get up before jogging over.
-    if (f?.down) p.recover = 0.9;
   }
-  lp.set = lp.players.every((p) => Math.hypot(p.x - p.home.x, p.y - p.home.y) < 0.3 && !(p.recover > 0));
-  if (lp.set) for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; }
+  lp.set = lp.players.every((p) => Math.hypot(p.x - p.home.x, p.y - p.home.y) < 0.3 && !(p.recover > 0) && facesUp(p));
+  if (lp.set) for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; p.vx = 0; p.vy = 0; }
 }
+// Turned (near enough) to the other side of the ball, the way he has to face at the snap.
+const facesUp = (p) => p.fx * (p.side === 'off' ? 1 : -1) > 0.94;
 
-// Hurry-up: the snap was called while players are still walking up. Everyone sprints to the
-// line and the stragglers are set within a beat, so the snap is never kept waiting.
+// Hurry-up: the snap was called while players are still walking up. Everyone runs to the line, and
+// the snap waits for the last man, but never longer than RUSH_T seconds. RUSH_V: the fastest anyone
+// runs there (yards a second), a slow body with the whole field to cross.
+const RUSH_T = 2.4, RUSH_V = 15;
+// The same for a man with a long way back to the line when nobody is in a hurry.
+const LONG_T = 3.4, LONG_V = 13;
 export function hurry(lp) {
   if (lp.phase === 'pre' && !lp.set && lp.hurry == null) lp.hurry = lp.setT;
 }
@@ -280,28 +312,54 @@ export function hurry(lp) {
 function lineUp(lp) {
   if (lp.set) return;
   lp.setT += DT;
-  const rush = lp.hurry != null;
+  const rush = lp.hurry != null, left = rush ? RUSH_T - (lp.setT - lp.hurry) : 0;
   let done = true;
   for (const p of lp.players) {
     const d = dist(p, p.home);
-    if (p.recover > 0) { p.recover = Math.max(0, p.recover - DT); if (p.recover > 0.25) { done = false; continue; } }
-    if (d > 0.12) {
+    p.togo = 0;
+    if (p.recover > 0) { p.recover = Math.max(0, p.recover - DT * (rush ? 1.6 : 1)); if (p.recover > 0.12) { p.vx *= 0.8; p.vy *= 0.8; done = false; continue; } }
+    p.togo = d > 1.2 ? (p.walk ??= d) : 0;
+    // (Beside it and held off by the man next to him, as on the line of a field goal: he is there.)
+    p.nearT = d < 0.35 ? (p.nearT ?? 0) + DT : 0;
+    if (d > 0.12 && p.nearT < 0.35) {
       done = false;
-      // Jog, then hurry if the play clock is getting on; walk around anyone in the way.
-      seek(p, p.home, rush || lp.setT > 4 ? 1 : d > 6 ? 0.85 : 0.6, 1.4);
+      // Jog, then hurry if the play clock is getting on. With the snap called he runs flat out, and
+      // when that will not get him there in time as fast as it takes, but always on his own legs:
+      // nobody is pulled along.
+      const pace = rush ? clamp((d + 1) / Math.max(0.25, left - 0.75), p.top, RUSH_V) / p.top
+        : p.long && d > 6 ? clamp(d / Math.max(0.6, LONG_T - lp.setT), p.top * 0.85, Math.max(p.top, LONG_V)) / p.top : lp.setT > 4 ? 1 : d > 6 ? 0.85 : 0.6;
+      seek(p, p.home, pace, (rush ? 1.1 : 1.4) * Math.max(1, pace));
       p.aim = null;
-      const [vx, vy] = d > 1.5 ? steer(lp, p, p.want.vx, p.want.vy) : [p.want.vx, p.want.vy];
-      kin(p, vx, vy, p.top, DT);
-      // Hurrying: close the rest of the gap smoothly so nobody is still walking at the snap.
-      if (rush) { const k = 1 - Math.exp(-DT * 4); p.x += (p.home.x - p.x) * k; p.y += (p.home.y - p.y) * k; }
-    } else { p.vx *= 0.6; p.vy *= 0.6; p.x += (p.home.x - p.x) * 0.2; p.y += (p.home.y - p.y) * 0.2; }
+      const [vx, vy] = p.togo ? around(lp, p, p.want.vx, p.want.vy, d) : [p.want.vx, p.want.vy];
+      kin(p, vx, vy, p.top * Math.max(1, pace), DT, rush || pace > 1 ? 1.6 + (22 * (pace - 1)) / p.accel : 1);
+    } else { p.vx *= 0.6; p.vy *= 0.6; p.x += (p.home.x - p.x) * 0.2; p.y += (p.home.y - p.y) * 0.2; if (!facesUp(p)) done = false; }
   }
+  // (Whoever is on his spot, or had the shorter way to it, steps aside, so nobody stays stuck.)
   separate(lp);
-  if (done || lp.setT > 7 || (rush && lp.setT - lp.hurry > 1.1)) {
-    for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; p.vx = 0; p.vy = 0; p.fx = p.side === 'off' ? 1 : -1; p.fy = 0; }
+  if (done || lp.setT > 7 || (rush && left <= 0)) {
+    // (Everyone is already on his spot and turned upfield; what is left of the turn, orient() does.)
+    for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; p.vx = 0; p.vy = 0; p.togo = 0; if (!facesUp(p)) { p.fx = p.side === 'off' ? 1 : -1; p.fy = 0; } }
     lp.set = true;
     startJet(lp);
   }
+}
+// Round whoever is ahead of him on the way to his spot. Two who meet head on both go to their own
+// left, so they pass instead of mirroring each other.
+function around(lp, p, vx, vy, d) {
+  const sp = Math.hypot(vx, vy);
+  if (sp < 0.3) return [vx, vy];
+  const ux = vx / sp, uy = vy / sp, look = Math.min(d, 1.2 + sp * 0.45);
+  let nx = ux, ny = uy;
+  for (const q of lp.players) {
+    const rx = q.x + q.vx * 0.2 - p.x, ry = q.y + q.vy * 0.2 - p.y, along = rx * ux + ry * uy;
+    if (q === p || along <= 0 || along > look) continue;
+    const lat = ry * ux - rx * uy, need = p.r + q.r + 0.2;
+    if (Math.abs(lat) >= need) continue;
+    const k = (1 - Math.abs(lat) / need) * (1.2 - along / look) * 2, side = Math.abs(lat) < 0.15 ? 1 : -sgn(lat);
+    nx -= uy * side * k; ny += ux * side * k;
+  }
+  const l = Math.hypot(nx, ny) || 1;
+  return [(nx / l) * sp, (ny / l) * sp];
 }
 // A jet sweep: once the offense is set, the jet man goes in motion, and the ball is snapped as
 // he gets to the tackle box (see jetMotion).
@@ -396,16 +454,13 @@ export function step(lp, input = null) {
     return;
   }
   if (lp.phase !== 'live') {
-    // After the whistle: everyone pulls up, the tackled pair stays down, a loose ball settles.
+    // After the whistle: the play plays out its ending (see live/aftermath.js) and a loose ball
+    // settles. A held ball stays where it was ruled dead, whatever the man holding it does next:
+    // the spot and the replay's check are read from it.
     lp.tDead = (lp.tDead ?? 0) + DT;
-    for (const p of lp.players) {
-      if (!p.downed) slowDown(p, DT, 3.5); else { p.vx *= 0.8; p.vy *= 0.8; }
-      // Pull up at the bench area rather than running into it.
-      if (Math.abs(p.y) > SIDE + 2) { p.vy *= 0.5; p.y = clamp(p.y, -SIDE - 2.5, SIDE + 2.5); }
-    }
+    afterStep(lp);
     looseBall(lp);
-    syncBall(lp);
-    for (const p of lp.players) { orient(lp, p); classify(lp, p); }
+    for (const p of lp.players) classify(lp, p);
     trackPossession(lp);
     return;
   }
@@ -465,9 +520,12 @@ export function step(lp, input = null) {
   looseBall(lp);
   if (lp.phase === 'live' && lp.fumble?.state === 'loose') recoverStep(lp);
   syncBall(lp);
-  for (const p of lp.players) { classify(lp, p); remember(lp, p); }
   // (A loose ball gets a few more seconds for someone to come up with it.)
   if (lp.phase === 'live' && lp.t > MAX_TIME && !(lp.fumble?.state === 'loose' && lp.t - lp.fumble.t0 < 4)) whistle(lp, 'time');
+  // The whistle: everyone's part in what comes after it is settled now, while the game still
+  // stands as it was for this down (the page puts the result on the books right after this step).
+  if (lp.phase === 'dead') settle(lp);
+  for (const p of lp.players) { if (p.downed) p.flatT = (p.flatT ?? 0) + DT; classify(lp, p); remember(lp, p); }
   trackPossession(lp);
 }
 
@@ -534,7 +592,9 @@ function remember(lp, p) {
 // What each player is doing this step, decided by the simulation from its real state. The
 // renderer picks poses and clips from it, the debug view prints it and the tests check it.
 export const ACTIONS = ['IDLE', 'WALK', 'READY', 'SNAP_REACT', 'ACCEL', 'RUN', 'SPRINT', 'DECEL', 'TURN', 'BACKPEDAL',
-  'BLOCK', 'BLOCKED', 'SHED', 'TACKLE', 'TACKLED', 'REACH', 'CATCH', 'THROW', 'HANDOFF', 'CARRY', 'FALL', 'DOWN', 'RECOVER', 'CELEBRATE', 'STUMBLE', 'JUMP'];
+  'BLOCK', 'BLOCKED', 'SHED', 'TACKLE', 'TACKLED', 'REACH', 'CATCH', 'THROW', 'HANDOFF', 'CARRY', 'FALL', 'DOWN', 'RECOVER', 'CELEBRATE', 'STUMBLE', 'JUMP',
+  // After the whistle (live/aftermath.js): arms up, a clap, a hand for a man on the turf, a hung head.
+  'CHEER', 'CLAP', 'HELP', 'SLUMP'];
 function classify(lp, p) {
   const sp = Math.hypot(p.vx, p.vy);
   // Acceleration along the motion and turn rate, smoothed over a few steps.
@@ -551,11 +611,7 @@ function actionOf(lp, p, sp) {
     if (sp > 0.3) return 'WALK';
     return lp.set ? 'READY' : 'IDLE';
   }
-  if (lp.phase === 'dead') {
-    if (p.downed) return 'DOWN';
-    if (lp.end?.how === 'td' && lp.carrier && p.ti === lp.carrier.ti && dist(p, lp.carrier) < 14) return 'CELEBRATE';
-    return sp > 1.2 ? 'DECEL' : 'IDLE';
-  }
+  if (lp.phase === 'dead') return afterAct(p, sp);
   const T = lp.tackle;
   if (T && T.c === p) return 'TACKLED';
   if (T && T.q === p) return 'TACKLE';
@@ -587,15 +643,17 @@ function actionOf(lp, p, sp) {
 }
 
 function applyInput(lp, inp) {
+  // (Watching is watching: no key takes a man over.)
+  if (lp.handsOff) return;
   let c = lp.control;
   // Your returner under a kick: F (Y on a pad, Q on the keyboard while it is in the air) waves
   // for a fair catch; with the ball caught in his own end zone it downs it for a touchback.
   if (lp.kick && c && c === lp.kick.returner && (inp.fair || inp.switchTo === 'ball')) { returnerCall(lp, c); inp = { ...inp, switchTo: null }; }
   // Switching (see live/switching.js): the button hands you the man best placed to make the
-  // play (tap again for the next best); a flick of the right stick, the nearest man that way.
-  // On defense, and on the kicking team covering a kick.
+  // play (tap again for the next best); a flick of the right stick, the nearest man that way; a
+  // click, the man clicked on. On defense, and on the kicking team covering a kick.
   if (inp.switchTo) {
-    const best = inp.switchTo === 'ball' ? switchBest(lp) : switchToward(lp, inp.switchTo.x, inp.switchTo.y);
+    const best = inp.switchTo === 'ball' ? switchBest(lp) : typeof inp.switchTo === 'string' ? switchNamed(lp, inp.switchTo) : switchToward(lp, inp.switchTo.x, inp.switchTo.y);
     if (best) { if (c) c.input = null; lp.control = c = best; lp.manual = false; }
   }
   if (!c) return;
@@ -667,7 +725,7 @@ function think(lp, p) {
   // running into it.
   if (lp.tackle && (p.role === 'pursue' || p.role === 'escort' || p.role === 'cover' || p.role === 'rush')) {
     if (p.eng) return;
-    const k = lp.tackle.c, ring = k.r + p.r + 0.9 + (p.slot.charCodeAt(0) % 3) * 0.35;
+    const k = lp.tackle.c, ring = k.r + p.r + 1.15 + (p.slot.charCodeAt(0) % 3) * 0.35;
     const dx = p.x - k.x, dy = p.y - k.y, d = len(dx, dy) || 1;
     return seek(p, { x: k.x + (dx / d) * ring, y: k.y + (dy / d) * ring }, 0.55, 1.5);
   }
@@ -833,6 +891,9 @@ function carrierWant(lp, p) {
     const short = mark - p.x;
     if (short > 0 && short < 3) for (const q of lp.players) if (q.side !== p.side && !q.eng && dist(q, p) < 3.5) { north = 1.6 * (1 - short / 3) + 0.6; break; }
   }
+  // The man on a reverse has everyone he fooled behind him: he may cut it up anywhere on the way
+  // across, but he does not turn back into them.
+  const noBack = p === lp.trick?.man && lp.trick.kind === 'reverse' && lp.trick.stage === 'done' && p.x < 2 ? lp.runSide : 0;
   let best = null;
   for (let a = -90; a <= 90; a += 15) {
     const r = (a * Math.PI) / 180;
@@ -857,7 +918,7 @@ function carrierWant(lp, p) {
     const out = lp.clockOut && p.x > 1 ? dy * sgn(p.y || 1) * 0.9 : 0;
     // A designed run near the line still leans to its hole (or the cutback he read).
     const aim = lp.kind === 'run' && p.side === 'off' && p.x < 2 && lp.holeY != null && !lp.kept ? -Math.abs(p.y + dy * 2.2 - lp.holeY) * 0.16 : 0;
-    const score = dx * fwd * (1.7 + north) - danger - Math.abs(a) * 0.002 - strung * Math.max(0, Math.abs(a) - 45) / 45 * 0.9 + out + aim;
+    const score = dx * fwd * (1.7 + north) - danger - Math.abs(a) * 0.002 - strung * Math.max(0, Math.abs(a) - 45) / 45 * 0.9 + out + aim - Math.max(0, -dy * noBack) * 3;
     if (!best || score > best.score) best = { dx, dy, score };
   }
   const l = len(best.dx, best.dy);
@@ -985,11 +1046,15 @@ function faceWant(lp, p) {
   const sp = len(p.vx, p.vy);
   const toward = (q) => [q.x - p.x, q.y - p.y];
   const fwd = p.side === 'off' ? 1 : -1;
-  if (lp.phase === 'pre') return sp > 0.8 ? [p.vx, p.vy] : lp.set || sp < 0.3 ? [fwd, 0] : null;
-  if (lp.phase === 'dead') return sp > 1 ? [p.vx, p.vy] : null;
+  // (In a hurry he turns upfield over his last steps to his spot.)
+  if (lp.phase === 'pre') return sp > 0.8 && !(lp.hurry != null && !lp.set && dist(p, p.home) < 0.7) ? [p.vx, p.vy] : lp.set || lp.hurry != null || sp < 0.3 ? [fwd, 0] : null;
   const T = lp.tackle;
+  // Going down, each turns onto his front or his back the way he will lie (see layOut).
+  if (T && (T.c === p || T.q === p) && p.lie && p.fallU > 0.3) return p.lie.up ? [-p.lie.x, -p.lie.y] : [p.lie.x, p.lie.y];
   if (T && T.q === p) return toward(T.c);
   if (T && T.c === p) return null;
+  // The holder turns to the ball he is putting down.
+  if (p === lp.holder && lp.kick?.spot && !lp.carrierSet) return toward(lp.kick.spot);
   if (p.eng) return toward(p.eng);
   const qb = lp.off.QB;
   if (p === qb && lp.windup) return toward(lp.windup.at ?? lp.windup.r);
@@ -1309,7 +1374,8 @@ function recoverStep(lp) {
   if (Math.abs(b.y) > SIDE || b.x > lp.goalX + 10 || b.x < lp.ownGoalX - 10) {
     // Out of bounds (or out of the end zone): the fumbling team keeps it where it went out.
     F.state = 'out';
-    lp.spotX = clamp(b.x, lp.ownGoalX, lp.goalX);
+    // (Not through the end zone: there it goes back to where it came loose, short of the line.)
+    lp.spotX = b.x >= lp.goalX ? Math.min(F.x, lp.goalX - 1) : clamp(b.x, lp.ownGoalX, lp.goalX);
     event(lp, 'fumbleout', 'The ball rolls out of bounds', null);
     finish(lp, { how: 'fumbleOut', tackler: F.q });
     return;
@@ -1333,9 +1399,9 @@ function recoverStep(lp) {
     setCarrier(lp, who);
     return;
   }
-  // He falls on it where it is.
-  lp.spotX = b.x;
-  who.downed = true; who.vx *= 0.3; who.vy *= 0.3;
+  // He falls on it where it is. (It is his from here on: in the end zone the points are his too.)
+  lp.spotX = b.x; lp.carrier = who;
+  pileOn(lp, who, b);
   lp.ball = { state: 'held', holder: who, x: b.x, y: b.y, z: 0.3 };
   finish(lp, { how: 'recovered', tackler: F.q });
 }
@@ -1441,6 +1507,8 @@ function startTackle(lp, c, q, sack, dove) {
   const big = !dove && !sack && pq > 450 && pq > pc * 1.6 + 150;
   lp.tackle = { c, q, sack, t0: lp.t, T: TACKLE_T * (1 + drag), vx, vy, fp: c.x, fwd, dove, lean: big ? Math.min(lean, 0.15) : lean, big, contact: { x: c.x, y: c.y },
     impact: len(c.vx - q.vx, c.vy - q.vy) };
+  layOut(lp.tackle);
+  lp.tackle.yaw = pileView(lp, c).yaw;
   if (lp.windup) lp.windup = null;
   c.slow = 0; q.dive = dove ? 0.3 : q.dive;
   event(lp, 'contact', `${nm(q.id)} wraps up ${nm(c.id)}`, q, c);
@@ -1470,9 +1538,10 @@ function tackleStep(lp) {
   T.vx *= f; T.vy *= f;
   c.vx = T.vx; c.vy = T.vy; c.x += c.vx * DT; c.y += c.vy * DT;
   if (T.lean && e < T.T) { const k = (T.lean * DT) / T.T; c.x += T.fwd * k; q.x += T.fwd * k; }
-  // The tackler stays wrapped on the side he hit from, at body distance.
+  // The tackler stays wrapped on the side he hit from, at body distance while they are on their
+  // feet; as they go down the two bodies need the length they lie on (see layOut).
   let ux = q.x - c.x, uy = q.y - c.y; const l = len(ux, uy) || 1; ux /= l; uy /= l;
-  const want = (c.r + q.r) * 0.9;
+  const flat = clamp(e / T.T, 0, 1), near = (c.r + q.r) * 0.9, want = near + (Math.max(near, T.gap ?? near) - near) * flat * flat;
   q.vx = T.vx; q.vy = T.vy;
   q.x += q.vx * DT; q.y += q.vy * DT;
   ease(q, c.x + ux * want, c.y + uy * want, 5);
@@ -1568,11 +1637,15 @@ function startExchange(lp, qb, rb, T = EXCHANGE_T) {
 
 // ---------- the result ----------
 
-// Where everyone is on the field in world yards (x from the left end line, z across), for
-// the next play's walk-in.
+// Where everyone is on the field in world yards (x from the left end line, z across), and how: the
+// way he faces, his speed, and if he is on the turf how far he still has to get up (the seconds of
+// p.recover) and which way he lies. The next play's walk-in starts from this.
 export function worldSpots(lp) {
   const los = lp.o === 0 ? lp.spot : 100 - lp.spot, dir = lp.o === 0 ? 1 : -1;
-  return new Map(lp.players.map((p) => [`${p.ti}:${p.id}`, { ax: los + dir * p.x, az: dir * p.y, down: !!p.downed || (p.recover ?? 0) > 0 }]));
+  const spots = new Map(lp.players.map((p) => [`${p.ti}:${p.id}`, {
+    ax: los + dir * p.x, az: dir * p.y, down: p.downed ? 0.9 : p.recover ?? 0, hx: dir * p.fx, hz: dir * p.fy, vx: dir * p.vx, vz: dir * p.vy,
+    lie: p.lie ? { ...p.lie, x: dir * p.lie.x, y: dir * p.lie.y } : null }]));
+  return Object.assign(spots, { los, lens: lens(lp) });
 }
 
 // Play the whole thing with every player on autopilot (tests and "watch" mode).

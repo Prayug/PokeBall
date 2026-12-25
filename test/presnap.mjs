@@ -6,13 +6,14 @@
 //   - shading the coverage moves the zones and alignment; show blitz walks the second level up
 //     and makes the AI offense keep its back in; back out drops the blitzers to normal depth
 //   - every adjusted play still runs to a result
+//   - between plays everybody goes to his new spot on his own legs, in every coach's picture (online too)
 //   - Pro is exactly the game without a difficulty; Rookie and Legend change the read speed,
 //     the catch radius and the luck, in that order
 //   - the "Fits" hint follows the other team's tendencies
 // Exits non-zero on any failure.
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import { createGame, simUntil, eff } from '../src/engine.js';
-import { createLivePlay, step, snap, autoPlay, DT } from '../src/live.js';
+import { createLivePlay, step, snap, autoPlay, hurry, worldSpots, DT } from '../src/live.js';
 import { formationsFor } from '../src/formations.js';
 import { audibles, hotRoute, motionCandidates, startMotion, setShade, setDisguise, canBackOut } from '../src/live/presnap.js';
 import { applyDifficulty, DIFFICULTY } from '../src/difficulty.js';
@@ -158,6 +159,31 @@ for (const [def, man] of [['base', true], ['cover3', false]]) {
   }
   console.log(`user win rate over ${N} games: rookie ${(wins.rookie * 100).toFixed(0)}%  pro ${(wins.pro * 100).toFixed(0)}%  legend ${(wins.legend * 100).toFixed(0)}%`);
   check(wins.rookie > wins.pro + 0.05 && wins.pro > wins.legend + 0.05, 'win rate falls from Rookie to Pro to Legend');
+}
+
+// ---------- between plays ----------
+// The next call comes while the players walk up from the last play: nobody may be anywhere else from
+// one moment to the next. Offline the play belongs to one coach; online it is made for both, and each
+// page says whose picture it shows (from.seat).
+{
+  const where = (lp) => { const los = lp.o === 0 ? lp.spot : 100 - lp.spot, dir = lp.o === 0 ? 1 : -1; return new Map(lp.players.map((p) => [`${p.ti}:${p.id}`, [los + dir * p.x, dir * p.y, p.slot]])); };
+  let longest = 0, longestRush = 0;
+  for (let i = 0; i < 12; i++) for (const you of [0, 1]) for (const [call, wait] of [['slant', 1], ['punt', 3.5]]) for (const online of [false, true]) {
+    const g = game(500 + i, i % 2);
+    const last = createLivePlay(g, 'curl', 'cover3', { userSide: you });
+    run(last); pre(last, 1.8);
+    g.down = 4;
+    const seen = createLivePlay(g, g.poss === you ? 'slant' : 'inside_run', 'base', { userSide: you, from: worldSpots(last) });
+    pre(seen, wait);
+    const from = Object.assign(worldSpots(seen), online ? { rush: true, seat: you } : {});
+    const lp = createLivePlay(g, call, 'cover3', { ...(online ? { userSide: 0, user2: 1 } : { userSide: you }), from });
+    const a = where(seen), b = where(lp), far = [...b].map(([k, v]) => [a.has(k) ? Math.hypot(v[0] - a.get(k)[0], v[1] - a.get(k)[1]) : 0, v[2]]).sort((x, y) => y[0] - x[0])[0];
+    check(far[0] < 0.5, `${online ? 'online' : 'offline'}, ${g.poss === you ? 'your ball' : 'their ball'}, ${call}: ${far[1]} is ${far[0].toFixed(1)} yards away all of a sudden`);
+    if (online) hurry(lp);
+    while (!lp.set && lp.setT < 9) step(lp, null);
+    if (online) longestRush = Math.max(longestRush, lp.setT); else longest = Math.max(longest, lp.setT);
+  }
+  check(longest <= 7.1 && longestRush <= 2.5, `everybody is on his spot in time (${longest.toFixed(1)} s, in a hurry ${longestRush.toFixed(1)} s)`);
 }
 
 // ---------- scouting ----------

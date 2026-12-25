@@ -6,6 +6,8 @@
 //   - a league: two pairs play their games in the same week at once without touching each
 //     other's game, the week advances when both are in, and the playoffs advance too
 //   - a restart: the league and who owns which team come back from disk, tokens included
+//   - the film: every play's recording, sent to both pages, runs to the same end as the play (trick
+//     plays too), and the returner's fair catch key reaches the play
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +17,8 @@ process.env.POKEBALL_LEAGUES = dir;
 process.env.POKEBALL_RECONNECT_MS = '400';
 process.env.POKEBALL_AI_PICK_MS = '1';
 const { listen } = await import('../server/index.js');
-const { rooms, loadLeagues, H2H_LEGEND_CAP } = await import('../server/sim.js');
+const { rooms, loadLeagues, H2H_LEGEND_CAP, createQuick, addClient, onMessage, tick, publicState } = await import('../server/sim.js');
+const { clipFromJson, makeTape, seekTape, advance } = await import('../src/film.js');
 const { PLAYERS } = await import('../src/ratings.js');
 const { simUntil } = await import('../src/engine.js');
 
@@ -90,6 +93,7 @@ async function onePlay(a, b) {
   const w = a.latest('whistle');
   const bw = await b.wait((m) => m.t === 'whistle' && m.g && m.g.log.length === w.g.log.length, 8000);
   check(bw.g.score[0] === w.g.score[0] && bw.g.score[1] === w.g.score[1], `both see ${w.g.score.join('-')}`);
+  check(!w.clip || !!w.facts?.result, 'a play run on the server comes with what the card says about it');
   return w.g.score;
 }
 
@@ -440,6 +444,48 @@ try {
 }
 
 server.closeAll();
+// ---------- the film of an online game ----------
+// One room on a clock of our own, no sockets: two seats that throw, run, juke, switch and return kicks.
+try {
+  const real = Date.now;
+  let now = real(), seq = 1, last = null, plays = 0, fair = 0, asked = 0;
+  Date.now = () => now;
+  const room = createQuick('film'), seats = [addClient(room, 'a'), addClient(room, 'b')], bad = [];
+  for (const c of seats) { c.send = () => {}; onMessage(room, c, { t: 'ready' }); }
+  const calls = ['slant', 'inside_run', 'flea_flicker', 'curl', 'philly', 'toss'];
+  for (let i = 0; i < 60 * 1500 && plays < 26 && !room.g.final; i++) {
+    now += 1000 / 60;
+    const g = room.g, lp = room.lp, seen = room.film.length;
+    if (!lp && room.phase === 'between') {
+      const { need } = publicState(room, seats[0]);
+      for (const n of [0, 1]) if (need.includes(n) && !room.calls[n]) onMessage(room, seats[n], { t: 'call', call: g.phase === 'kickoff' ? 'kick_deep' : g.phase === 'pat' ? 'xp' : g.phase === 'penalty' ? 'accept' : g.poss !== n ? 'cover3' : g.down === 4 || plays % 5 === 4 ? 'punt' : calls[plays % calls.length] });
+    }
+    if (lp?.phase === 'pre' && lp.set) onMessage(room, seats[lp.o], { t: 'snap' });
+    // (Whatever is on the field: a play a flag kills at the snap is never live.)
+    if (lp) last = lp;
+    if (lp?.phase === 'live') {
+      const at = Math.round(lp.t * 60);
+      for (const n of [0, 1]) {
+        const mine = n === 0 ? lp.control : lp.p2?.control, pad = { t: 'input', seq: seq++, mx: mine?.carrier ? 1 : 0, my: 0, sprint: !!mine?.carrier, juke: !!mine?.carrier && at % 40 === 0 };
+        if (lp.o === n && lp.kind === 'pass' && !lp.thrown && at === 115) Object.assign(pad, { throwTo: 'WR1', throwType: 'touch' });
+        if (lp.o !== n && !lp.kick && at === 60) pad.switchTo = 'def:FS';
+        if (lp.kick?.punt && lp.kick.stage === 'air' && mine === lp.kick.returner && !lp.asked) { lp.asked = true; asked++; pad.fair = true; }
+        onMessage(room, seats[n], pad);
+      }
+    }
+    tick(room, now);
+    if (last?.asked && last.kick?.fair && !last.told) { last.told = true; fair++; }
+    if (room.film.length > seen) {
+      plays++;
+      let end;
+      try { const T = makeTape(clipFromJson(room.film[seen]).rec), p = seekTape(T, 0); for (let j = 0; j < T.n; j++) advance(T, p, j); end = { how: p.end?.how, x: p.spotX ?? p.ball.x }; } catch (err) { end = { how: err.message }; }
+      if (end.how !== last.end?.how || Math.abs(end.x - (last.spotX ?? last.ball.x)) > 0.01) bad.push(`${room.off}: ${last.end?.how} at ${(last.spotX ?? last.ball.x).toFixed(1)}, on film ${end.how} at ${end.x?.toFixed?.(1)}`);
+    }
+  }
+  Date.now = real;
+  check(plays >= 20 && !bad.length, `the film of ${plays} online plays ends as each play did${bad.length ? `: ${bad.slice(0, 3).join('; ')}` : ''}`);
+  check(asked > 0 && fair >= asked - 1, `the fair catch key reaches the play (${fair} of ${asked})`);
+} catch (err) { failed++; console.log('FAIL', err?.stack || err); }
 fs.rmSync(dir, { recursive: true, force: true });
 if (failed) { console.log(failed + ' failed'); process.exit(1); }
 console.log('ok');

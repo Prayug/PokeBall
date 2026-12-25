@@ -13,7 +13,7 @@
 // in a two-player game a single pad is player two's, and with two pads the first is player one's.
 import { render } from '../app.js';
 import { S } from '../state.js';
-import { L3, closeHelp, cycleCamera, inputFor, padKey, recall, skipBeat, stage, stopReplay, togglePause } from './live3d.js';
+import { L3, closeHelp, cycleCamera, inputFor, padKey, recall, skipBeat, skipIntro, stage, stopReplay, togglePause } from './live3d.js';
 import { csBack, csMove } from './callsheet.js';
 import { twoPlayer } from './game.js';
 
@@ -42,10 +42,11 @@ function playerOf(n, count) {
 
 function tick() {
   const list = pads();
+  // (Cleared first: a pad that drops out must not leave its stick pushed.)
+  for (const p of [L3, L3.p2in]) p.padStick = null;
   if (!list.length) { raf = 0; return; }
   raf = requestAnimationFrame(tick);
   frames++;
-  for (const p of [L3, L3.p2in]) p.padStick = null;
   list.forEach((gp, n) => poll(gp, playerOf(n, list.length)));
 }
 
@@ -74,11 +75,14 @@ function poll(gp, who) {
   // (or read as new) on the frame the card opens.
   if (S.helpOpen) { if (!st.helpArmed) { st.helpArmed = !pressed[A] && !pressed[B] && !pressed[START]; return; } if (down(A) || down(B) || down(START)) { st.helpArmed = false; closeHelp(); } return; }
   st.helpArmed = false;
+  // Any button moves on from the open, or the card after a break.
+  if (inGame && pressed.some((p, i) => p && !was[i]) && skipIntro()) return;
   if (inGame && L3.replay) { if (down(A) || down(B) || down(START)) stopReplay(); return; }
   if (inGame && down(BACK)) cycleCamera();
   const lp = inGame ? L3.lp : null;
   if (down(START)) {
-    if (lp && lp.phase !== 'dead') togglePause();
+    if (inGame && (S.menuOpen || S.detailsOpen)) { S.menuOpen = S.detailsOpen = false; render(); }
+    else if (inGame && (L3.paused || (lp && lp.phase !== 'dead'))) togglePause();
     else if (inGame) { S.menuOpen = !S.menuOpen; render(); }
   }
   // A after the whistle skips the rest of the result and the walk to the line.
@@ -112,8 +116,11 @@ function poll(gp, who) {
     else if (rm < 0.3) st.flicked = false;
     return;
   }
-  // Off the field (or between plays): move between buttons and press them.
-  if (inGame && !lp && document.querySelector('.callsheet')) {
+  // Off the field (or between plays): move between buttons and press them. B closes the menu.
+  if (inGame && (S.menuOpen || S.detailsOpen) && down(B)) { S.menuOpen = false; S.detailsOpen = false; render(); return; }
+  if (inGame && L3.paused && down(B)) { togglePause(); return; }
+  if (S.screen === 'home' && S.menuPanel && down(B)) { document.querySelector('[data-act="menuclose"]')?.click(); return; }
+  if (inGame && !lp && !S.menuOpen && !S.detailsOpen && document.querySelector('.callsheet')) {
     if (down(LB)) { csMove(-1); return; }
     if (down(RB)) { csMove(1); return; }
     if (down(B) && csBack()) return;
@@ -122,15 +129,15 @@ function poll(gp, who) {
   navigate(st, upv, right, now, down(A));
 }
 
-// Focus moves through the buttons in page order (the call sheet's cards when it is up);
-// A presses the focused one, or the highlighted play on the call sheet.
+// Focus moves through the buttons in page order (the menu's while it is open, the call sheet's
+// cards when it is up); A presses the focused one, or the highlighted play on the call sheet.
 function navigate(st, upv, right, now, press) {
   const dir = Math.abs(upv) > 0.6 ? (upv > 0 ? -1 : 1) : Math.abs(right) > 0.6 ? (right > 0 ? 1 : -1) : 0;
   const N = st.nav;
   let step = 0;
   if (dir && (dir !== N.dir || now >= N.next)) { step = dir; N.next = now + (dir === N.dir ? 140 : 380); }
   N.dir = dir;
-  const scope = document.querySelector('.callsheet:not(.folded)') ?? document.getElementById('app');
+  const scope = document.querySelector('.ov-pause:not([hidden])') ?? document.querySelector('.gpanel') ?? document.querySelector('.callsheet:not(.folded)') ?? document.getElementById('app');
   if (!scope) return;
   const items = [...scope.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), summary')]
     .filter((el) => el.offsetParent !== null);
@@ -144,7 +151,11 @@ function navigate(st, upv, right, now, press) {
     items[i].scrollIntoView?.({ block: 'nearest' });
   }
   if (press) {
-    const el = cur >= 0 ? items[cur] : scope.querySelector('.pcard.fit') ?? scope.querySelector('.pcard');
+    // On the pause card A goes on with the game. On the final card the first press only picks the
+    // button: whoever is still mashing A from the last play has a look at the score first.
+    const main = document.querySelector('.ov-pause:not([hidden]) .btn.primary, .ov-final .btn.primary');
+    if (main && cur < 0 && items.includes(main)) { if (main.closest('.ov-final')) main.focus(); else main.click(); return; }
+    const el = cur >= 0 ? items[cur] : scope.querySelector('.pcard.fit') ?? scope.querySelector('.pcard') ?? scope.querySelector('.mm:not(.has-panel) .mm-item.sel');
     el?.click();
   }
 }

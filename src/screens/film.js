@@ -40,7 +40,7 @@ export function openFilm(k = FILM.reel.length - 1) {
   if (!stage || L3.lp || !FILM.reel.length) return;
   if (L3.replay) stopReplay();
   FILM.open = true;
-  S.menuOpen = false;
+  S.menuOpen = S.soundOpen = false;
   document.body.classList.add('pb-film');
   stage.setCameraMode(FILM.cam);
   ensurePanel();

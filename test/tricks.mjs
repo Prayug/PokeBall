@@ -184,13 +184,16 @@ const handoffs = (lp) => lp.events.filter((e) => e.kind === 'handoff').map((e) =
 
 // ---------- tricks beat aggressive calls, stall against disciplined ones ----------
 {
+  // (A shot play gains 40 yards or nothing: an average over 48 of them is off by two yards or more
+  // either way, as much as the difference looked for here. Ten times as many plays as in the other
+  // checks bring that under one yard.)
   const avg = (off, defs, base) => {
     let y = 0, n = 0;
-    for (let s = 0; s < N * 2; s++) { const lp = live(off, defs[s % defs.length], base + s); y += lp.result.turnover ? -15 : lp.result.yards ?? 0; n++; }
+    for (let s = 0; s < N * 10; s++) { const lp = live(off, defs[s % defs.length], base + s); y += lp.result.turnover ? -15 : lp.result.yards ?? 0; n++; }
     return y / n;
   };
   for (const off of ['flea_flicker', 'hb_pass']) {
-    const a = avg(off, AGGRESSIVE, 700), d = avg(off, DISCIPLINED, 800);
+    const a = avg(off, AGGRESSIVE, 7000), d = avg(off, DISCIPLINED, 8000);
     if (!(a > d + 3)) fail('bite', `${off}: ${a.toFixed(1)} yd vs aggressive calls, ${d.toFixed(1)} vs disciplined`);
     else ok(`${off} by call`, `${a.toFixed(1)} yd a play vs aggressive calls, ${d.toFixed(1)} vs disciplined`);
   }

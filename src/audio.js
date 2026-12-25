@@ -65,9 +65,11 @@ function start() {
 
 export function initAudio() {
   if (typeof window === 'undefined') return;
-  const go = () => { start(); if (ctx?.state === 'suspended') ctx.resume(); };
+  const go = () => { start(); if (ctx && ctx.state !== 'running') ctx.resume(); };
   window.addEventListener('keydown', go, { capture: true });
   window.addEventListener('pointerdown', go, { capture: true });
+  // The game stands still while its page is hidden: so do the crowd and the music.
+  document.addEventListener('visibilitychange', () => { if (!ctx) return; if (document.hidden) ctx.suspend(); else ctx.resume(); });
 }
 
 export function setSound(on) {
@@ -148,6 +150,12 @@ export function setCrowdBase(night) { crowdBase = 0.05 + night * 0.03; }
 export function setCrowdMood(m) { mood = m === 'hush' ? 0.45 : m === 'loud' ? 1.9 : 1; }
 // The play in progress: 0 nothing happening .. 1 a runner loose with the end zone ahead.
 export function setTension(k) { tense = Math.max(0, Math.min(1, k || 0)); }
+// Out of the game, on the menus: the stands go back to a murmur (only a running game moves them).
+export function crowdRest() {
+  excite = 0; tense = 0; mood = 1;
+  if (!ctx || !crowdGain) return;
+  crowdGain.gain.setTargetAtTime(0.05, ctx.currentTime, 0.4); crowdHiGain.gain.setTargetAtTime(0, ctx.currentTime, 0.3);
+}
 export function tickAudio(dt) {
   if (!ctx || !crowdGain) return;
   excite = Math.max(0, excite - dt * 0.25);
@@ -195,6 +203,8 @@ export function sfx(kind) {
     case 'bighit': noise(t, 0.35, 'lowpass', 700, 0.8, 0.8); tone(t, 0.3, 80, 0.45, 'sine', 38); noise(t, 0.06, 'bandpass', 2600, 2, 0.22); noise(t + 0.03, 0.08, 'bandpass', 1700, 1.5, 0.16); crowd(0.5); break;
     case 'catch': noise(t, 0.07, 'bandpass', 1500, 2, 0.3); tone(t, 0.08, 320, 0.08, 'triangle', 220); break;
     case 'throw': noise(t, 0.18, 'highpass', 1800, 0.7, 0.12, 0.04); noise(t + 0.05, 0.35, 'bandpass', 900, 3, 0.05, 0.12); break;
+    // Out of a Poké Ball: the click of the catch and a short rising shimmer (soft: they come in a run).
+    case 'release': noise(t, 0.03, 'highpass', 3200, 0.8, 0.09); tone(t + 0.01, 0.22, 520, 0.03, 'sine', 1560); noise(t + 0.02, 0.26, 'bandpass', 2600, 1.2, 0.045, 0.03); break;
     // The boot of a kick: a deep thump and the leather.
     case 'kick': tone(t, 0.18, 120, 0.5, 'sine', 50); noise(t, 0.09, 'bandpass', 900, 1.2, 0.5); noise(t, 0.04, 'highpass', 3000, 0.7, 0.18); break;
     case 'pads': noise(t, 0.14, 'bandpass', 700, 1.4, 0.18); noise(t + 0.04, 0.1, 'bandpass', 1100, 1.6, 0.12); break;

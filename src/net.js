@@ -4,7 +4,7 @@
 // A dropped connection reconnects on its own and takes back the same seat with the token the
 // server gave it: kept for the tab in a quick match, and in this browser for an online league
 // (so the team is still yours tomorrow).
-import { S } from './state.js';
+import { S, dropGame } from './state.js';
 
 let ws = null, token = '', ui = { render() {}, setScreen() {} }, hooks = {};
 let queue = [];
@@ -259,9 +259,10 @@ export function leave({ keepScreen = false } = {}) {
   S.netMsg = '';
   S.netDown = false;
   S.netSeeking = null;
-  if (S.gameMeta?.online) { S.game = null; S.gameMeta = null; }
-  // The online league was the server's; the local slots are untouched.
+  // The online league was the server's; the local slots are untouched. (A franchise game left under
+  // way on this machine comes back from its slot: without it the next save would write it away.)
   if (wasLeague) S.league = null;
+  if (S.gameMeta?.online) dropGame();
   try { if (/#(play|online)=/.test(location.hash)) history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* no history */ }
   if (!keepScreen) ui.render();
 }
@@ -308,8 +309,9 @@ function handle(msg) {
       if (msg.token) token = msg.token;
       seat = { code: msg.code, mode: msg.mode };
       keepSeat(msg.code, msg.mode, token);
-      // Back after a drop: a play that ended while we were away is over here too.
-      if (!['pre', 'live'].includes(msg.phase)) hooks.reset?.();
+      // Back after a drop: a play that ended while we were away is over here too. And whatever was
+      // on here before the room is over in any case.
+      if (!['pre', 'live'].includes(msg.phase) || !S.gameMeta?.online) hooks.reset?.();
     }
     const was = S.net || {};
     S.online = true;
@@ -326,6 +328,8 @@ function handle(msg) {
     return;
   }
   if (msg.t === 'league') {
+    // (A game left unfinished on this machine is no game of this league: it stays in its slot.)
+    if (!S.gameMeta?.online) { ui.park?.(); S.game = null; S.gameMeta = null; }
     S.league = msg.league;
     const me = msg.league?.teams?.find((t) => t.user);
     if (me) lastLineup = JSON.stringify([me.lineup, me.bench]);
@@ -338,6 +342,7 @@ function handle(msg) {
     return;
   }
   if (msg.t === 'game') {
+    if (!S.gameMeta?.online) ui.park?.();
     S.game = msg.g;
     S.gameMeta = gameMeta(msg.g);
     if (msg.phase === 'between' || msg.phase === 'final') ui.setScreen('game');
@@ -356,8 +361,9 @@ function handle(msg) {
   if (msg.t === 'whistle') { hooks.whistle?.(msg); return; }
   if (msg.t === 'presnap') { hooks.presnap?.(msg); return; }
   if (msg.t === 'localgame') {
-    // Already playing it here (a reconnect in the middle of it): carry on.
-    if (S.gameMeta?.local && S.gameMeta.key === msg.key && S.game && !S.game.final) return;
+    // Already playing it here (a reconnect in the middle of it): carry on. Played to its end while
+    // the connection was gone: the server has yet to hear how it went (once the booth is done with it).
+    if (S.gameMeta?.local && S.gameMeta.key === msg.key && S.game && (!S.game.final || S.game.seed === msg.g?.seed)) { if (S.game.final && !hooks.pending?.()) report(msg.key, S.game); return; }
     ui.startLocal?.(msg, loadLocal(msg.key));
     return;
   }
