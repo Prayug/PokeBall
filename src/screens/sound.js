@@ -28,11 +28,11 @@ export function soundPanelHtml() {
   return `<div class="snd">
     ${check('g-sound', S.sound, 'Sound on <kbd>U</kbd>')}
     ${SLIDERS.map(slider).join('')}
-    ${check('snd-booth', S.booth !== false, `Commentary: ${CREW.pbp.name} and ${CREW.color.name} call the game`)}
+    ${check('snd-booth-on', S.booth !== false, `Commentary: ${CREW.pbp.name} and ${CREW.color.name} call the game`)}
     ${check('snd-voice', S.boothVoice !== false, v ? 'Spoken (off: captions only)' : 'Spoken (this browser has no speech voices: captions only)')}
     ${check('snd-captions', S.captions !== false, 'Captions for the booth')}
     ${check('snd-cries', S.realCries !== false, 'Real Pokémon cries (downloaded from PokeAPI as they play)')}
-    ${check('snd-music', S.music !== false, 'Menu music')}
+    ${check('snd-music-on', S.music !== false, 'Menu music')}
     ${v ? `<p class="small muted snd-voices">Voices: ${v.same ? `${v.pbp} (one voice on this device, pitched apart)` : `${v.pbp} and ${v.color}`}</p>` : ''}
     <button class="btn tiny" data-act="sndtest">Test the booth</button>
   </div>`;
@@ -48,7 +48,7 @@ export function soundInput(t) {
     setVolumes(S.vol); applyBoothPrefs(); savePrefs();
     return true;
   }
-  const flags = { 'g-sound': 'sound', 'snd-booth': 'booth', 'snd-voice': 'boothVoice', 'snd-captions': 'captions', 'snd-cries': 'realCries', 'snd-music': 'music' };
+  const flags = { 'g-sound': 'sound', 'snd-booth-on': 'booth', 'snd-voice': 'boothVoice', 'snd-captions': 'captions', 'snd-cries': 'realCries', 'snd-music-on': 'music' };
   const k = flags[t.id];
   if (!k) return false;
   S[k] = t.checked;

@@ -116,7 +116,9 @@ export function decodeLeague(text) {
     const seed = u32();
     const flags = u8(), rounds = u8(), numTeams = u8();
     const rng = flags & 4 ? u32() : null;
-    const name = str(), abbr = str();
+    // (A link is anybody's writing: a name as long as the box allows, and letters and digits for the
+    // abbreviation.)
+    const name = str().slice(0, 24), abbr = str().replace(/[<>"'`]/g, '').slice(0, 3) || 'PAL';
     const n = (u8() << 8) | u8();
     const picks = [];
     let bit = i * 8;

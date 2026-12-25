@@ -8,6 +8,7 @@ import { chance, clamp, eff, fgOdds, onsideLean, onsideOdds, randn, specialist, 
 import { PLAYERS } from '../ratings.js';
 import { GRAVITY, SIDE, dist, event, finish, isManual, len, seek, setCarrier, setKickResult, sgn, unengage } from './core.js';
 import { buildRoute, flightAt, flightVel } from './passing.js';
+import { pileOn } from './aftermath.js';
 
 // A kick ends through the shared finish (core.js), which reads its result here.
 setKickResult(kickResult);
@@ -21,6 +22,8 @@ const CATCH_R = 1.6;     // how far a returner reaches for a punt
 const POST_H = 3.33;     // the crossbar, in yards
 const POST_W = 3.08;     // half the distance between the uprights
 const KICK_DRAG = 0.2;   // how much speed the air takes off a kicked ball, per second
+// How far in front of the kicker's middle the ball is when his foot meets it: just clear of his body.
+export const kickReach = (kp) => kp.r + 0.15;
 
 // Line both teams up for the kick. `make` builds a player (live.js makePlayer).
 export function setupKick(lp, make) {
@@ -107,8 +110,10 @@ export function kickStep(lp) {
   const K = lp.kick, b = lp.ball;
   if (!K || lp.phase !== 'live') return;
   if (K.stage === 'pre') K.stage = 'snap';
-  if (K.stage === 'snap' && b.state === 'held' && b.holder === lp.snapTo) { K.stage = 'set'; K.caughtAt = lp.t; }
+  // (due: when the foot meets the ball, so that the kicker on the screen starts his swing in time.)
+  if (K.stage === 'snap' && b.state === 'held' && b.holder === lp.snapTo) { K.stage = 'set'; K.caughtAt = lp.t; K.due = lp.t + (K.punt ? 1.05 : 0.8); }
   if (K.ko) { kickoffStep(lp); return; }
+  if (K.stage === 'set' && !K.fake) ballDown(lp);
   if (K.stage === 'set' && K.fake && lp.t - K.caughtAt >= (K.punt ? 0.3 : 0.25)) { fakeIt(lp); return; }
   if (K.stage === 'set' && lp.t - K.caughtAt >= (K.punt ? 1.05 : 0.8)) kickIt(lp);
   if (K.stage === 'air') {
@@ -121,6 +126,24 @@ export function kickStep(lp) {
   } else if (K.stage === 'loose') bouncing(lp);
 }
 
+// From the hands to the foot. A holder has the ball down on the turf in a quarter of a second, out
+// beside him where the kicker comes through; a punter lets it fall in front of him just before he
+// swings. (On a fake it never leaves the hands.)
+function ballDown(lp) {
+  const K = lp.kick, b = lp.ball, kp = lp.kicker, h = lp.holder;
+  const hand = (state) => { if (b.state === 'held') { lp.ball = { state, holder: null, x: b.x, y: b.y, z: b.z }; K.let = { x: b.x, y: b.y, z: b.z, t: lp.t }; } return lp.ball; };
+  if (K.punt) {
+    const left = K.due - lp.t;
+    if (left > 0.27) return;
+    const a = hand('drop'), u = clamp((lp.t - K.let.t) / 0.27, 0, 1);
+    a.x = K.let.x + (kp.x + kickReach(kp) - K.let.x) * u; a.y = K.let.y + (kp.y - K.let.y) * u; a.z = K.let.z + (0.4 - K.let.z) * u * u;
+  } else if (h) {
+    const a = hand('tee'), u = clamp((lp.t - K.let.t) / 0.25, 0, 1), k = u * u * (3 - 2 * u);
+    K.spot ??= { x: h.x + 0.2, y: h.y + (sgn(kp.home.y - h.y) || 1) * (h.r + 0.45) };
+    a.x = K.let.x + (K.spot.x - K.let.x) * k; a.y = K.let.y + (K.spot.y - K.let.y) * k; a.z = K.let.z + (0.25 - K.let.z) * k;
+  }
+}
+
 function kickIt(lp) {
   const K = lp.kick, g = lp.g, kp = lp.kicker, b = lp.ball;
   K.kickedAt = lp.t;
@@ -130,12 +153,12 @@ function kickIt(lp) {
   if (rusher && chance(g, K.punt ? 0.45 : 0.35)) {
     K.stage = 'blocked'; K.blockedAt = lp.t; K.blocker = rusher;
     // It caroms back toward the kicking team's goal.
-    lp.ball = { state: 'loose', holder: null, x: from.x + 0.6, y: from.y, z: 0.9, vx: -4, vy: (from.y - rusher.y) * 1.5, vz: 2.5 };
+    lp.ball = { state: 'loose', holder: null, x: b.x + 0.3, y: b.y, z: 0.9, vx: -4, vy: (from.y - rusher.y) * 1.5, vz: 2.5 };
     event(lp, 'block', '', rusher, kp);
     return;
   }
   const pw = eff(g, lp.o, kp.id, 'kpw'), ac = eff(g, lp.o, kp.id, 'kac');
-  const sx = from.x + 0.5, sy = from.y, z0 = 0.6;
+  const sx = b.x, sy = b.y, z0 = b.z;
   let tx, ty, zc, T;
   if (K.punt) {
     // Gross distance from the line of scrimmage from leg power, spread from accuracy. A coffin
@@ -181,7 +204,7 @@ function kickIt(lp) {
   }
   // The user on the kicking team takes the cover man nearest where it comes down.
   const pad = K.punt ? lp.user === lp.o ? lp : lp.p2?.user === lp.o ? lp.p2 : null : null;
-  if (pad) {
+  if (pad && !lp.handsOff) {
     let best = null;
     for (const p of lp.players) if (p.side === 'off' && p.role === 'kcover' && (!best || dist(p, { x: tx, y: ty }) < dist(best, { x: tx, y: ty }))) best = p;
     if (best) { pad.control = best; pad.manual = false; }
@@ -192,8 +215,10 @@ function kickIt(lp) {
 function puntDown(lp) {
   const K = lp.kick, F = K.F, r = K.returner, g = lp.g;
   const spot = { x: F.tx, y: F.ty };
-  if (Math.abs(F.ty) > SIDE) { lp.spotX = clamp(F.tx, lp.ownGoalX + 1, lp.goalX); K.stage = 'done'; finish(lp, { how: 'out' }); return; }
-  if (F.tx >= lp.goalX && !(r && dist(r, spot) < CATCH_R && F.tx < lp.goalX + 3)) { K.stage = 'done'; finish(lp, { how: 'touchback' }); return; }
+  // (Nobody touches it: it comes down, takes its bounces and rolls out while the whistle goes.)
+  const lands = () => { const v = flightVel(F, F.T), k = Math.min(1, 5 / (Math.hypot(v.vx, v.vy) || 1)); lp.ball = { state: 'loose', holder: null, x: F.tx, y: F.ty, z: lp.ball.z, vx: v.vx * k, vy: v.vy * k, vz: v.vz }; };
+  if (Math.abs(F.ty) > SIDE) { lp.spotX = clamp(F.tx, lp.ownGoalX + 1, lp.goalX); K.stage = 'done'; lands(); finish(lp, { how: 'out' }); return; }
+  if (F.tx >= lp.goalX && !(r && dist(r, spot) < CATCH_R && F.tx < lp.goalX + 3)) { K.stage = 'done'; lands(); finish(lp, { how: 'touchback' }); return; }
   if (r && dist(r, spot) < CATCH_R && chance(g, clamp(0.93 + (r.a.hnd - 60) * 0.003, 0.85, 0.995))) {
     K.catchX = r.x;
     if (K.fair) { lp.spotX = r.x; K.stage = 'done'; lp.ball = { state: 'held', holder: r, x: r.x, y: r.y, z: 1 }; event(lp, 'fair', '', r); finish(lp, { how: 'fair' }); return; }
@@ -242,11 +267,14 @@ export function kickWant(lp, p) {
   switch (p.role) {
     case 'kicker': {
       // The kickoff approach: a run up to the tee.
-      if (K.ko) return seek(p, { x: -0.5, y: 0.3 }, 0.75, 0.2);
+      if (K.ko) return seek(p, { x: 1.5, y: 0 }, 0.75, 0.2);
       if (K.punt) return K.stage === 'set' ? seek(p, { x: p.home.x + 1.6, y: p.home.y }, 0.25, 0.4) : seek(p, p.home, 0.3, 0.4);
-      // The kicker's approach: a couple of steps in to the hold.
-      const h = lp.holder;
-      if (K.stage === 'set' && h) return seek(p, { x: h.x - 0.7, y: h.y + 0.5 }, 0.45, 0.2);
+      // The kicker's approach: a couple of steps in to the ball, timed so that he is there when it is due.
+      if (K.stage === 'set' && K.spot) {
+        const dx = K.spot.x - p.x, dy = K.spot.y - p.y, d = len(dx, dy) || 1, sp = clamp(((d - kickReach(p)) / Math.max(0.1, K.due - lp.t)) * 1.15, 0, p.top);
+        p.want = { vx: (dx / d) * sp, vy: (dy / d) * sp };
+        return;
+      }
       return seek(p, p.home, 0.3, 0.4);
     }
     case 'holder': return seek(p, p.home, 0.2, 0.4);
@@ -326,6 +354,16 @@ export function returnerCall(lp, r) {
     return true;
   }
   return false;
+}
+
+// How much of the play is off the clock so far, for the clocks on the screen and in the stadium. A
+// kickoff only starts it when the returner has the ball out in the field (a touchback takes no time
+// at all) and then makes up the flight, which counts; an onside kick and a try never start it.
+export function clockRun(lp) {
+  const K = lp.kick;
+  if (lp.phase !== 'live' || lp.g.phase === 'pat' || K?.onside) return 0;
+  if (!K?.ko) return lp.t;
+  return K.stage === 'return' && lp.ball.x < lp.goalX ? Math.min(lp.t, 2 * (lp.t - (lp.carrierAt ?? 0))) : 0;
 }
 
 // The returner's choice, for the prompt over the field: where the kick comes down, how close the
@@ -472,7 +510,8 @@ function koUnit(lp, make, ti, side, keep, rank) {
 
 function kickoffStep(lp) {
   const K = lp.kick, b = lp.ball, kp = lp.kicker;
-  if (K.stage === 'approach' && (dist(kp, b) < kp.r + 0.5 || lp.t > 1.6)) koKick(lp);
+  // (The clock only runs out on one who never gets there.)
+  if (K.stage === 'approach' && (dist(kp, b) < kickReach(kp) || lp.t > 3.5)) koKick(lp);
   else if (K.stage === 'air') {
     const F = K.F, e = lp.t - F.t0;
     const at = flightAt(F, Math.min(e, F.T));
@@ -495,12 +534,12 @@ function koKick(lp) {
     K.stage = 'onside'; K.win = chance(g, onsideOdds(g, lp.o)) ? 'off' : 'def';
     const ty = K.side * (5 + 3 * Math.abs(randn(g))), tx = 12 + Math.abs(randn(g)) * 1.5;
     K.on = { tx, ty, T: 1.7 };
-    lp.ball = { state: 'onside', holder: null, x: 0.4, y: 0, z: 0.3 };
+    lp.ball = { state: 'onside', holder: null, x: 0, y: 0, z: 0.25 };
     for (const p of lp.players) if (p.side === 'def' && p !== K.returner && p.x < 20) p.role = 'kscrum';
     return;
   }
   // Deep: the leg sets how far (most strong legs reach the end zone), accuracy the spread.
-  const sx = 0.4, sy = 0, z0 = 0.3;
+  const sx = 0, sy = 0, z0 = 0.25;
   const tx = clamp(63 + (pw - 60) * 0.25 + 4.5 * randn(g), 40, lp.goalX + 9);
   const ty = clamp((7 - (ac - 60) * 0.06) * randn(g), -SIDE + 1, SIDE - 1);
   const T = clamp(3.9 + (pw - 60) * 0.012 + 0.2 * randn(g), 3.3, 4.6);
@@ -508,7 +547,7 @@ function koKick(lp) {
   K.F = { sx, sy, z0, tx, ty, zc, T, vz, t0: lp.t, drag: KICK_DRAG };
   K.landX = tx; K.stage = 'air';
   lp.ball = { state: 'air', holder: null, x: sx, y: sy, z: z0 };
-  if (lp.user === lp.o) {
+  if (lp.user === lp.o && !lp.handsOff) {
     let best = null;
     for (const p of lp.players) if (p.side === 'off' && p.role === 'kcover' && (!best || Math.abs(p.y - ty) < Math.abs(best.y - ty))) best = p;
     if (best) { lp.control = best; lp.manual = false; }
@@ -521,7 +560,7 @@ function onsideStep(lp) {
   const K = lp.kick, b = lp.ball;
   // It skips along the turf in shrinking hops and dies a dozen yards out.
   const u = clamp((lp.t - K.kickedAt) / K.on.T, 0, 1), d = 1 - (1 - u) * (1 - u);
-  b.x = 0.4 + (K.on.tx - 0.4) * d; b.y = K.on.ty * d;
+  b.x = K.on.tx * d; b.y = K.on.ty * d;
   b.z = 0.15 + 1.1 * Math.abs(Math.sin(Math.PI * 3 * u)) * (1 - u);
   if (Math.abs(b.y) > SIDE) { lp.spotX = clamp(b.x, 1, lp.goalX - 1); K.rec = 'def'; K.stage = 'done'; finish(lp, { how: 'onside' }); return; }
   const near = (side) => lp.players.filter((p) => p.side === side && p !== lp.kicker && dist(p, b) < p.r + 0.7 && b.z < 1.4).sort((a, c) => dist(a, b) - dist(c, b))[0];
@@ -531,7 +570,7 @@ function onsideStep(lp) {
     K.rec = w.side; K.stage = 'done'; K.by = w;
     lp.spotX = clamp(b.x, 1, lp.goalX - 1);
     lp.ball = { state: 'held', holder: w, x: w.x, y: w.y, z: 0.4 };
-    w.downed = true;
+    pileOn(lp, w, b);
     event(lp, 'recover', '', w);
     finish(lp, { how: 'onside' });
     return;

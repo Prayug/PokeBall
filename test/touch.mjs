@@ -30,25 +30,32 @@ await page.click('[data-panel="quick"]');
 await page.click('[data-act="quick"]');
 await page.waitForFunction(() => window.__pb?.stage && window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 90000 });
 await page.evaluate(() => window.__pb.setMode('play'));
-await page.waitForSelector('#help-ov:not([hidden])', { timeout: 10000 });
-await page.click('[data-act="helpok"]');
+// The title card a game opens on: a tap moves on, once everyone has loaded.
+await page.waitForSelector('#bc-open:not([hidden])', { timeout: 10000 });
+// (Within three seconds: left alone, the card goes by itself after six.)
+await page.waitForFunction(() => window.__pb.stage.loaded >= 1, null, { timeout: 60000 });
+await page.tap('.stage');
+await page.waitForSelector('#bc-open', { state: 'hidden', timeout: 3000 });
 
 const shot = (name) => page.screenshot({ path: join(out, `${name}.png`) });
 const mode = () => page.evaluate(() => document.getElementById('touch').dataset.mode);
 const shown = (sel) => page.evaluate((s) => { const el = document.querySelector(s); return !!el && getComputedStyle(el).display !== 'none' && el.offsetParent !== null; }, sel);
+// (A highlight that plays by itself has the field for a few seconds first.)
 // Pointer events straight on a button, so a hold lasts exactly as long as asked.
 const press = (sel) => page.dispatchEvent(sel, 'pointerdown', { pointerId: 7, isPrimary: true, pointerType: 'touch' });
 const release = (sel) => page.dispatchEvent(sel, 'pointerup', { pointerId: 7, isPrimary: true, pointerType: 'touch' });
 // Hand the ball to the user's side: call defense on the AI's snaps until we have it.
 async function toOffense() {
   for (let i = 0; i < 40; i++) {
-    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 180000 });
-    const ours = await page.evaluate(() => { const pb = window.__pb, g = pb.S.game; return g.poss === (g.teams[0].id === (pb.S.gameMeta?.userTeamId ?? 0) ? 0 : 1); });
-    if (ours) return;
-    await page.evaluate(() => { window.__pb.doCall('cover3'); });
+    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay, null, { timeout: 180000 });
+    const at = await page.evaluate(() => { const pb = window.__pb, g = pb.S.game; return { ours: g.poss === (g.teams[0].id === (pb.S.gameMeta?.userTeamId ?? 0) ? 0 : 1), phase: g.phase }; });
+    if (at.ours && at.phase === 'play') return;
+    if (at.phase === 'penalty') { await page.evaluate(() => window.__pb.doCall('accept')); await page.waitForTimeout(800); continue; }
+    // (A pass of ours can score: the extra point and the kickoff come first.)
+    await page.evaluate((c) => { window.__pb.doCall(c); }, !at.ours ? 'cover3' : at.phase === 'pat' ? 'xp' : 'kick_deep');
     await page.waitForFunction(() => window.__pb.L3.lp?.phase === 'pre', null, { timeout: 180000 });
     await page.evaluate(() => window.__pb.doSnap?.());
-    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 180000 });
+    await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay, null, { timeout: 180000 });
   }
   throw new Error('never got the ball');
 }
@@ -89,7 +96,7 @@ for (const [n, [want, act]] of THROWS.entries()) {
   const kind = await page.waitForFunction(() => window.__pb.L3.lp?.windup?.kind ?? window.__pb.L3.lp?.thrown?.kind ?? null, null, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => null);
   if (kind !== want) problems.push(`${want}: the pad threw ${kind ?? 'nothing'}`);
   console.log(`${kind === want ? 'ok  ' : 'FAIL'} ${want} pass from the pad`);
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' || window.__pb.S.game.final, null, { timeout: 180000 });
+  await page.waitForFunction(() => (window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay) || window.__pb.S.game.final, null, { timeout: 180000 });
 }
 if (errors.length) problems.push(...errors.slice(0, 8));
 for (const p of problems) console.log(`  ${p}`);

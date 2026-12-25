@@ -2,7 +2,7 @@
 // opens on the home screen (load the draft as it went, or draft from the same seed). Once you
 // have played, the link is a challenge to beat your first season, and a league that took one on
 // keeps score against it on the season screen.
-import { render, setScreen } from '../app.js';
+import { parkQuick, render, setScreen } from '../app.js';
 import { S, loadSaved, save } from '../state.js';
 import { FINISH_SHORT, SHARE_URL, attachChallenge, challengeRecord, challengeText, decodeLeague, encodeLeague, leagueFromShare, recordText, settleChallenge } from '../share.js';
 import { esc } from '../ui.js';
@@ -114,6 +114,7 @@ export function loadShared(replay, challenge = false) {
     if (replay && me) { me.name = S.setup.name; me.abbr = S.setup.abbr; }
   }
   S.shareIn = null; S.shareErr = '';
+  parkQuick();
   S.league = L; S.game = null; S.gameMeta = null;
   S.draft = { search: '', type: '', rate: 'fit', sort: 'fit', sel: null, clock: 60, autoAll: false, needs: false, queueAuto: false };
   save();
@@ -129,7 +130,7 @@ export function challengeCardHtml(L) {
   const yours = !mine ? 'Your first season is over without a mark to compare.'
     : C.finish ? `You: ${recordText(mine)}${mine.finish ? `, ${FINISH_SHORT[mine.finish]}` : ` so far, ${mine.pf - mine.pa >= 0 ? '+' : ''}${mine.pf - mine.pa} in points`}.`
       : `You: ${recordText(mine)} through ${mine.gp} of ${C.gp} game${C.gp === 1 ? '' : 's'}.`;
-  const verdict = { won: ['good', `You beat ${C.abbr}'s mark.`], lost: ['bad', `${C.abbr}'s mark stands.`], tied: ['', 'Dead even with their mark.'] }[st.state];
+  const verdict = { won: ['good', `You beat ${esc(C.abbr)}'s mark.`], lost: ['bad', `${esc(C.abbr)}'s mark stands.`], tied: ['', 'Dead even with their mark.'] }[st.state];
   return `<div class="card challenge"><h3>Challenge from ${esc(C.name)} <span class="muted small">#${esc(C.id)}</span></h3>
     <p>Their mark: <b>${esc(challengeText(C))}</b> (${C.pf - C.pa >= 0 ? '+' : ''}${C.pf - C.pa} in points)${C.mode === 'theirs' ? ', with the roster you are coaching' : ', from the same draft seed'}.</p>
     <p>${esc(yours)}</p>

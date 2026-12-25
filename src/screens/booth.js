@@ -4,7 +4,7 @@
 // and after each play. Only the real game is called: replays and the film room stay quiet.
 import { S } from '../state.js';
 import { esc } from '../ui.js';
-import { afterLines, createBooth, fillerLine, liveLine, openLines, presnapLines, progressLine, tension } from '../commentary.js';
+import { afterLines, createBooth, fillerLine, liveLine, openLines, presnapLines, progressLine, sameEntry, tension } from '../commentary.js';
 import { setBooth, stopTalking, talk, talking } from '../speech.js';
 import { chant, cry, crowdReact, preloadCries, setCrowdMood, setTension, sfx, stinger } from '../audio.js';
 
@@ -12,12 +12,14 @@ const BT = { B: null, g: null, opened: false, presnapFor: null, seen: 0, lp: nul
 
 // The settings from the menu (and saved prefs).
 export function applyBoothPrefs() {
-  setBooth({ on: S.booth !== false, voice: S.boothVoice !== false, captions: S.captions !== false, volume: S.vol?.booth ?? 0.9, onCaption: showCaption });
+  // (With the sound off the booth is not spoken either: its captions go on.)
+  setBooth({ on: S.booth !== false, voice: !!S.sound && S.boothVoice !== false, captions: S.captions !== false, volume: S.vol?.booth ?? 0.9, onCaption: showCaption });
 }
 
 // A new game: a fresh crew memory, nothing left in the queue.
 export function boothReset(g) {
   stopTalking();
+  dropCaption();
   clearTimeout(BT.fillerT);
   Object.assign(BT, { B: g ? createBooth(g.seed ?? 1) : null, g, opened: false, presnapFor: null, seen: 0, lp: null, crowdAt: 0 });
   setCrowdMood(null); setTension(0);
@@ -29,7 +31,10 @@ const home = (g, ti) => homeOf(g) != null && ti === homeOf(g);
 
 function send(lines) {
   if (!lines?.length) return;
-  for (const ln of lines) if (talk(ln)) BT.lastTalk = performance.now();
+  for (const ln of lines) {
+    if (ln) CAP.of.set(ln.text, CAP.beat);
+    if (talk(ln)) BT.lastTalk = performance.now();
+  }
 }
 
 // ---------- the flow ----------
@@ -53,12 +58,14 @@ export function boothFlow(st, g, lp) {
   }
   if ((st === 'FORMATION_SETUP' || st === 'PRE_SNAP') && lp && !lp.preview && BT.presnapFor !== lp) {
     BT.presnapFor = lp; BT.lp = lp; BT.seen = 0;
+    nextBeat();
     send(presnapLines(BT.B, g, lp));
     // The home crowd: quiet for its own offense's cadence, loud for its defense (louder on
     // third and fourth down); either way about even at a neutral site.
     if (homeOf(g) == null || lp.kick) setCrowdMood(null);
     else setCrowdMood(lp.o === homeOf(g) ? 'hush' : 'loud');
   }
+  if (st === 'SNAP') nextBeat();
   if (st === 'SNAP' || st === 'LIVE_PLAY') setCrowdMood(null);
 }
 
@@ -119,8 +126,9 @@ export function boothAfter(g, entry, before, lp = null) {
   if (!BT.B || !g || !before) return;
   setTension(0);
   const fresh = g.log.slice(before.logN ?? g.log.length - 1);
+  const own = (e) => sameEntry(e, entry);
   for (const e of fresh) {
-    send(afterLines(BT.B, g, e, before, e === entry ? lp : null));
+    send(afterLines(BT.B, g, e, before, own(e) ? lp : null));
     const td = (e.highlight === 'td' && !e.conversion) || (e.kind === 'score' && /TOUCHDOWN/.test(e.text ?? ''));
     if (td) {
       const ti = [0, 1].find((i) => g.score[i] - before.score[i] >= 6) ?? e.team ?? g.poss;
@@ -132,7 +140,7 @@ export function boothAfter(g, entry, before, lp = null) {
       if (home(g, ti)) crowdReact('roar', 0.9); else if (homeOf(g) != null) crowdReact('groan', 1);
     } else if (e.highlight === 'fg' && e.kind === 'score' && !lp) {
       if (home(g, e.team)) crowdReact('cheer', 1);
-    } else if (lp && e === entry && before && g.poss === before.poss && g.down === 1 && (e.yards ?? 0) > 0 && home(g, g.poss)) {
+    } else if (lp && own(e) && before && g.poss === before.poss && g.down === 1 && (e.yards ?? 0) > 0 && home(g, g.poss)) {
       // A home first down: the stands clap it along.
       crowdReact('applause', 0.8);
     }
@@ -146,19 +154,59 @@ export function boothReview(g, reversed) {
   if (homeOf(g) != null) crowdReact(reversed ? 'cheer' : 'boo', 0.6);
 }
 // The replay and the film room: the booth goes quiet.
-export function boothHush() { stopTalking(); setTension(0); }
+export function boothHush() { stopTalking(); dropCaption(); setTension(0); }
 // The home crowd's chant, from the menu's "Get the crowd going" (or a test).
 export function rallyCrowd(g) { if (g && !g.neutral) chant('defense', { times: 2, level: 1 }); }
 
 // ---------- captions ----------
+// What the booth is saying, small under the scorebug: by surname, two lines at the most (a longer
+// call turns like a page while it is spoken), and only while it is about now. When a play is
+// called, and again when the ball is snapped, whatever was still up from before comes down, and a
+// line that was waiting its turn since then is not shown.
 export function captionHtml() { return '<div class="booth-cap" id="booth-cap" aria-live="polite" hidden></div>'; }
-let capHide = 0;
-function showCaption(c) {
-  const el = typeof document !== 'undefined' ? document.getElementById('booth-cap') : null;
+const CAP = { hide: 0, turn: 0, beat: 0, of: new Map() };
+const PAGE = 78;
+function pages(text) {
+  const out = [];
+  // (No lookbehind in the expression: a browser that does not know it would not start the page at all.)
+  for (const s of text.replace(/(\b(?:Mr|Jr|No)\.|[.!?])\s+/g, (m, end) => (end.length > 1 ? m : `${end}\n`)).split('\n')) {
+    const last = out.length - 1;
+    if (last >= 0 && out[last].length + s.length < PAGE) { out[last] += ` ${s}`; continue; }
+    // A sentence too long for one page is cut into even pieces, never one that ends on a stray word.
+    const want = s.length / Math.ceil(s.length / PAGE) + 6;
+    let line = '';
+    for (const w of s.split(' ')) {
+      if (line && line.length + w.length + 1 > want) { out.push(line); line = w; } else line = line ? `${line} ${w}` : w;
+    }
+    out.push(line);
+  }
+  return out;
+}
+const capEl = () => (typeof document !== 'undefined' ? document.getElementById('booth-cap') : null);
+function dropCaption(el = capEl()) {
+  clearTimeout(CAP.hide); clearTimeout(CAP.turn);
   if (!el) return;
-  clearTimeout(capHide);
-  if (!c || S.screen !== 'game') { el.classList.remove('on'); capHide = setTimeout(() => { el.hidden = true; }, 250); return; }
-  el.hidden = false;
-  el.className = `booth-cap on ${c.who}${c.hype >= 2 ? ' hype' : ''}`;
-  el.innerHTML = `<span class="bc-mic" aria-hidden="true"></span><b>${esc(c.name)}</b><span class="bc-say">${esc(c.text)}</span>`;
+  el.classList.remove('on');
+  CAP.hide = setTimeout(() => { el.hidden = true; }, 250);
+}
+// The game has moved on: the call is in, or the ball is snapped.
+function nextBeat() {
+  CAP.beat++;
+  for (const [t, b] of CAP.of) if (b < CAP.beat - 2) CAP.of.delete(t);
+  dropCaption();
+}
+function showCaption(c) {
+  const el = capEl();
+  if (!el) return;
+  if (!c || S.screen !== 'game' || (CAP.of.get(c.text) ?? CAP.beat) < CAP.beat) { dropCaption(el); return; }
+  clearTimeout(CAP.hide); clearTimeout(CAP.turn);
+  const text = pages(c.text), who = esc(c.name.split(' ').pop());
+  const put = (i) => {
+    el.hidden = false;
+    el.className = `booth-cap on ${c.who}`;
+    el.innerHTML = `<b>${who}</b><span class="bc-say">${esc(text[i])}</span>`;
+    // (About as long as the page takes to say.)
+    if (i + 1 < text.length) CAP.turn = setTimeout(() => put(i + 1), 150 + text[i].split(' ').length * 310);
+  };
+  put(0);
 }

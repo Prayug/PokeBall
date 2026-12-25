@@ -218,7 +218,7 @@ export const CREST_KEYS = Object.keys(CRESTS);
 // Every franchise's own crest and a line on who it is.
 export const IDENTITY = {
   PEW: { crest: 'boulder', tag: 'Power, defense, toughness' },
-  FUC: { crest: 'shuriken', tag: 'Stealth and speed' },
+  FSH: { crest: 'shuriken', tag: 'Stealth and speed' },
   CEL: { crest: 'bloom', tag: 'Growth and precision' },
   CER: { crest: 'wave', tag: 'Fluid and fast' },
   VER: { crest: 'volt', tag: 'Electric and explosive' },
@@ -235,7 +235,7 @@ export const IDENTITY = {
   AZA: { crest: 'swarm', tag: 'Strength in numbers' },
 };
 const BY_NAME = {
-  'pewter boulders': 'PEW', 'fuchsia shadows': 'FUC', 'celadon bloom': 'CEL', 'cerulean surf': 'CER', 'vermilion volts': 'VER',
+  'pewter boulders': 'PEW', 'fuchsia shadows': 'FSH', 'celadon bloom': 'CEL', 'cerulean surf': 'CER', 'vermilion volts': 'VER',
   'viridian rangers': 'VIR', 'pallet starters': 'PAL', 'cinnabar blaze': 'CIN', 'lavender haunts': 'LAV', 'saffron seers': 'SAF',
   'goldenrod gears': 'GLD', 'ecruteak embers': 'ECR', 'olivine tides': 'OLV', 'mahogany frost': 'MAH', 'blackthorn wyverns': 'BLK', 'azalea swarm': 'AZA',
 };

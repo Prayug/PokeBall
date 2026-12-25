@@ -366,7 +366,44 @@ export function disposeFigure(f) {
   f.group.removeFromParent();
 }
 
-// Placeholder while a species' sprite decodes: a neutral capsule, clearly not a Pokémon.
-const PH_GEO = new THREE.CapsuleGeometry(0.32, 0.7, 4, 10).translate(0, 0.67, 0);
-const PH_MAT = new THREE.MeshStandardMaterial({ color: '#c9ced6', roughness: 0.8, transparent: true, opacity: 0.55 });
-export function placeholder() { const m = new THREE.Mesh(PH_GEO, PH_MAT); m.castShadow = true; return m; }
+// What stands on his spot until he is loaded: his Poké Ball, closed, on the turf.
+const PH_R = 0.36;
+const PH_GEO = new THREE.SphereGeometry(PH_R, 24, 16).translate(0, PH_R, 0);
+const PH_MAT = new THREE.MeshStandardMaterial({ roughness: 0.35 });
+export function placeholder() {
+  if (!PH_MAT.map) PH_MAT.map = ballTexture();
+  const m = new THREE.Mesh(PH_GEO, PH_MAT);
+  m.castShadow = true;
+  return m;
+}
+// (It rocks now and then, as they do.)
+export const rock = (t, seed) => Math.sin(t * 13) * 0.2 * Math.max(0, Math.sin(t * 2.1 + seed)) ** 6;
+// He comes out of it in a flash of light, growing: the light, how it looks at u (0..1), and his size.
+export function releaseLight() {
+  return new THREE.Sprite(new THREE.SpriteMaterial({ map: lightTexture(), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
+}
+export function drawRelease(m, height, u) {
+  const s = height * (0.8 + 1.5 * Math.sqrt(u));
+  m.scale.set(s, s, 1);
+  m.material.opacity = (1 - u) ** 1.4;
+}
+export const grown = (u) => (u < 1 ? 1 - 0.85 * (1 - u) ** 3 : 1);
+let lightTex = null;
+function lightTexture() {
+  if (lightTex) return lightTex;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), k = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  k.addColorStop(0, 'rgba(255,255,255,1)'); k.addColorStop(0.35, 'rgba(255,240,236,.75)'); k.addColorStop(1, 'rgba(255,120,110,0)');
+  g.fillStyle = k; g.fillRect(0, 0, 64, 64);
+  return (lightTex = new THREE.CanvasTexture(c));
+}
+function ballTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const g = c.getContext('2d'), at = (x, r, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, 64, r, 0, Math.PI * 2); g.fill(); };
+  g.fillStyle = '#e02d2d'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#f3f4f6'; g.fillRect(0, 64, 256, 64);
+  g.fillStyle = '#17191d'; g.fillRect(0, 58, 256, 12);
+  // (The button on the side that faces the way he does.)
+  at(64, 17, '#17191d'); at(64, 11, '#f3f4f6');
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}

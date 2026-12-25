@@ -6,19 +6,19 @@ import { DEF_PLAYS, OFF_PLAYS, absSpot, aiDefenseCall, aiOffenseCall, aiTempo, a
 import { DEF_FORMATIONS, FORMATIONS, liveKick, worldSpots } from '../live.js';
 import { CAMERA_LIMITS, CAMERA_MODES, CAMERA_SHOTS } from '../camera3d.js';
 import * as LG from '../league.js';
-import { quickGame, render, setScreen } from '../app.js';
+import { parkQuick, quickGame, render, setScreen } from '../app.js';
 import { S, netGame, reduceMotion, save, savePrefs, timers } from '../state.js';
-import { soundPanelHtml } from './sound.js';
-import { P, edgeRow, esc, ovr, powersRow, sprite, teamBadge, typeChips } from '../ui.js';
-import { liveDiagram } from '../playbook.js';
-import { tutorialHtml, tutorialOn } from './tutorial.js';
+import { soundButtonHtml, soundPanelHtml } from './sound.js';
+import { P, edgeRow, esc, ovr, posName, powersRow, sprite, teamBadge, typeChips } from '../ui.js';
+import { TUT, tutorialHtml, tutorialOn, tutorialSets, tutorialVs } from './tutorial.js';
 import { adjustHtml, aiFormation, aiFront, callSheet, callSheetHtml, clockRow, formFor, frontFor, noteRecent } from './callsheet.js';
 import { DIFFICULTY, DIFFICULTY_LEVELS, applyDifficulty } from '../difficulty.js';
 import { tendencyLines, typeEdges } from '../scout.js';
 import { powerColor, powerLine } from '../powers.js';
-import { L3, afterLivePlay, challengeReady, fieldBusy, markBefore, replayReady, resetBetweenGames, stage, startLive, takeBack } from './live3d.js';
+import { L3, afterLivePlay, callPending, challengeReady, fieldBusy, handsOn, markBefore, replayReady, resetBetweenGames, stage, startLive, theirSnap, takeBack } from './live3d.js';
 import { filmReady } from './film.js';
-import { driveChartSvg, scorebugHtml } from './broadcast.js';
+import { keycap } from '../controls.js';
+import { driveChartSvg, finalHtml, flash, introOn, scorebugHtml } from './broadcast.js';
 import { report as netReport, send as netSend } from '../net.js';
 
 // ---------- game ----------
@@ -35,7 +35,10 @@ export function userSide() {
 }
 // Watch mode (spectator / streamer): the AI calls and plays both sides. A quick "Watch a game"
 // sets it for that game only (gameMeta.spectate); picking Watch in the menu keeps it as the mode.
-export function spectating() { return !twoPlayer() && (S.gameMeta?.spectate ?? !!S.spectate); }
+// (Never online: a seat there is a player's.)
+export function spectating() { return !twoPlayer() && !netGame() && (S.gameMeta?.spectate ?? !!S.spectate); }
+// A playoff game between two other teams (season page, Watch): nothing in it is yours to call.
+export function theirGame() { return !!S.gameMeta?.spectate && !S.gameMeta.quick; }
 // The AI calls downs for your side: Auto, and Watch unless you have taken the next call.
 export function aiCalls() { return S.coach || (spectating() && !S.takeOver); }
 export function needsUser(g) {
@@ -70,7 +73,7 @@ function renderField(g) {
     for (const s of SLOTS.filter((x) => x.side === side)) {
       const id = t.lineup[s.key];
       const x = clampN(los + dir * s.x, -9, 109), y = s.y * dir;
-      players.push(`<span class="fp ${side}" data-pid="${id}" style="left:${X(x)}%;top:${Y(clampN(y, -25, 25))}%;--team:${t.color}" title="${esc(P(id).name)} (${s.key})">${sprite(id)}</span>`);
+      players.push(`<span class="fp ${side}" data-pid="${id}" style="left:${X(x)}%;top:${Y(clampN(y, -25, 25))}%;--team:${t.color}" title="${esc(P(id).name)} (${posName(s.key)})">${sprite(id)}</span>`);
     }
   }
   const yardLines = [];
@@ -131,7 +134,6 @@ export function renderGame() {
   const g = S.game;
   if (!g) return `<section><p>No game in progress.</p></section>`;
   const us = userSide();
-  const live3d = !!stage;
   const now = performance.now();
   // The call sheet only comes up once the result has been shown and the teams have reset.
   const decide = !g.final && needsUser(g) && !S.busy && !L3.lp && !(L3.resultUntil > now) && !(L3.resetUntil > now && !L3.preview?.lp?.set) && !onlineWaiting();
@@ -141,85 +143,18 @@ export function renderGame() {
         <button class="btn" data-act="sim" data-stop="quarter" ${simOff}>Sim quarter</button>
         <button class="btn" data-act="sim" data-stop="game" ${simOff}>Sim to the end</button>`;
   // An online league game against the AI was played here: its final goes to the server once.
-  if (g.final && S.gameMeta?.local && !S.gameMeta.reported) { S.gameMeta.reported = true; netReport(S.gameMeta.key, g); }
-  const coachBox = modeHtml();
-  // On the 3D field the sims tuck into a Skip disclosure on the Mode row.
-  const simrow = live3d ? `<div class="simrow">${coachBox}${S.skipOpen ? simBtns : ''}<button class="btn skip" id="g-skip" data-act="skip" aria-expanded="${!!S.skipOpen}">${S.skipOpen ? 'Hide' : 'Skip'}</button></div>`
-    : `<div class="simrow">${coachBox}${simBtns}</div>`;
-  let controls, dock = 'call';
+  // (Not one the booth is about to change.)
+  if (g.final && S.gameMeta?.local && !S.gameMeta.reported && !callPending()) { S.gameMeta.reported = true; netReport(S.gameMeta.key, g); }
+  if (stage) return fieldScreen(g, decide, simBtns);
+  let controls;
   if (g.final) {
-    dock = 'final';
-    const verdict = g.winner == null ? 'Tie game' : spectating() && S.gameMeta?.spectate ? `${esc(g.teams[g.winner].name)} win` : twoPlayer() ? `Player ${g.winner + 1} wins: ${esc(g.teams[g.winner].name)}` : g.teams[g.winner].id === (S.gameMeta?.userTeamId ?? 0) ? 'You win' : 'You lose';
-    controls = `<div class="card final callcard"><h2>${verdict}, ${Math.max(...g.score)} to ${Math.min(...g.score)}</h2>
-      ${S.streamer && S.gameMeta?.quick ? '<p class="small muted">The next game kicks off shortly.</p>' : ''}
-      <div class="actions">${S.online ? onlineFinalButtons() : S.gameMeta?.quick ? `<button class="btn primary" data-act="${twoPlayer() ? 'quick2' : S.gameMeta.spectate ? 'watchgame' : 'quick'}">${twoPlayer() ? 'Play another two-player game' : S.gameMeta.spectate ? 'Watch another game' : 'Play another quick game'}</button><button class="btn" data-act="home">Home</button>`
-        : '<button class="btn primary" data-act="finishgame">Back to the season</button>'}</div></div>`;
+    controls = `<div class="card final callcard"><h2>${verdictText(g)}, ${Math.max(...g.score)} to ${Math.min(...g.score)}</h2>
+      <div class="actions">${finalButtons()}</div></div>`;
   } else {
     let head;
-    if (L3.lp) {
-      const lp = L3.lp;
-      const mine = (lp.user === lp.o ? OFF_PLAYS[L3.off]?.name : DEF_PLAYS[L3.def]?.name) ?? '';
-      dock = lp.phase === 'pre' ? 'lined' : 'live';
-      head = `<div class="callhead"><h3>${lp.phase === 'pre' ? `Lined up: ${esc(mine)}` : 'Play in progress'}</h3><span class="muted">${downText(g)} at ${spotText(g)}</span></div>
-        ${lp.phase === 'pre' ? `<div class="actions"><button class="btn primary" data-act="snap">${lp.user === lp.o ? 'Snap the ball' : 'Start the play'} <kbd>Space</kbd></button>
-        ${S.coachDown ? '' : '<button class="btn" data-act="recall">Change play</button>'}</div>` : ''}`;
-    } else if (decide) head = playCards(g, { keys: live3d }) + (live3d ? '' : presnapHtml(g) + tendenciesHtml(g));
-    else {
-      dock = 'wait';
-      head = `${onlineNotice()}<div class="callhead"><h3>${netGame() ? onlineWaitText() : S.busy ? 'Play in progress' : 'AI calling this down'}</h3><span class="muted">${spectating() ? `Watch mode: the AI calls both sides. <button class="btn tiny" data-act="takeover">${S.takeOver ? 'Hand it back' : 'Call next play'}</button>` : 'Auto mode hands you 3rd and 4th downs and the last two minutes'}</span></div>`;
-    }
-    controls = `<div class="card callcard">${head}${simrow}</div>`;
-  }
-  if (live3d) {
-    // The 3D game fills the screen: a broadcast scoreboard on top, a menu in the corner, the
-    // call sheet only between plays, and the game details below the fold.
-    let overlay = '';
-    if (g.final) overlay = controls.replace('class="card ', 'class="card ov-final ');
-    else if (L3.lp) {
-      const lp = L3.lp;
-      const offTxt = `${FORMATIONS[lp.formation]?.name ?? ''}`, defTxt = `${DEF_FORMATIONS[lp.defFormation]?.name ?? ''}`;
-      // Two players: each sees only the other's formation, not the call.
-      // A kick names the kick, and the return or the block on the other side, not the
-      // formations a scrimmage down would line up in.
-      const kickTxt = OFF_PLAYS[L3.off]?.name ?? 'Kick', backTxt = !lp.kick ? '' : lp.kick.ko ? 'Kick return' : lp.kick.punt ? 'Punt return' : 'Field goal block';
-      const mine = lp.kick ? (lp.p2 || lp.user === lp.o ? `${g.teams[lp.o].abbr} ${kickTxt}` : backTxt)
-        : lp.p2 ? `${g.teams[lp.o].abbr} ${offTxt}` : lp.user === lp.o ? `${offTxt} · ${OFF_PLAYS[L3.off].name}` : `${defTxt} · ${DEF_PLAYS[L3.def].name}`;
-      const theirs = lp.kick ? (lp.p2 || lp.user === lp.o ? `vs ${g.teams[lp.d].abbr} ${backTxt}` : `vs ${g.teams[lp.o].abbr} ${kickTxt}`)
-        : lp.p2 ? `vs ${g.teams[lp.d].abbr} ${defTxt}` : lp.user === lp.o ? `vs ${defTxt}` : `vs ${offTxt}`;
-      if (spectating() && (S.coachDown || lp.user == null)) overlay = watchChip();
-      else if (lp.phase === 'pre') {
-        // Step 3 of the call: the play lined up, drawn as it stands now (a hot route, motion or a
-        // flip redraws it), the adjustments, and one thing to do: snap.
-        const yours = !lp.p2 && lp.user != null;
-        const art = yours && !lp.kick ? liveDiagram(lp, lp.user === lp.o ? 'off' : 'def') : '';
-        const snapKey = lp.p2 && lp.o === 1 ? 'Enter' : 'Space';
-        const doIt = lp.p2 || lp.user === lp.o ? (lp.kick?.ko ? 'kick off' : 'snap the ball') : 'start the play';
-        overlay = `<div class="lined3">${S.coachDown || lp.p2 ? '' : adjustHtml(lp)}<div class="pill lined ${art ? 'has-art' : ''}">${art ? `<span class="l3-art">${art}</span>` : ''}<span class="pl-play">${yours && !lp.kick ? '<em>Lined up</em>' : ''}${esc(mine)}<small>${esc(theirs)}</small></span>
-        <span class="l3-go"><button class="btn primary" data-act="snap">${lp.p2 || lp.user === lp.o ? (lp.kick?.ko ? 'Kick' : 'Snap') : 'Start'} <kbd>${snapKey}</kbd></button><small>Press ${snapKey} to ${doIt}</small></span>
-        ${S.coachDown ? '' : '<button class="btn" data-act="recall">Change play <kbd>Esc</kbd></button>'}</div></div>`;
-      }
-    } else if (decide) overlay = callSheetHtml(g);
-    else if (spectating()) overlay = watchChip();
-    else if (L3.resultUntil > performance.now()) overlay = '';
-    else overlay = `<div class="pill wait"><span>${netGame() ? onlineWaitText() : S.busy ? 'Play in progress' : 'AI calling this down'}</span></div>`;
-    if (netGame() && (S.netDown || S.net?.paused)) overlay = onlineNotice();
-    return `<section class="game g3d ${spectating() ? 'spectate' : ''}">
-    <div class="stage-slot" id="stage-slot">
-      ${broadcastBar(g)}
-      <button class="menubtn" data-act="menu" aria-expanded="${!!S.menuOpen}" aria-label="Game menu"><span aria-hidden="true">☰</span> Menu <kbd>M</kbd></button>
-      ${S.menuOpen ? menuHtml(g, simBtns, coachBox) : ''}
-      ${S.detailsOpen && !S.menuOpen ? detailsDrawer(g) : ''}
-      ${!L3.lp || L3.lp.phase === 'pre' ? tickerHtml(g) : ''}
-      ${S.debug ? debugHtml() : ''}
-      <div class="tut-slot" id="tut-slot">${tutorialHtml()}</div>
-      ${overlay}
-    </div>
-    <div class="below">
-      ${decide ? `<div class="card scoutpanel">${presnapHtml(g)}${tendenciesHtml(g)}</div>` : ''}
-      ${S.detailsOpen ? '' : detailTabs(g)}
-      <p class="small muted">${spectating() ? `Watching ${esc(g.teams[1].name)} at ${esc(g.teams[0].name)}` : `You coach ${esc(g.teams[us].name)}`}. ${WEATHER[g.weather].name}: ${WEATHER[g.weather].text}.</p>
-    </div>
-  </section>`;
+    if (decide) head = playCards(g) + presnapHtml(g) + tendenciesHtml(g);
+    else head = `${onlineNotice()}<div class="callhead"><h3>${netGame() ? onlineWaitText() : S.busy ? 'Play in progress' : 'AI calling this down'}</h3><span class="muted">${spectating() ? `Watch mode: the AI calls both sides. <button class="btn tiny" data-act="takeover">${S.takeOver ? 'Hand it back' : 'Call next play'}</button>` : 'Auto mode hands you 3rd and 4th downs and the last two minutes'}</span></div>`;
+    controls = `<div class="card callcard">${head}<div class="simrow">${modeHtml()}${simBtns}</div></div>`;
   }
   return `<section class="game">
     ${scoreboard(g)}
@@ -231,35 +166,93 @@ export function renderGame() {
   </section>`;
 }
 
+// ---------- the 3D game's screen ----------
+// The field fills the window. Over it: the scorebug and the corner buttons, one thing at a time on
+// the bottom edge (the call sheet, the strip at the line, or who the game is waiting for), and a
+// panel down the right side while the menu or the box score is open. The layers that outlive a
+// re-render (the result, the captions, the prompts) belong to the stage (live3d.js).
+// What was up at the last render, by place: only something new slides in.
+const up = {};
+function isNew(place, what) { const was = up[place]; up[place] = what; return !!what && was !== what; }
+
+function fieldScreen(g, decide, simBtns) {
+  const lp = L3.lp, settled = !lp && !callPending() && !((g.final ? Math.max(L3.resultUntil, L3.resetUntil) : L3.resultUntil) > performance.now()), watched = spectating() && (S.coachDown || lp?.user == null);
+  const at = tutorialSets() && !lp ? '' : netGame() && (S.netDown || S.net?.paused) ? 'notice' : g.final ? (settled ? 'final' : '') : introOn() ? '' : lp ? (watched ? 'watch' : lp.phase === 'pre' ? 'lined' : '')
+    : decide ? 'sheet' : spectating() ? 'watch' : L3.resultUntil > performance.now() ? '' : 'wait';
+  const fresh = isNew('dock', at);
+  const dock = at === 'notice' ? onlineNotice() : at === 'final' ? finalHtml(g, { verdict: verdictText(g), acts: finalButtons(), fresh }) : at === 'watch' ? watchChip()
+    : at === 'lined' ? stripHtml(g, lp) : at === 'sheet' ? callSheetHtml(g, { fresh })
+    // (A computer that calls for the other side; for your own there is nothing to wait for.)
+    : at === 'wait' && (netGame() || (!twoPlayer() && g.poss !== userSide())) ? `<div class="pill wait"><span>${netGame() ? onlineWaitText() : `${esc(g.teams[g.poss].abbr)} ${g.phase === 'kickoff' ? 'are lining up to kick' : g.phase === 'pat' ? 'are lining up the try' : 'are picking a play'}`}</span></div>` : '';
+  const panel = S.menuOpen ? 'menu' : S.detailsOpen ? 'details' : '';
+  // (It takes the place of the sound panel, which it would cover.)
+  if (panel) S.soundOpen = false;
+  const slide = isNew('panel', panel);
+  return `<section class="game g3d ${spectating() ? 'spectate' : ''}${twoPlayer() ? 'two' : ''}"><div class="stage-slot" id="stage-slot">
+      ${at === 'final' ? '' : broadcastBar(g)}
+      <div class="hud-corner">${S.online && S.net?.code ? `<span class="netchip"><b>${esc(S.net.code)}</b><small id="net-ping">${S.netDown ? 'reconnecting…' : S.net.ping != null ? `${S.net.ping} ms` : '…'}</small></span>` : ''}${soundButtonHtml()}
+        <button class="menubtn" id="menubtn" data-act="menu" aria-expanded="${!!S.menuOpen}" aria-label="Game menu"><span class="mb-ico" aria-hidden="true"></span><span class="mb-txt">Menu</span>${keycap('M', L3.lp ? null : 'Start')}</button></div>
+      ${dock}
+      <div class="tut-slot" id="tut-slot">${tutorialHtml()}</div>
+      ${S.debug ? debugHtml() : ''}
+      ${panel === 'menu' ? menuHtml(g, simBtns, slide) : panel === 'details' ? detailsDrawer(g, slide) : ''}
+    </div></section>`;
+}
+
+// Before the snap: what you called and what it does, what can still be changed, and one thing to
+// do. Two players see only each other's formation; a kick names the kick, and the return or the
+// block on the other side. A kick the other team takes by itself needs no strip at all.
+function stripHtml(g, lp) {
+  if (lp.kick && L3.autoSnap != null) return '';
+  const offLook = FORMATIONS[lp.formation]?.name ?? '', defLook = DEF_FORMATIONS[lp.defFormation]?.name ?? '';
+  const kick = OFF_PLAYS[L3.off]?.name ?? 'Kick', stop = !lp.kick ? '' : lp.kick.ko ? 'Kick return' : lp.kick.punt ? 'Punt return' : 'Field goal block';
+  const ours = !lp.p2 && lp.user === lp.o;
+  const [mine, theirs] = lp.kick ? (lp.p2 || ours ? [`${kick}`, `${g.teams[lp.o].abbr} kicking to ${g.teams[lp.d].abbr}`] : [stop, `${g.teams[lp.o].abbr}: ${kick}`])
+    : lp.p2 ? [offLook, `against ${defLook}`] : ours ? [OFF_PLAYS[L3.off].name, OFF_PLAYS[L3.off].blurb] : [DEF_PLAYS[L3.def].name, DEF_PLAYS[L3.def].blurb];
+  const { bar, pick } = S.coachDown || lp.p2 ? { bar: '', pick: '' } : adjustHtml(lp);
+  const word = lp.kick ? (lp.p2 || ours ? 'Kick' : 'Ready') : lp.p2 || ours ? 'Snap' : 'Start';
+  // (Pressed while they are still walking up: they run to their spots, and it goes when they are set.)
+  const going = L3.snapWant && !lp.set, wait = theirSnap(lp);
+  return `<div class="lined3">${pick}<div class="ls-row"><span class="pl-play" ${lp.kick || lp.p2 ? '' : `title="${esc(`${offLook} against ${defLook}`)}"`}><b>${esc(mine)}</b><small>${esc(theirs)}</small></span>${bar}
+      ${S.coachDown || netGame() || L3.rec?.opts.aiSide ? '' : `<button class="btn" data-act="recall">Back to plays ${keycap('Esc', 'B')}</button>`}
+      ${wait ? `<span class="ls-wait">Waiting for the ${lp.kick ? 'kick' : 'snap'}</span>` : `<button class="ls-snap${going ? ' going' : ''}" data-act="snap">${going ? 'Hurry up!' : `${word} ${keycap(lp.p2 && lp.o === 1 ? 'Enter' : 'Space', 'A')}`}</button>`}</div></div>`;
+}
+
+// The final: how it ended for you, and where to go from here.
+function verdictText(g) {
+  if (g.winner == null) return 'Tie game';
+  const W = g.teams[g.winner];
+  return twoPlayer() ? `Player ${g.winner + 1} wins` : spectating() && S.gameMeta?.spectate ? `${esc(W.name)} win` : W.id === (S.gameMeta?.userTeamId ?? 0) ? 'You win' : 'You lose';
+}
+function finalButtons() {
+  if (S.online) return onlineFinalButtons();
+  if (!S.gameMeta?.quick) return '<button class="btn primary" data-act="finishgame">Back to the season</button><button class="btn" data-act="details">Box score <kbd>L</kbd></button>';
+  const [act, label] = twoPlayer() ? ['quick2', 'Play again'] : S.gameMeta.spectate ? ['watchgame', 'Watch another'] : ['quick', 'Play again'];
+  return `<button class="btn primary" data-act="${act}">${label}</button><button class="btn" data-act="details">Box score <kbd>L</kbd></button><button class="btn" data-act="home">Main menu</button>
+    ${S.streamer ? '<span class="small">The next game kicks off shortly.</span>' : ''}`;
+}
+
 // The game's details: play-by-play, box score, drives, and the lineup with its subs, as tabs.
 function detailTabs(g) {
   return `<div class="tabs" role="tablist">${[['log', 'Play-by-play'], ['box', 'Box score'], ['drives', 'Drives'], ['lineup', 'Lineup and subs']].map(([k, l]) => `<button role="tab" aria-selected="${S.gameTab === k}" class="tab ${S.gameTab === k ? 'on' : ''}" data-act="gtab" data-tab="${k}">${l}</button>`).join('')}</div>
     <div class="card tabbody">${S.gameTab === 'log' ? logHtml(g) : S.gameTab === 'box' ? boxHtml(g) : S.gameTab === 'lineup' ? lineupHtml(g) : drivesHtml(g)}</div>`;
 }
-// The same tabs as a drawer over the side of the field (L, or the menu), so the last play is a
-// key away rather than a screen of scrolling below the stadium.
-function detailsDrawer(g) {
-  return `<div class="gdrawer card" role="dialog" aria-label="Game details">
-    <div class="gd-head"><h4>Game details</h4><button class="btn tiny" data-act="details" aria-label="Close game details">Close <kbd>L</kbd></button></div>
-    ${detailTabs(g)}</div>`;
+// The same tabs as a drawer over the side of the field (L, or the menu).
+function detailsDrawer(g, fresh) {
+  return `<div class="gpanel gdrawer ${fresh ? 'fresh' : ''}" id="gpanel" role="dialog" aria-label="Game details" tabindex="-1">
+    <div class="gp-head"><h2>Game details</h2><button class="btn" data-act="details">Close ${keycap('L', 'B')}</button></div>
+    <div>${detailTabs(g)}</div></div>`;
 }
 
 // Watch mode's thin HUD: one chip in the corner, with the key that takes the next call.
 function watchChip() {
   return `<div class="pill wait spec"><span class="live-dot" aria-hidden="true"></span><span>${S.takeOver ? 'Your call is next' : 'Watching'}</span>
-    <button class="btn tiny" data-act="takeover" aria-pressed="${!!S.takeOver}">${S.takeOver ? 'Hand it back' : 'Call next play'} <kbd>O</kbd></button></div>`;
+    ${theirGame() ? '' : `<button class="btn" data-act="takeover" aria-pressed="${!!S.takeOver}">${S.takeOver ? 'Hand it back' : 'Call the next play'} <kbd>O</kbd></button>`}</div>`;
 }
 
 // Broadcast scoreboard: the scorebug from the broadcast package (screens/broadcast.js).
 function broadcastBar(g) {
-  return scorebugHtml(g, { pclock: L3.pclock, scored: L3.scoreFlash, live: !!L3.lp && L3.lp.phase !== 'pre' });
-}
-
-function tickerHtml(g) {
-  const e = [...g.log].reverse().find((x) => x.kind !== 'sub');
-  if (!e) return '';
-  const tone = e.highlight === 'td' || e.kind === 'score' ? 'td' : e.highlight === 'turnover' || e.kind === 'turnover' ? 'to' : e.highlight === 'sack' ? 'sack' : e.highlight === 'big' ? 'big' : '';
-  return `<div class="ticker ${tone} ${(L3.tickerUntil ?? 0) > performance.now() ? '' : 'gone'}" id="ticker"><span class="tk-label">Last play</span><p>${esc(e.text).replace('It&#39;s super effective!', '<mark>It&#39;s super effective!</mark>')}</p></div>`;
+  return scorebugHtml(g, { pclock: L3.pclock, scored: L3.scoreFlash, live: !!L3.lp && L3.lp.phase !== 'pre', kind: L3.lp && L3.lp.phase !== 'dead' ? L3.lp.kind : null });
 }
 
 // Who runs the game: Play (you call every play and control your Pokémon), Coach (you call
@@ -269,7 +262,9 @@ const MODES = [['play', 'Play', 'You call the plays and control your Pokémon'],
   ['watch', 'Watch', 'The AI calls and plays both sides. Call next play (O) takes the next down']];
 const modeOf = () => (spectating() ? 'watch' : S.coach ? 'auto' : S.watch ? 'coach' : 'play');
 function modeHtml() {
+  if (tutorialOn()) return '<p class="small muted mode-note">Practice: you call and play every down yourself.</p>';
   if (twoPlayer()) return '<p class="small muted mode-note">Two players: each of you calls and plays your own side.</p>';
+  if (theirGame()) return '<p class="small muted mode-note">Two other teams play this one. The AI calls and plays both sides.</p>';
   const cur = modeOf();
   return `<div class="gm-row seg modes" role="radiogroup" aria-label="Mode">${MODES.map(([k, l, d]) => `<button class="btn tiny ${cur === k ? 'on' : ''}" data-act="mode" data-mode="${k}" role="radio" aria-checked="${cur === k}" title="${d}">${l}</button>`).join('')}</div>
     <p class="small muted mode-note">${MODES.find(([k]) => k === cur)[2]}.</p>`;
@@ -295,40 +290,38 @@ export function setMode(k) {
 // Watch mode: take (or hand back) the next call. The call sheet comes up at the next down your
 // side has to call, and the AI takes over again once you have called it.
 export function toggleTakeOver() {
-  if (!spectating() || !S.game || S.game.final) return;
+  if (!spectating() || theirGame() || !S.game || S.game.final) return;
   S.takeOver = !S.takeOver;
   clearTimeout(timers.auto);
   render(); autoAdvance();
 }
 
-function menuHtml(g, simBtns, coachBox) {
-  const simOff = L3.lp && L3.lp.phase !== 'pre';
-  return `<div class="gmenu card" role="menu">
-    <h4>Mode</h4>${coachBox}
-    <h4>Difficulty</h4>${difficultyHtml()}
-    <h4>Skip ahead</h4><div class="gm-row">${simOff ? simBtns.replaceAll('data-act="sim"', 'data-act="sim" disabled') : simBtns}</div>
-    <h4>Camera <kbd>C</kbd></h4><div class="gm-row seg">${CAMERA_MODES.map(([k, l]) => `<button class="btn tiny ${S.cam === k ? 'on' : ''}" data-act="cam" data-cam="${k}" aria-pressed="${S.cam === k}">${l}</button>`).join('')}</div>
-    <h4>Graphics</h4><div class="gm-row seg">${[['auto', 'Auto'], ['high', 'High'], ['low', 'Fast']].map(([k, l]) => `<button class="btn tiny ${S.quality === k ? 'on' : ''}" data-act="quality" data-q="${k}" aria-pressed="${S.quality === k}">${l}</button>`).join('')}</div>
-    <label class="check"><input type="checkbox" id="g-wx" ${S.weatherFx ? 'checked' : ''}><span>Weather effects <span class="muted">· ${WEATHER[g.weather].name}</span></span></label>
-    <label class="check"><input type="checkbox" id="g-hl" ${S.highlights ? 'checked' : ''}><span>Instant replay of big plays <span class="muted">· Space skips${reduceMotion ? ', off with reduced motion' : ''}</span></span></label>
-    <label class="check"><input type="checkbox" id="g-names" ${S.names ? 'checked' : ''}><span>Name and position over your player</span></label>
-    <label class="check"><input type="checkbox" id="g-pips" ${S.pips ? 'checked' : ''}><span>Team markers under every player</span></label>
-    <label class="check"><input type="checkbox" id="g-debug" ${S.debug ? 'checked' : ''}><span>Debug view <kbd>\`</kbd><small class="muted">Position labels, formation check, camera calibration</small></span></label>
-    <h4>Sound</h4>${S.soundOpen ? '<p class="small muted">Open in the speaker panel above.</p>' : soundPanelHtml()}
-    <div class="gm-row"><button class="btn tiny" data-act="help">Controls <kbd>?</kbd></button><button class="btn tiny" data-act="tutorial">Practice the controls</button></div>
-    <div class="gm-row"><button class="btn tiny" data-act="replay" ${replayReady() ? '' : 'disabled'}>Replay last play <kbd>Y</kbd></button></div>
-    <div class="gm-row"><button class="btn tiny" data-act="film" ${filmReady() ? '' : 'disabled'}>Film room <kbd>J</kbd></button><button class="btn tiny" data-act="challenge" ${challengeReady() ? '' : 'disabled'}>${challengeText(g)}</button></div>
-    <button class="btn tiny" data-act="details">Box score and play-by-play <kbd>L</kbd></button>
+// The game menu, a panel down the right side: how you play, what to do with this game, what the
+// picture and the sound are like, the controls, and the way out.
+function menuHtml(g, simBtns, fresh) {
+  const seg = (label, opts, attrs) => `<div class="gm-row seg" role="group" aria-label="${label}">${opts.map(([k, l, on]) => `<button class="btn ${on ? 'on' : ''}" ${attrs(k)} aria-pressed="${on}">${l}</button>`).join('')}</div>`;
+  const row = (act, label, key, on = true, note = '') => `<button class="btn" data-act="${act}" ${on ? '' : 'disabled'}><span class="ml">${label}</span><span>${note}${key ? ` <kbd>${key}</kbd>` : ''}</span></button>`;
+  const check = (id, on, label, note = '') => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}${note ? `<small>${note}</small>` : ''}</span></label>`;
+  const league = S.league && !S.gameMeta?.quick;
+  return `<div class="gpanel ${fresh ? 'fresh' : ''}" id="gpanel" role="dialog" aria-label="Game menu" tabindex="-1">
+    <div class="gp-head"><h2>Menu</h2><button class="btn" data-act="menu">Back to the game ${keycap('M', 'B')}</button></div>
+    <section><h4>How you play</h4>${modeHtml()}${twoPlayer() || netGame() || theirGame() ? '' : difficultyHtml()}</section>
+    <section><h4>This game</h4><div class="gm-list">
+      ${row('details', 'Box score and play-by-play', 'L', !(L3.lp && L3.lp.phase !== 'dead' && L3.lp.user != null && !S.coachDown))}${row('replay', 'Replay the last play', 'Y', replayReady())}${row('film', 'Film room', 'J', filmReady())}
+      ${row('challenge', 'Challenge the last call', 'G', challengeReady(), (g.challenges?.[userSide()] ?? 1) ? '1 left this half' : 'used this half')}</div>
+      ${simBtns && !tutorialOn() ? `<div class="gm-row seg">${simBtns}</div>` : ''}</section>
+    <section><h4>Camera <kbd>C</kbd></h4>${seg('Camera', CAMERA_MODES.map(([k, l]) => [k, l, S.cam === k]), (k) => `data-act="cam" data-cam="${k}"`)}</section>
+    <section><h4>Picture</h4>${seg('Graphics', [['auto', 'Automatic', S.quality === 'auto'], ['high', 'Best', S.quality === 'high'], ['low', 'Fast', S.quality === 'low']], (k) => `data-act="quality" data-q="${k}"`)}
+      ${check('g-hl', S.highlights, 'Replay big plays on their own', reduceMotion ? 'Off while your system asks for less motion' : '')}${check('g-wx', S.weatherFx, 'Weather effects', WEATHER[g.weather].name)}
+      ${check('g-names', S.names, 'Name and position over your player')}${check('g-pips', S.pips, 'Team marker under every player')}${S.debug ? check('g-debug', S.debug, 'Debug view') : ''}</section>
+    <section><h4>Sound <kbd>U</kbd></h4>${soundPanelHtml()}</section>
+    <section><h4>Controls</h4><div class="gm-list">${row('help', 'Every control', '?')}${netGame() || tutorialOn() ? '' : row('tutorial', 'Practice the controls', '', true, 'ends this game')}</div>
+      ${handsOn() ? check('g-keys', S.keyStrip, 'Always show the keys on screen') : ''}</section>
+    <section><h4>Leave</h4><div class="gm-list">${league ? `<button class="btn" ${g.final ? 'data-act="finishgame"' : 'data-act="go" data-to="season"'}><span class="ml">Back to the season</span></button>` : ''}${row('home', 'Main menu', '')}</div>
+      <p>${S.online ? 'You can take your seat back from the main menu.' : 'This game is kept: come back to it from the main menu.'}</p></section>
   </div>`;
 }
 
-// The challenge button: how many you have left this half.
-function challengeText(g) {
-  const n = g.challenges?.[userSide()] ?? 1;
-  return `Challenge the last call <kbd>G</kbd> <span class="muted">${n ? '1 left this half' : 'used this half'}</span>`;
-}
-
-// Type matchups for the down about to be played, from the lineups on the field now.
 // Debug view: the play state, the formation check for the play on the field, and the broadcast
 // camera's calibration sliders. Off in normal play (menu or the ` key turns it on).
 function debugHtml() {
@@ -378,19 +371,19 @@ function lineupHtml(g) {
     const id = t.lineup[k], e = Math.round(t.energy[id] ?? 100);
     const locked = t.locks?.[k] != null, starter = t.starters[k];
     return `<li class="${sel === k ? 'sel' : ''}"><button class="subslot" data-act="subslot" data-slot="${k}" ${can ? '' : 'disabled'}>
-      <span class="slot">${k}</span>${sprite(id, 'xs')}<span class="cn">${esc(P(id).name)}</span>${ovr(P(id).ovr[k])}<span class="en ${e < 60 ? 'low' : ''}">${e}%</span>
+      <span class="slot">${posName(k)}</span>${sprite(id, 'xs')}<span class="cn">${esc(P(id).name)}</span>${ovr(P(id).ovr[k])}<span class="en ${e < 60 ? 'low' : ''}">${e}% <small>energy</small></span>
       ${locked ? '<span class="lock">Coach</span>' : id !== starter ? '<span class="lock auto">Auto sub</span>' : ''}</button>
       ${locked ? `<button class="btn tiny" data-act="subback" data-slot="${k}" ${can ? '' : 'disabled'}>Starter back</button>` : ''}</li>`;
   };
   let pickList = '';
   if (sel) {
     const foe = opp.lineup[across[sel]];
-    pickList = `<div class="card subpick"><h4>Sub in at ${sel}${foe ? ` · across from ${esc(P(foe).name)} (${P(foe).types.join('/')})` : ''}</h4>
+    pickList = `<div class="card subpick"><h4>Sub in at ${posName(sel)}${foe ? ` · across from ${esc(P(foe).name)} (${P(foe).types.join('/')})` : ''}</h4>
       ${bench.length ? `<ul>${bench.map((id) => {
         const m = foe ? bestMultiplier(P(id), P(foe)) : 1;
         const lbl = effectLabel(m);
         return `<li><button class="subslot" data-act="subin" data-id="${id}" ${can ? '' : 'disabled'}>${sprite(id, 'xs')}<span class="cn">${esc(P(id).name)}</span><span class="types">${typeChips(P(id).types)}</span>${ovr(P(id).ovr[sel])}
-          <span class="en">${Math.round(t.energy[id] ?? 100)}%</span>${lbl ? `<span class="eff ${m > 1 ? 'se' : m === 0 ? 'ne' : 'nve'}">${lbl}</span>` : ''}</button></li>`;
+          <span class="en">${Math.round(t.energy[id] ?? 100)}% <small>energy</small></span>${lbl ? `<span class="eff ${m > 1 ? 'se' : m === 0 ? 'ne' : 'nve'}">${lbl}</span>` : ''}</button></li>`;
       }).join('')}</ul>` : '<p class="muted small">Nobody on the bench. A 28-round league carries four backups.</p>'}
       <button class="btn tiny" data-act="subcancel">Cancel</button></div>`;
   }
@@ -411,14 +404,15 @@ function logHtml(g) {
   }).join('')}</ol>`;
 }
 
-export function boxHtml(g) {
+// (team: false leaves the team table out, for a page that draws those numbers itself.)
+export function boxHtml(g, { team: teamTable = true } = {}) {
   const qs = [0, 1].map((i) => g.qs[i]);
   const nQ = Math.max(4, qs[0].length, qs[1].length);
   const line = `<table class="linescore"><thead><tr><th></th>${Array.from({ length: nQ }, (_, i) => `<th class="num">${i < 4 ? i + 1 : 'OT'}</th>`).join('')}<th class="num">T</th></tr></thead>
     <tbody>${[1, 0].map((i) => `<tr><td>${teamBadge(g.teams[i])}</td>${Array.from({ length: nQ }, (_, q) => `<td class="num">${qs[i][q] ?? 0}</td>`).join('')}<td class="num"><b>${g.score[i]}</b></td></tr>`).join('')}</tbody></table>`;
   const T = (i) => g.teams[i].team;
   const fmtTop = (s) => clockText(s);
-  const rowsT = [['First downs', (i) => T(i).fd], ['Total yards', (i) => T(i).yds], ['Passing', (i) => T(i).passYds], ['Rushing', (i) => T(i).rushYds],
+  const rowsT = [['First downs', (i) => T(i).fd], ['Total yards', (i) => T(i).yds], ['Passing, less sacks', (i) => T(i).passYds], ['Rushing', (i) => T(i).rushYds],
     ['Sacks allowed', (i) => T(i).sacks], ['Turnovers', (i) => T(i).to], ['3rd down', (i) => `${T(i).third[1]}/${T(i).third[0]}`],
     ['Penalties', (i) => `${T(i).pen ?? 0}-${T(i).penYds ?? 0}`], ['Possession', (i) => fmtTop(T(i).top)]];
   const team = `<table class="teamstats"><thead><tr><th></th><th class="num">${esc(g.teams[1].abbr)}</th><th class="num">${esc(g.teams[0].abbr)}</th></tr></thead>
@@ -439,7 +433,7 @@ export function boxHtml(g) {
       ${sect('Defense', (s) => s.tk + s.dsk + s.dint + s.pd > 0, [['TKL', (s) => s.tk], ['SK', (s) => s.dsk], ['INT', (s) => s.dint], ['PD', (s) => s.pd]])}
     </div>`;
   }).join('');
-  return `<div class="tablewrap">${line}</div><div class="tablewrap">${team}</div><div class="pgrid">${players}</div>`;
+  return `<div class="tablewrap">${line}</div>${teamTable ? `<div class="tablewrap">${team}</div>` : ''}<div class="pgrid">${players}</div>`;
 }
 
 function drivesHtml(g) {
@@ -522,15 +516,16 @@ export function doCall(call) {
   remember();
   // The AI side may stop the clock before the snap.
   if (aiTimeouts(g) != null) flashTimeout(g);
-  const off = g.poss === us ? call : aiOffenseCall(g);
-  const def = g.poss === us ? aiDefenseCall(g) : call;
+  const off = g.poss === us ? call : tutorialVs() ?? aiOffenseCall(g);
+  const def = g.poss === us ? tutorialVs() ?? aiDefenseCall(g) : call;
   S.coachDown = false; S.takeOver = false;
   S.csTab = null; S.csPage = 0; S.csBook = false;
   const watch = !!S.watch || spectating();
   // A flipped call goes to the other side; the flip is for this call only.
   const flip = g.poss === us && !!S.runFlip;
   S.runFlip = false;
-  playCall(off, def, g.poss === us ? S.tempo : null, { userSide: us, watch, autoQB: watch, autoSnap: watch || g.poss !== us ? 1.6 : null, flip,
+  // (The first practice play is for watching: the quarterback throws it himself.)
+  playCall(off, def, g.poss === us ? S.tempo : null, { userSide: us, watch, autoQB: watch || (tutorialOn() && TUT.ex === 0), autoSnap: watch || g.poss !== us ? 1.6 : null, flip,
     formation: g.poss === us ? formFor(off) : aiFormation(off), defFormation: g.poss === us ? aiFront(def) : frontFor(def) });
 }
 
@@ -617,7 +612,8 @@ export function userTimeout() {
   if (callTimeout(g, userSide())) { flashTimeout(g); save(); render(); }
 }
 function flashTimeout(g) {
-  if (stage) L3.tickerUntil = performance.now() + 4000;
+  const ti = [...g.log].reverse().find((e) => e.kind === 'timeout')?.team;
+  if (stage && ti != null) flash(`Timeout, ${g.teams[ti].name}`, '', 2200);
 }
 
 export const STREAM_NEXT_MS = 15000;
@@ -636,17 +632,26 @@ export function autoAdvance() {
   if (!g || g.final || S.screen !== 'game' || twoPlayer() || !(aiCalls() || kicks) || needsUser(g) || L3.lp) return;
   timers.auto = setTimeout(() => {
     if (!S.game || S.game.final || S.screen !== 'game' || L3.lp) return;
-    if (stage && (L3.flow !== 'PLAY_SELECTION' || fieldBusy())) { autoAdvance(); return; }
+    // (Nor does a play start, and close it, behind an open menu or a pause.)
+    if (L3.paused || S.menuOpen || S.detailsOpen || S.helpOpen || S.soundOpen) { autoAdvance(); return; }
+    // (The open, or the card after a break, gets its time first.)
+    if (stage && (L3.flow !== 'PLAY_SELECTION' || fieldBusy() || introOn())) { autoAdvance(); return; }
     aiTimeouts(g);
     const off = aiOffenseCall(g), def = aiDefenseCall(g);
     const ours = ['run', 'pass'].includes(OFF_PLAYS[off].kind) || liveKick(OFF_PLAYS[off]);
     if (stage && ours && aiCalls()) S.coachDown = true;
     else render();
-    playCall(off, def, null, { userSide: userSide(), watch: aiCalls() || !!S.watch, autoQB: true, autoSnap: 1.4, aiSide: true, formation: aiFormation(off), defFormation: aiFront(def) });
+    // The first kick ever kicked to you waits until you are ready (see the return prompt in
+    // live3d.js); from then on the other team takes its kicks by itself.
+    const newcomer = !aiCalls() && !S.watch && OFF_PLAYS[off].kind === 'kickoff' && !S.lessons.return;
+    // (In a game between two other teams nobody on the field is yours.)
+    playCall(off, def, null, { userSide: theirGame() ? null : userSide(), watch: aiCalls() || !!S.watch, autoQB: true, autoSnap: newcomer ? null : 1.4, aiSide: true, formation: aiFormation(off), defFormation: aiFront(def) });
   }, stage ? 700 : 650);
 }
 
 export function startGame(game, meta) {
+  // (A quick game left for the franchise or for practice waits on the home screen.)
+  if (!meta?.quick || meta.tutorial) parkQuick();
   applyDifficulty(game, S.difficulty, meta?.userTeamId ?? 0);
   S.game = game; S.gameMeta = meta;
   // Your side's try and kickoff choices wait for your call, and every kickoff and try is played
@@ -655,9 +660,7 @@ export function startGame(game, meta) {
   // Two players: both sides are people, so both make their own try, kickoff and penalty calls.
   game.manual = meta?.twoPlayer ? [true, true] : [us === 0, us === 1]; game.liveKicks = true; S.gameTab = 'log'; S.busy = false; S.subSel = null; S.p2Call = null; S.lastCall = null; S.recentCalls = null;
   resetBetweenGames();
-  // The first game shows the controls once, and so does the first two-player game.
-  S.takeOver = false;
-  if (!spectating() && !meta.tutorial && (!S.seenHelp || (meta.twoPlayer && !S.seen2p))) { S.helpOpen = true; if (meta.twoPlayer) S.seen2p = true; }
+  S.takeOver = false; S.helpOpen = false; S.menuOpen = false; S.detailsOpen = false;
   setScreen('game');
   autoAdvance();
 }

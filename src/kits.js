@@ -49,7 +49,7 @@ const DEFAULT_KITS = {
   SAF: { stadium: 'dome', chant: 'charge', style: 'outline' },
   VER: { stadium: 'classic', chant: 'drum', style: 'stripes' },
   CEL: { stadium: 'classic', chant: 'letsgo', style: 'script' },
-  FUC: { stadium: 'seaside', chant: 'drum', style: 'outline' },
+  FSH: { stadium: 'seaside', chant: 'drum', style: 'outline' },
   CIN: { stadium: 'mountain', chant: 'drum', style: 'block' },
   LAV: { stadium: 'haunted', chant: 'howl', style: 'outline' },
   VIR: { stadium: 'classic', chant: 'stomp', style: 'stripes' },
@@ -101,6 +101,28 @@ export function cleanKit(k, team = {}) {
 // The kit a team plays in: its own color, and its kit (or the defaults) for the rest.
 export function kitOf(team = {}) {
   return { color: HEX.test(team.color ?? '') ? team.color : '#c8102e', ...cleanKit(team.kit, team) };
+}
+// How far apart two colors look (in OKLab, where equal steps look equal; a lighter and a darker shade
+// of one color are still one color, so the lightness counts for half).
+function apart(a, b) {
+  const [p, q] = [a, b].map((hex) => {
+    const n = parseInt(hex.slice(1), 16), [r, g, u] = [n >> 16, (n >> 8) & 255, n & 255].map((c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+    const l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0514 * u), m = Math.cbrt(0.2119 * r + 0.6807 * g + 0.1074 * u), s = Math.cbrt(0.0883 * r + 0.2817 * g + 0.63 * u);
+    return [0.2105 * l + 0.7936 * m - 0.0041 * s, 1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s];
+  });
+  return Math.hypot((p[0] - q[0]) / 2, p[1] - q[1], p[2] - q[2]);
+}
+// The two sides of a game as they are shown to everyone in the ground. When the clubs' colors run
+// into each other (two reds, two greens), the visitors come in their change kit: white, trimmed in
+// their own color, on the shirts in the stands, the boards, the end zone and the marks on the grass
+// alike. (own: the club as it is, for its crest.)
+export const CHANGE = '#f2f5f7';
+export function sidesOf(teams) {
+  const [home, away] = teams;
+  if (!home || !away || home.abbr === away.abbr || apart(kitOf(home).color, kitOf(away).color) >= 0.105) return teams;
+  // (Against a club that plays in white itself they come in dark.)
+  const own = kitOf(away);
+  return [home, { ...away, color: luma(kitOf(home).color) < 0.6 ? CHANGE : '#1b2430', kit: { ...own, color2: own.color }, own: away }];
 }
 // What goes in the end zone: the wordmark, or the team's name.
 export function wordmarkOf(team) {

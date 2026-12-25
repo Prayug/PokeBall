@@ -80,24 +80,33 @@ export function archiveSeason(L, { awards, standings, champion }) {
     for (const k of CAREER_KEYS) if (s[k]) c.st[k] = n(c.st[k]) + s[k];
     for (const k of MAX_KEYS) if (s[k]) c.st[k] = Math.max(n(c.st[k]), s[k]);
     if (s.team === champion) c.rings++;
-    const B = book(L, s.team);
-    for (const [k] of PLAYER_RECORDS) {
-      const v = n(s[k]);
-      if (v > 0 && better(k, v, B.season[k])) B.season[k] = { v, id, season };
-    }
   }
   for (const a of awards) {
     const c = L.careers[a.id];
     if (c) c.aw[a.key] = n(c.aw[a.key]) + 1;
   }
-  for (const row of standings) {
-    const B = book(L, row.id);
-    for (const [k] of TEAM_SEASON_RECORDS) if (better(k, row[k], B.season[k])) B.season[k] = { v: row[k], season, w: row.w, l: row.l, t: row.t };
-  }
+  seasonRecords(L, standings, (teamId) => book(L, teamId).season);
   const inducted = hofBallot(L).filter((b) => b.points >= HOF_POINTS).slice(0, HOF_CLASS)
     .map((b) => ({ id: b.id, season, team: b.team, points: b.points, line: careerLine(L.careers[b.id]) }));
   L.hof.push(...inducted);
   return inducted;
+}
+
+// This season held up against each franchise's season records; `of` gives a team's records to
+// write into (the book itself, or the copy recordBook shows before the season is filed away).
+function seasonRecords(L, standings, of) {
+  const season = L.season ?? 1;
+  for (const [key, s] of Object.entries(L.seasonStats)) {
+    const B = of(s.team);
+    for (const [k] of PLAYER_RECORDS) {
+      const v = n(s[k]);
+      if (v > 0 && better(k, v, B[k])) B[k] = { v, id: Number(key), season };
+    }
+  }
+  for (const row of standings) {
+    const B = of(row.id);
+    for (const [k] of TEAM_SEASON_RECORDS) if (better(k, row[k], B[k])) B[k] = { v: row[k], season, w: row.w, l: row.l, t: row.t };
+  }
 }
 
 // Eligible careers not yet in the Hall, best first.
@@ -158,12 +167,18 @@ export function careerLeaders(L, count = 5) {
     rows.filter((r) => n(r.st[k]) > 0).sort((a, b) => b.st[k] - a.st[k]).slice(0, count).map((r) => ({ id: r.id, v: r.st[k], seasons: r.seasons, team: r.teams[r.teams.length - 1] }))]));
 }
 
-// One franchise's record book, or the league's (the best entry across franchises) with teamId null.
-export function recordBook(L, teamId = null) {
+// One franchise's record book, or the league's (the best entry across franchises) with teamId
+// null. With this season's final standings, its season counts too before it is filed away.
+export function recordBook(L, teamId = null, standings = null) {
   ensureRecords(L);
   const ids = teamId == null ? L.teams.map((t) => t.id) : [teamId];
+  let books = L.records;
+  if (standings && L.careerSeason < (L.season ?? 1)) {
+    books = Object.fromEntries(L.teams.map((t) => [t.id, { game: L.records[t.id]?.game ?? {}, season: { ...L.records[t.id]?.season } }]));
+    seasonRecords(L, standings, (id) => books[id].season);
+  }
   const pick = (scope, key) => ids.reduce((best, id) => {
-    const r = L.records[id]?.[scope]?.[key];
+    const r = books[id]?.[scope]?.[key];
     return r && better(key, r.v, best) ? { ...r, team: id } : best;
   }, null);
   return {
@@ -183,6 +198,7 @@ export function franchiseSummary(L, teamId) {
     if (mine > theirs) w++; else if (mine < theirs) l++; else t++;
   }
   const titles = (L.history ?? []).filter((h) => h.champion === teamId).map((h) => h.season);
+  if (L.phase === 'done' && L.champion === teamId) titles.push(L.season ?? 1);
   return { w, l, t, pw, pl, titles };
 }
 

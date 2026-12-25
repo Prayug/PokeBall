@@ -41,8 +41,11 @@ await pb(() => {
   // Officials who miss almost everything near the line to gain or the goal line.
   Object.assign(P.REVIEW, { spotWindow: 12, goalWindow: 12, miss: 3, fumbleClose: 1, fumbleMiss: 1 });
 });
-await page.waitForSelector('#help-ov:not([hidden])', { timeout: 10000 });
-await page.click('[data-act="helpok"]');
+// The title card a game opens on: any key moves on, once everyone has loaded.
+await page.waitForSelector('#bc-open:not([hidden])', { timeout: 10000 });
+await page.waitForFunction(() => window.__pb.stage.loaded >= 1, null, { timeout: 60000 });
+await page.keyboard.press('Space');
+await page.waitForSelector('#bc-open', { state: 'hidden', timeout: 3000 });
 
 // ---------- a review ----------
 const OFF = ['inside_run', 'slant', 'outside_run', 'curl'], DEF = ['base', 'cover2', 'cover3', 'man_press'];
@@ -120,8 +123,17 @@ await dl.saveAs(clipPath);
 const want = await pb(() => { const F = window.__pb.FILM; return F.reel[F.cur].rec.end; });
 await page.setInputFiles('#film-file', clipPath);
 await page.waitForFunction((k) => window.__pb.FILM.reel.length > k, f0.reel, { timeout: 20000 }).catch(() => problems.push('the clip did not load'));
-await pb(() => { const F = window.__pb.FILM; const el = document.getElementById('film-scrub'); el.value = F.tape.n; el.dispatchEvent(new Event('input', { bubbles: true })); });
-const got = await pb(() => { const lp = window.__pb.FILM.lp; return `${lp.end?.how ?? lp.phase}@${(lp.spotX ?? lp.ball.x).toFixed(2)},${lp.ball.y.toFixed(2)}`; });
+// (Compared at the whistle, the first step the play is dead, or the few steps after it that a slow frame
+// adds before the play is booked: a ball that fell incomplete rolls on after that.)
+const got = await pb((want) => {
+  const F = window.__pb.FILM, el = document.getElementById('film-scrub');
+  const at = (i) => { el.value = i; el.dispatchEvent(new Event('input', { bubbles: true })); return F.lp; };
+  let lo = 0, hi = F.tape.n;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (at(m).phase === 'dead') hi = m; else lo = m + 1; }
+  const key = (lp) => `${lp.end?.how ?? lp.phase}@${(lp.spotX ?? lp.ball.x).toFixed(2)},${lp.ball.y.toFixed(2)}`;
+  for (let i = lo; i <= Math.min(F.tape.n, lo + 15); i++) if (key(at(i)) === want) return want;
+  return key(at(lo));
+}, want);
 if (got !== want) problems.push(`the loaded clip ends at ${got}, the play at ${want}`);
 await shot('5-film-clip');
 // A video of the play.

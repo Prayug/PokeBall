@@ -21,6 +21,7 @@ export function makeTape(rec) {
   // The game's play-by-play and drives ride along in the copy but the play never reads them.
   lp.g.log = []; lp.g.drives = [];
   lp.preview = true;
+  if (rec.scored !== undefined) lp.scored = rec.scored;
   lp.control = mark.control ? lp[mark.control[0]]?.[mark.control[1]] ?? null : null;
   snap(lp);
   const inputs = rec.log.slice(i + 1);
@@ -72,6 +73,8 @@ function pack(root) {
       }
       return any ? { $a: id, v: v.map(enc), x: extra } : { $a: id, v: v.map(enc) };
     }
+    // (Who fell for a trick play is a set.)
+    if (v instanceof Set) return { $s: id, v: [...v].map(enc) };
     const o = { $o: id, v: {} };
     for (const k of Object.keys(v)) o.v[k] = enc(v[k]);
     return o;
@@ -92,6 +95,7 @@ function unpack(root) {
       if (v.x) for (const [k, x] of Object.entries(v.x)) a[k] = dec(x);
       return a;
     }
+    if ('$s' in v) { const s = new Set(); seen[v.$s] = s; for (const x of v.v) s.add(dec(x)); return s; }
     if ('$o' in v) { const o = {}; seen[v.$o] = o; for (const [k, x] of Object.entries(v.v)) o[k] = dec(x); return o; }
     throw new Error('not a clip');
   };
@@ -103,12 +107,16 @@ function unpack(root) {
 export function clipJson(rec, meta = {}) {
   const atSnap = structuredClone(rec.atSnap);
   atSnap.g.log = []; atSnap.g.drives = [];
-  return JSON.stringify({ pokeballClip: CLIP_VERSION, meta, off: rec.off, def: rec.def, log: rec.log, end: rec.end ?? null, atSnap: pack(atSnap) });
+  return JSON.stringify({ pokeballClip: CLIP_VERSION, meta, off: rec.off, def: rec.def, log: rec.log, end: rec.end ?? null, scored: rec.scored, atSnap: pack(atSnap) });
 }
 
 // A recording back from a clip file's text. Throws on anything that isn't one.
 export function clipFromJson(text) {
   const c = JSON.parse(text);
   if (c?.pokeballClip !== CLIP_VERSION || !Array.isArray(c.log) || !c.atSnap) throw new Error('not a PokeBall clip');
-  return { rec: { off: c.off, def: c.def, log: c.log, end: c.end, atSnap: unpack(c.atSnap), done: true }, meta: c.meta ?? {} };
+  return { rec: { off: c.off, def: c.def, log: c.log, end: c.end, scored: c.scored, atSnap: unpack(c.atSnap), done: true }, meta: c.meta ?? {} };
 }
+
+// Browsers from before 2022 (Safari 15.0 to 15.3) have neither of these.
+globalThis.structuredClone ??= (v) => unpack(pack(v));
+Array.prototype.at ??= function at(i) { return this[i < 0 ? this.length + i : i]; };

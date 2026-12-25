@@ -26,7 +26,7 @@ await page.click('[data-panel="quick"]');
 await page.click('[data-act="quick"]');
 await page.waitForFunction(() => window.__pb?.stage && ['PLAY_SELECTION', 'PRE_SNAP'].includes(window.__pb.L3.flow), null, { timeout: 120000 });
 await page.evaluate((cam) => { const pb = window.__pb; pb.setMode('play'); pb.stage.setCameraMode(cam); const R = pb.RATES; R.falseStart = 0; R.offside = 0; }, cam);
-if (await page.$('#help-ov:not([hidden])')) await page.click('[data-act="helpok"]').catch(() => {});
+if (await page.$('#bc-open:not([hidden])')) await page.keyboard.press('Space');
 
 // Where the things that matter sit on screen right now, in normalized device coordinates.
 const sample = () => page.evaluate(() => {
@@ -50,7 +50,7 @@ const sample = () => page.evaluate(() => {
 
 const log = [];
 for (let n = 0; n < plays; n++) {
-  await page.waitForFunction(() => ['PLAY_SELECTION', 'PRE_SNAP'].includes(window.__pb.L3.flow) || window.__pb.S.game.final, null, { timeout: 180000 });
+  await page.waitForFunction(() => (['PLAY_SELECTION', 'PRE_SNAP'].includes(window.__pb.L3.flow) && !window.__pb.L3.replay) || window.__pb.S.game.final, null, { timeout: 180000 });
   if (await page.evaluate(() => window.__pb.S.game.final)) break;
   await page.waitForTimeout(500);
   const lined = await page.evaluate(() => window.__pb.L3.flow === 'PRE_SNAP');

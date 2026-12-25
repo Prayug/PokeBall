@@ -14,18 +14,20 @@ export const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce
 export const S = {
   screen: 'home', league: null, game: null, gameMeta: null,
   draft: { search: '', type: '', rate: 'fit', sort: 'fit', sel: null, clock: 60, autoAll: false, needs: false, queueAuto: false },
-  depthSel: null, coach: false, gameTab: 'log', busy: false, setup: { name: 'Pallet Starters', abbr: 'PAL', teams: 8, rounds: 24, legendaries: false, typeCap: true, clock: true, scheme: 'balanced' },
+  depthSel: null, depthBench: null, coach: false, gameTab: 'log', busy: false, setup: { name: 'Pallet Starters', abbr: 'PAL', teams: 8, rounds: 24, legendaries: false, typeCap: true, clock: true, scheme: 'balanced' },
   banner: null, subSel: null, resultIdx: null, offCuts: null, importMsg: '',
   menuOpen: false, cam: 'gameplay', weatherFx: true, quality: 'auto', highlights: true,
   names: true, debug: false, csTab: null, cal: cameraDefaults(), calShot: 'gameplay',
   sound: true, vol: { master: 0.8, booth: 0.9, crowd: 0.8, fx: 0.8, music: 0.45 }, booth: true, boothVoice: true, captions: true, realCries: true, music: true, soundOpen: false,
-  seenHelp: false, snapped: false, helpOpen: false, csFold: false, difficulty: 'pro', slot: 1, confirmDelete: null,
+  // How often each first-time prompt has been shown (see lessons in screens/live3d.js), whether
+  // the strip of keys stays up all the time, and whether the ball has been snapped by hand yet.
+  lessons: {}, keyStrip: false, snapped: false, helpOpen: false, csFold: false, difficulty: 'pro', slot: 1, confirmDelete: null,
   online: false, net: null, netMsg: '',
   // The main menu: the highlighted item, the open panel, the save slot it shows, the save slot
   // whose ⋯ menu is open, the Pokémon picked in the team builder and the slot a new league goes to.
   menuSel: null, menuPanel: null, menuSlot: null, menuMore: null, menuTeamPick: null, menuNewSlot: null,
 };
-export const timers = { draft: null, clock: null, auto: null, banner: null };
+export const timers = { draft: null, clock: null, auto: null };
 // A game the server plays (online, against a person). A league game against the AI is played on
 // this machine like an offline one, and only its final goes to the server.
 export const netGame = () => !!(S.online && S.gameMeta?.online && !S.gameMeta?.local);
@@ -90,6 +92,22 @@ export function snapshot() {
   const keep = prev?.gameMeta && !prev.gameMeta.quick;
   return { league: S.league ?? prev?.league ?? null, game: keep ? prev.game : null, gameMeta: keep ? prev.gameMeta : null, screen: keep ? prev.screen : 'home' };
 }
+// A quick game, practice or an online game is over. A franchise game that was left under way for it
+// comes back from its save (which would lose it otherwise).
+export function dropGame() {
+  S.game = null; S.gameMeta = null;
+  const kept = S.league && !S.online ? loadSaved() : null;
+  if (kept?.game && kept.gameMeta && !kept.gameMeta.quick) { S.game = kept.game; S.gameMeta = kept.gameMeta; }
+}
+// The season's pages and buttons are about the franchise's own game: if it waits in its save while a
+// quick game or practice is on, it takes that one's place. Says whether it did.
+export function ownGame() {
+  if (!S.gameMeta?.quick || !S.league || S.online) return false;
+  const kept = loadSaved();
+  if (!kept?.game || !kept.gameMeta || kept.gameMeta.quick) return false;
+  S.game = kept.game; S.gameMeta = kept.gameMeta;
+  return true;
+}
 export function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
@@ -109,20 +127,20 @@ export function loadPrefs() {
       // The sound settings: the volumes, the booth (voices and captions), the cries, the music.
       if (p.vol && typeof p.vol === 'object') for (const k of Object.keys(S.vol)) if (typeof p.vol[k] === 'number' && p.vol[k] >= 0 && p.vol[k] <= 1) S.vol[k] = p.vol[k];
       for (const k of ['booth', 'boothVoice', 'captions', 'realCries', 'music']) if (p[k] != null) S[k] = !!p[k];
-      if (p.seenHelp) S.seenHelp = true;
+      if (p.lessons && typeof p.lessons === 'object') for (const [k, n] of Object.entries(p.lessons)) if (Number.isInteger(n) && n > 0) S.lessons[k] = n;
+      if (p.keyStrip) S.keyStrip = true;
       if (p.snapped) S.snapped = true;
-      // The call sheet starts folded to its one-line bar for a new player; after that it
-      // opens the way it was left.
+      // The call sheet opens the way it was left.
       S.csFold = p.csFold ?? false;
       if (['rookie', 'pro', 'legend'].includes(p.difficulty)) S.difficulty = p.difficulty;
       if (p.slot >= 1 && p.slot <= SAVE_SLOTS) S.slot = p.slot;
-      // Lens settings saved before version 5 belong to the older framing and are dropped.
-      if (p.camShots && p.camV === 5) for (const [k] of CAMERA_SHOTS) Object.assign(S.cal[k], p.camShots[k]);
+      // Lens settings saved before version 6 belong to the older framing and are dropped.
+      if (p.camShots && p.camV === 6) for (const [k] of CAMERA_SHOTS) Object.assign(S.cal[k], p.camShots[k]);
     }
   } catch { /* ignore */ }
 }
 export function savePrefs() {
-  try { localStorage.setItem(PREF_KEY, JSON.stringify({ coach: S.coach, watch: S.watch, spectate: !!S.spectate, setup: S.setup, cam: S.cam, camV: 5, weatherFx: S.weatherFx, highlights: !!S.highlights, quality: S.quality, names: S.names, namesV: 2, pips: !!S.pips, sound: S.sound, vol: S.vol, booth: S.booth, boothVoice: S.boothVoice, captions: S.captions, realCries: S.realCries, music: S.music, seenHelp: S.seenHelp, seenTutorial: !!S.seenTutorial, snapped: !!S.snapped, csFold: !!S.csFold, difficulty: S.difficulty, slot: S.slot, camShots: S.cal })); } catch { /* ignore */ }
+  try { localStorage.setItem(PREF_KEY, JSON.stringify({ coach: S.coach, watch: S.watch, spectate: !!S.spectate, setup: S.setup, cam: S.cam, camV: 6, weatherFx: S.weatherFx, highlights: !!S.highlights, quality: S.quality, names: S.names, namesV: 2, pips: !!S.pips, sound: S.sound, vol: S.vol, booth: S.booth, boothVoice: S.boothVoice, captions: S.captions, realCries: S.realCries, music: S.music, lessons: S.lessons, keyStrip: S.keyStrip, seenTutorial: !!S.seenTutorial, snapped: !!S.snapped, csFold: !!S.csFold, difficulty: S.difficulty, slot: S.slot, camShots: S.cal })); } catch { /* ignore */ }
 }
 export function clearTimers() {
   for (const k of Object.keys(timers)) { clearTimeout(timers[k]); clearInterval(timers[k]); timers[k] = null; }

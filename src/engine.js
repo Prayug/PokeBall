@@ -16,62 +16,62 @@ import { cleanKit, venueFor } from './kits.js';
 // when the fast simulator resolves it as itself. The live field runs every play for real (routes
 // and run schemes in live.js).
 export const OFF_PLAYS = {
-  inside_run: { name: 'Inside Zone', kind: 'run', dir: 'inside', blurb: 'Read the A and B gaps' },
-  outside_run: { name: 'Outside Zone', kind: 'run', dir: 'outside', blurb: 'Stretch to the edge, cut up' },
-  power: { name: 'Power O', kind: 'run', dir: 'power', like: 'inside_run', blurb: 'Backside guard pulls, off tackle' },
-  counter: { name: 'Counter', kind: 'run', dir: 'counter', like: 'inside_run', blurb: 'Step one way, run the other' },
-  toss: { name: 'Toss Sweep', kind: 'run', dir: 'toss', sim: 'outside_run', blurb: 'Pitch it wide and race the edge' },
-  dive: { name: 'HB Dive', kind: 'run', dir: 'dive', like: 'inside_run', blurb: 'Quick hit straight ahead' },
-  trap: { name: 'Trap', kind: 'run', dir: 'trap', like: 'inside_run', blurb: 'Let the tackle in, guard traps him' },
-  sweep: { name: 'Pin & Pull', kind: 'run', dir: 'sweep', sim: 'outside_run', blurb: 'Pin the end, linemen pull and lead wide' },
-  draw: { name: 'HB Draw', kind: 'run', dir: 'draw', blurb: 'Show pass, hand off late' },
-  qb_sneak: { name: 'QB Sneak', kind: 'run', dir: 'sneak', blurb: 'Push for a yard' },
-  qb_draw: { name: 'QB Draw', kind: 'run', dir: 'qbdraw', sim: 'draw', qb: true, blurb: 'Drop like a pass, then the QB takes off' },
-  qb_power: { name: 'QB Power', kind: 'run', dir: 'qbpower', sim: 'inside_run', qb: true, blurb: 'Guard pulls, back leads, QB carries' },
-  read_option: { name: 'Zone Read', kind: 'run', dir: 'read', sim: 'inside_run', qb: 0.4, blurb: 'Read the end: give it or pull it' },
-  screen: { name: 'HB Screen', kind: 'pass', depth: 'screen', air: [-2, 1], targets: { RB: 1 }, blurb: 'Let the rush in, dump to the back' },
-  bubble: { name: 'WR Bubble', kind: 'pass', depth: 'screen', air: [-2, 1], sim: 'screen', targets: { WR3: 1 }, blurb: 'Slot catches it behind blockers' },
-  slant: { name: 'Slants', kind: 'pass', depth: 'short', air: [3, 7], targets: { WR1: 0.35, WR2: 0.3, WR3: 0.35 }, blurb: 'Quick inside breaks, 3 to 7 yards' },
-  out: { name: 'Quick Out', kind: 'pass', depth: 'short', air: [4, 9], sideline: true, targets: { WR1: 0.3, WR2: 0.3, WR3: 0.25, RB: 0.15 }, blurb: 'Sideline throws, stops the clock' },
-  stick: { name: 'Stick', kind: 'pass', depth: 'short', air: [4, 7], sim: 'slant', targets: { TE: 0.4, WR3: 0.35, RB: 0.25 }, blurb: 'Sit at six yards, flat underneath' },
-  curl_flat: { name: 'Curl Flat', kind: 'pass', depth: 'short', air: [3, 11], sim: 'curl', targets: { WR1: 0.35, WR2: 0.3, RB: 0.2, WR3: 0.15 }, blurb: 'High-low the flat defender' },
-  mesh: { name: 'Mesh', kind: 'pass', depth: 'short', air: [2, 8], sim: 'slant', targets: { WR3: 0.35, TE: 0.35, RB: 0.15, WR1: 0.15 }, blurb: 'Two shallow crossers rub man coverage' },
-  curl: { name: 'Curls', kind: 'pass', depth: 'mid', air: [7, 12], targets: { WR1: 0.3, WR2: 0.3, TE: 0.25, WR3: 0.15 }, blurb: 'Sit down in the zone holes' },
-  smash: { name: 'Smash', kind: 'pass', depth: 'mid', air: [5, 16], sim: 'curl', targets: { WR3: 0.4, WR1: 0.3, WR2: 0.3 }, blurb: 'Hitch outside, corner inside' },
-  dagger: { name: 'Dagger', kind: 'pass', depth: 'mid', air: [10, 16], sim: 'curl', targets: { WR1: 0.5, WR3: 0.3, TE: 0.2 }, blurb: 'Seam clears it out, dig underneath' },
-  levels: { name: 'Levels', kind: 'pass', depth: 'mid', air: [5, 13], sim: 'curl', targets: { WR1: 0.4, WR3: 0.4, TE: 0.2 }, blurb: 'In-breakers at 5 and 12 yards' },
-  flood: { name: 'Flood', kind: 'pass', depth: 'mid', air: [3, 16], sim: 'out', sideline: true, targets: { WR3: 0.45, RB: 0.3, WR2: 0.25 }, blurb: 'Three levels to one sideline' },
-  y_cross: { name: 'Y-Cross', kind: 'pass', depth: 'mid', air: [12, 18], sim: 'te_seam', targets: { TE: 0.55, WR2: 0.25, RB: 0.2 }, blurb: 'Tight end crosses the whole field' },
-  te_seam: { name: 'TE Seam', kind: 'pass', depth: 'mid', air: [9, 15], targets: { TE: 0.6, WR3: 0.25, WR1: 0.15 }, blurb: 'Tight end splits the safeties' },
-  four_verts: { name: 'Four Verticals', kind: 'pass', depth: 'deep', air: [15, 32], sim: 'post', targets: { WR3: 0.3, TE: 0.25, WR1: 0.25, WR2: 0.2 }, blurb: 'Everyone goes, stretch the safeties' },
-  post: { name: 'Deep Post', kind: 'pass', depth: 'deep', air: [14, 25], targets: { WR1: 0.45, WR2: 0.4, WR3: 0.15 }, blurb: 'Beat the safety to the middle' },
-  pa_boot: { name: 'PA Bootleg', kind: 'pass', depth: 'mid', pa: true, boot: true, air: [3, 18], sim: 'pa_deep', targets: { TE: 0.4, WR2: 0.35, RB: 0.25 }, blurb: 'Fake the run, QB rolls out' },
-  pa_deep: { name: 'PA Shot', kind: 'pass', depth: 'deep', pa: true, air: [18, 34], targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Sell the run, go long' },
+  inside_run: { name: 'Inside Zone', kind: 'run', dir: 'inside', blurb: 'Straight up the middle: safe, a few yards' },
+  outside_run: { name: 'Outside Zone', kind: 'run', dir: 'outside', blurb: 'Around the end: needs a fast runner' },
+  power: { name: 'Power O', kind: 'run', dir: 'power', like: 'inside_run', blurb: 'A lineman leads the way just outside: good for a short gain' },
+  counter: { name: 'Counter', kind: 'run', dir: 'counter', like: 'inside_run', blurb: 'Starts one way, then runs the other' },
+  toss: { name: 'Toss Sweep', kind: 'run', dir: 'toss', sim: 'outside_run', blurb: 'Throw it wide to the runner and race for the corner' },
+  dive: { name: 'HB Dive', kind: 'run', dir: 'dive', like: 'inside_run', blurb: 'The quickest run, straight ahead for a yard or two' },
+  trap: { name: 'Trap', kind: 'run', dir: 'trap', like: 'inside_run', blurb: 'Let a defender through, then block him from the side' },
+  sweep: { name: 'Pin & Pull', kind: 'run', dir: 'sweep', sim: 'outside_run', blurb: 'Two linemen run ahead of the ball, out wide' },
+  draw: { name: 'HB Draw', kind: 'run', dir: 'draw', blurb: 'Looks like a pass, then a late handoff' },
+  qb_sneak: { name: 'QB Sneak', kind: 'run', dir: 'sneak', blurb: 'The quarterback dives ahead for a yard' },
+  qb_draw: { name: 'QB Draw', kind: 'run', dir: 'qbdraw', sim: 'draw', qb: true, blurb: 'Looks like a pass, then the quarterback runs' },
+  qb_power: { name: 'QB Power', kind: 'run', dir: 'qbpower', sim: 'inside_run', qb: true, blurb: 'The quarterback runs behind two blockers' },
+  read_option: { name: 'Zone Read', kind: 'run', dir: 'read', sim: 'inside_run', qb: 0.4, blurb: 'Hand it off, or keep it if they chase the runner' },
+  screen: { name: 'HB Screen', kind: 'pass', depth: 'screen', air: [-2, 1], targets: { RB: 1 }, blurb: 'A short throw to the runner behind his blockers' },
+  bubble: { name: 'WR Bubble', kind: 'pass', depth: 'screen', air: [-2, 1], sim: 'screen', targets: { WR3: 1 }, blurb: 'A quick throw out wide with blockers in front' },
+  slant: { name: 'Slants', kind: 'pass', depth: 'short', air: [3, 7], targets: { WR1: 0.35, WR2: 0.3, WR3: 0.35 }, blurb: 'Receivers cut inside fast: a quick 3 to 7 yards' },
+  out: { name: 'Quick Out', kind: 'pass', depth: 'short', air: [4, 9], sideline: true, targets: { WR1: 0.3, WR2: 0.3, WR3: 0.25, RB: 0.15 }, blurb: 'Quick throws to the sideline: stepping out stops the clock' },
+  stick: { name: 'Stick', kind: 'pass', depth: 'short', air: [4, 7], sim: 'slant', targets: { TE: 0.4, WR3: 0.35, RB: 0.25 }, blurb: 'A receiver stops 6 yards out, open right away' },
+  curl_flat: { name: 'Curl Flat', kind: 'pass', depth: 'short', air: [3, 11], sim: 'curl', targets: { WR1: 0.35, WR2: 0.3, RB: 0.2, WR3: 0.15 }, blurb: 'One man short, one behind him: throw to the free one' },
+  mesh: { name: 'Mesh', kind: 'pass', depth: 'short', air: [2, 8], sim: 'slant', targets: { WR3: 0.35, TE: 0.35, RB: 0.15, WR1: 0.15 }, blurb: 'Two receivers cross close together to shake off their men' },
+  curl: { name: 'Curls', kind: 'pass', depth: 'mid', air: [7, 12], targets: { WR1: 0.3, WR2: 0.3, TE: 0.25, WR3: 0.15 }, blurb: 'Receivers run 8 to 10 yards and turn back to you' },
+  smash: { name: 'Smash', kind: 'pass', depth: 'mid', air: [5, 16], sim: 'curl', targets: { WR3: 0.4, WR1: 0.3, WR2: 0.3 }, blurb: 'One stops short, one runs to the corner behind him' },
+  dagger: { name: 'Dagger', kind: 'pass', depth: 'mid', air: [10, 16], sim: 'curl', targets: { WR1: 0.5, WR3: 0.3, TE: 0.2 }, blurb: 'One runs deep to clear the way, one cuts in behind him' },
+  levels: { name: 'Levels', kind: 'pass', depth: 'mid', air: [5, 13], sim: 'curl', targets: { WR1: 0.4, WR3: 0.4, TE: 0.2 }, blurb: 'Two receivers cut inside, at 5 and at 12 yards' },
+  flood: { name: 'Flood', kind: 'pass', depth: 'mid', air: [3, 16], sim: 'out', sideline: true, targets: { WR3: 0.45, RB: 0.3, WR2: 0.25 }, blurb: 'Three receivers on one side: short, medium and deep' },
+  y_cross: { name: 'Y-Cross', kind: 'pass', depth: 'mid', air: [12, 18], sim: 'te_seam', targets: { TE: 0.55, WR2: 0.25, RB: 0.2 }, blurb: 'The tight end runs all the way across, 15 yards out' },
+  te_seam: { name: 'TE Seam', kind: 'pass', depth: 'mid', air: [9, 15], targets: { TE: 0.6, WR3: 0.25, WR1: 0.15 }, blurb: 'The tight end runs straight up the middle' },
+  four_verts: { name: 'Four Verticals', kind: 'pass', depth: 'deep', air: [15, 32], sim: 'post', targets: { WR3: 0.3, TE: 0.25, WR1: 0.25, WR2: 0.2 }, blurb: 'Everyone runs deep: a big gain or nothing' },
+  post: { name: 'Deep Post', kind: 'pass', depth: 'deep', air: [14, 25], targets: { WR1: 0.45, WR2: 0.4, WR3: 0.15 }, blurb: 'A long throw to the middle of the field' },
+  pa_boot: { name: 'PA Bootleg', kind: 'pass', depth: 'mid', pa: true, boot: true, air: [3, 18], sim: 'pa_deep', targets: { TE: 0.4, WR2: 0.35, RB: 0.25 }, blurb: 'Fake a run, then the quarterback rolls out to throw' },
+  pa_deep: { name: 'PA Shot', kind: 'pass', depth: 'deep', pa: true, air: [18, 34], targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Fake a run, then throw it long' },
   // Concepts straight out of real playbooks.
-  jet_sweep: { name: 'Jet Sweep', kind: 'run', dir: 'jet', sim: 'outside_run', blurb: 'Slot flies across, takes it on the run to the edge' },
-  rpo_bubble: { name: 'Zone RPO', kind: 'run', dir: 'inside', rpo: 'bubble', sim: 'inside_run', blurb: 'Inside zone or the bubble: the QB reads the overhang' },
-  snag: { name: 'Snag', kind: 'pass', depth: 'short', air: [3, 9], sim: 'slant', targets: { WR1: 0.4, WR3: 0.3, RB: 0.3 }, blurb: 'Corner, snag and flat: a triangle on one side' },
-  drive: { name: 'Drive', kind: 'pass', depth: 'mid', air: [4, 14], sim: 'curl', targets: { WR3: 0.4, WR1: 0.35, TE: 0.25 }, blurb: 'Shallow cross under a 12-yard dig' },
-  yankee: { name: 'PA Yankee', kind: 'pass', depth: 'deep', pa: true, air: [16, 30], sim: 'pa_deep', targets: { WR1: 0.5, WR2: 0.4, RB: 0.1 }, blurb: 'Max protect play-action: deep post over a deep crosser' },
-  post_wheel: { name: 'Post Wheel', kind: 'pass', depth: 'deep', air: [14, 30], sim: 'post', targets: { RB: 0.4, WR3: 0.4, WR1: 0.2 }, blurb: 'Slot posts, the back wheels up the sideline behind him' },
+  jet_sweep: { name: 'Jet Sweep', kind: 'run', dir: 'jet', sim: 'outside_run', blurb: 'A receiver takes the ball at full speed around the end' },
+  rpo_bubble: { name: 'Zone RPO', kind: 'run', dir: 'inside', rpo: 'bubble', sim: 'inside_run', blurb: 'A run or a quick throw: the quarterback decides after the snap' },
+  snag: { name: 'Snag', kind: 'pass', depth: 'short', air: [3, 9], sim: 'slant', targets: { WR1: 0.4, WR3: 0.3, RB: 0.3 }, blurb: 'Three short choices on one side' },
+  drive: { name: 'Drive', kind: 'pass', depth: 'mid', air: [4, 14], sim: 'curl', targets: { WR3: 0.4, WR1: 0.35, TE: 0.25 }, blurb: 'One receiver crosses short, one 12 yards out behind him' },
+  yankee: { name: 'PA Yankee', kind: 'pass', depth: 'deep', pa: true, air: [16, 30], sim: 'pa_deep', targets: { WR1: 0.5, WR2: 0.4, RB: 0.1 }, blurb: 'Extra blockers, a fake run and two long routes' },
+  post_wheel: { name: 'Post Wheel', kind: 'pass', depth: 'deep', air: [14, 30], sim: 'post', targets: { RB: 0.4, WR3: 0.4, WR1: 0.2 }, blurb: 'The runner slips up the sideline for a long throw' },
   // Trick plays: the defense is sold one thing and gets another. They gash an aggressive call
   // and blow up against a disciplined one (see TRICK below and live/tricks.js).
-  flea_flicker: { name: 'Flea Flicker', kind: 'pass', depth: 'deep', trick: 'flea', pa: true, air: [20, 38], sim: 'pa_deep', targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Hand off, the back pitches it back, QB goes deep' },
-  hb_pass: { name: 'HB Pass', kind: 'pass', depth: 'deep', trick: 'hbpass', air: [14, 32], sim: 'pa_deep', targets: { WR1: 0.35, WR2: 0.35, TE: 0.2, RB: 0.1 }, blurb: 'Toss sweep, then the back pulls up and throws' },
-  philly: { name: 'Philly Special', kind: 'pass', depth: 'short', trick: 'philly', air: [2, 12], sim: 'slant', targets: { TE: 0.6, WR3: 0.2, WR1: 0.2 }, blurb: 'Direct snap, pitch to the tight end, he throws to the QB' },
-  reverse: { name: 'WR Reverse', kind: 'run', dir: 'reverse', trick: 'reverse', sim: 'outside_run', blurb: 'Sweep one way, the receiver takes it back the other' },
-  punt: { name: 'Punt', kind: 'punt', blurb: 'Flip the field' },
-  coffin_punt: { name: 'Coffin Corner', kind: 'punt', aim: 'coffin', blurb: 'Shorter, angled out inside the 10' },
-  fake_punt: { name: 'Fake Punt', kind: 'punt', fake: true, blurb: 'Punter takes off, needs surprise' },
+  flea_flicker: { name: 'Flea Flicker', kind: 'pass', depth: 'deep', trick: 'flea', pa: true, air: [20, 38], sim: 'pa_deep', targets: { WR1: 0.45, WR2: 0.35, TE: 0.2 }, blurb: 'Hand it off, get it back, throw it deep' },
+  hb_pass: { name: 'HB Pass', kind: 'pass', depth: 'deep', trick: 'hbpass', air: [14, 32], sim: 'pa_deep', targets: { WR1: 0.35, WR2: 0.35, TE: 0.2, RB: 0.1 }, blurb: 'Looks like a run, then the runner throws it' },
+  philly: { name: 'Philly Special', kind: 'pass', depth: 'short', trick: 'philly', air: [2, 12], sim: 'slant', targets: { TE: 0.6, WR3: 0.2, WR1: 0.2 }, blurb: 'The tight end throws it to the quarterback' },
+  reverse: { name: 'WR Reverse', kind: 'run', dir: 'reverse', trick: 'reverse', sim: 'outside_run', blurb: 'A run one way, then a handoff back the other way' },
+  punt: { name: 'Punt', kind: 'punt', blurb: 'Kick it away: they start far from your end zone' },
+  coffin_punt: { name: 'Coffin Corner', kind: 'punt', aim: 'coffin', blurb: 'A shorter kick, to pin them near their own goal line' },
+  fake_punt: { name: 'Fake Punt', kind: 'punt', fake: true, blurb: 'Looks like a punt, then the punter runs: a gamble' },
   fg: { name: 'Field goal', kind: 'fg', blurb: '' },
-  fake_fg: { name: 'Fake FG', kind: 'fg', fake: true, blurb: 'Holder throws to the tight end' },
+  fake_fg: { name: 'Fake FG', kind: 'fg', fake: true, blurb: 'Looks like a kick, then a pass: a gamble' },
   // Clock plays, the try after a touchdown and the kickoff choices (the run and pass plays
   // above are the two-point plays).
-  spike: { name: 'Spike', kind: 'spike', blurb: 'Stop the clock, give up a down' },
+  spike: { name: 'Spike', kind: 'spike', blurb: 'Stops the clock, but uses up a try' },
   kneel: { name: 'Kneel', kind: 'kneel', blurb: 'Take a knee and let the clock run' },
   xp: { name: 'Extra point', kind: 'xp', blurb: 'Kick it for one' },
-  kick_deep: { name: 'Kick deep', kind: 'kickoff', blurb: 'Boot it to the end zone' },
-  onside: { name: 'Onside kick', kind: 'kickoff', onside: true, blurb: 'Kick it short and try to get it back' },
+  kick_deep: { name: 'Kick deep', kind: 'kickoff', blurb: 'Kick it as far as you can' },
+  onside: { name: 'Onside kick', kind: 'kickoff', onside: true, blurb: 'A short kick: try to get the ball right back' },
   // After a flag, the side it was against takes the penalty or the play.
   accept: { name: 'Accept', kind: 'penalty', blurb: 'Take the penalty' },
   decline: { name: 'Decline', kind: 'penalty', blurb: 'Keep the result of the play' },
@@ -80,24 +80,24 @@ export const OFF_PLAYS = {
 // Defensive calls. `sim` is the original call the fast simulator resolves a newer one as;
 // `like` is the original call a newer one that the simulator plays as itself shares weight with.
 export const DEF_PLAYS = {
-  base: { name: 'Cover 1', blurb: 'Man across, free safety deep' },
-  cover1_robber: { name: 'Cover 1 Robber', sim: 'base', blurb: 'Man, strong safety robs the middle' },
-  cover2_man: { name: '2 Man Under', sim: 'man_press', blurb: 'Trail man under two deep halves' },
-  man_press: { name: 'Press Man', blurb: 'Jam at the line, man across' },
-  goal_line: { name: 'Goal Line', blurb: 'Stack the box' },
-  cover2: { name: 'Cover 2', blurb: 'Two deep halves, five under' },
-  tampa2: { name: 'Tampa 2', sim: 'cover2', blurb: 'Cover 2, Mike runs the deep middle' },
-  cover3: { name: 'Cover 3', blurb: 'Three deep thirds, four under' },
-  cover4: { name: 'Cover 4', like: 'cover3', blurb: 'Quarters, four deep' },
-  prevent: { name: 'Prevent', blurb: 'Give up short, stop long' },
-  run_blitz: { name: 'Mike Blitz', blurb: 'Middle linebacker hits the A gap' },
-  pass_blitz: { name: 'LB Dogs', blurb: 'Both linebackers rush' },
-  mug: { name: 'Double A Mug', sim: 'pass_blitz', blurb: 'Linebackers walk up in the A gaps' },
-  nickel_blitz: { name: 'Nickel Blitz', sim: 'pass_blitz', blurb: 'Slot corner off the edge' },
-  fire_zone: { name: 'Fire Zone', like: 'cover3', blurb: 'Zone blitz, end drops to the flat' },
-  cover0: { name: 'Cover 0', like: 'pass_blitz', blurb: 'Send six, no help deep' },
-  cover6: { name: 'Cover 6', sim: 'cover4', blurb: 'Quarters to the field, Cover 2 to the boundary' },
-  creeper: { name: 'Sim Pressure', sim: 'fire_zone', blurb: 'Four rush, one a backer; the end drops' },
+  base: { name: 'Cover 1', blurb: 'Each defender takes one receiver, one waits deep' },
+  cover1_robber: { name: 'Cover 1 Robber', sim: 'base', blurb: 'One man each, with a helper in the middle' },
+  cover2_man: { name: '2 Man Under', sim: 'man_press', blurb: 'One man each, with two helpers deep' },
+  man_press: { name: 'Press Man', blurb: 'Bump the receivers at the line: stops quick throws' },
+  goal_line: { name: 'Goal Line', blurb: 'Everyone up front to stop a run' },
+  cover2: { name: 'Cover 2', blurb: 'Two guard deep, five guard the short throws' },
+  tampa2: { name: 'Tampa 2', sim: 'cover2', blurb: 'Like Cover 2, with the deep middle guarded too' },
+  cover3: { name: 'Cover 3', blurb: 'Three guard deep, four guard the short throws' },
+  cover4: { name: 'Cover 4', like: 'cover3', blurb: 'Four guard deep: stops long throws' },
+  prevent: { name: 'Prevent', blurb: 'Gives up short gains, stops the long one' },
+  run_blitz: { name: 'Mike Blitz', blurb: 'An extra man charges the middle to stop a run' },
+  pass_blitz: { name: 'LB Dogs', blurb: 'Two extra men chase the quarterback' },
+  mug: { name: 'Double A Mug', sim: 'pass_blitz', blurb: 'Two extra men crowd the middle, then charge' },
+  nickel_blitz: { name: 'Nickel Blitz', sim: 'pass_blitz', blurb: 'A fast extra man charges from the side' },
+  fire_zone: { name: 'Fire Zone', like: 'cover3', blurb: 'One extra man charges, the rest guard areas' },
+  cover0: { name: 'Cover 0', like: 'pass_blitz', blurb: 'Six charge the quarterback, nobody waits deep: a big gamble' },
+  cover6: { name: 'Cover 6', sim: 'cover4', blurb: 'Four guard deep on the wide side, two on the short side' },
+  creeper: { name: 'Sim Pressure', sim: 'fire_zone', blurb: 'A surprise man charges while another drops back' },
 };
 // The original call the fast simulator (and its tables) resolves a play as.
 export const simOff = (call) => OFF_PLAYS[call]?.sim ?? call;
@@ -125,7 +125,7 @@ export const SCHEME = {
 const BLITZ = { pass_blitz: ['OLB', 'MLB'], run_blitz: ['MLB'], cover0: ['OLB', 'MLB', 'SS'], fire_zone: ['OLB', 'MLB'] };
 // The base completion and run numbers sit a little low to offset the scoring that the parity
 // swings and the chaos floor (parity.js) add, so a league still averages about 23 points a team.
-const SEP_OFFSET = 14.3;
+const SEP_OFFSET = 13.4;
 const BASE_CMP = { screen: 0.83, short: 0.71, mid: 0.59, deep: 0.37 };
 
 // ---------- random numbers (state lives in the game so saves resume exactly) ----------
@@ -1045,7 +1045,8 @@ function resolve(g, r, before, offCall, defCall) {
     return e;
   }
   if (r.yards) { T.yds += Math.min(r.yards, 100 - before.spot); if (g.drive) g.drive.yards += r.yards; }
-  if (r.kind === 'pass') T.passYds += Math.min(r.yards, 100 - before.spot);
+  // (The team's passing is what is left of it after sacks, so passing and rushing add up to the total.)
+  if (r.kind === 'pass' || r.kind === 'sack') T.passYds += Math.min(r.yards, 100 - before.spot);
   if (r.kind === 'run') T.rushYds += Math.min(r.yards, 100 - before.spot);
 
   if (newSpot >= 100) {
@@ -1497,7 +1498,10 @@ function doPass(g, call, defCall, mods = {}) {
     sep += 8 * randn(g) - SEP_OFFSET;
     // The chaos floor: now and then somebody blows the coverage, however good he is.
     if (cid != null && chance(g, PARITY.blown)) sep = Math.max(sep, 8);
-    const read = sep + noiseSd * randn(g) + (tw[t] ?? 0) * 14;
+    // (A man who has had more than his share of the throws gets a second defender's eye: it goes
+    // to somebody else. Without this one receiver caught 25 balls a game.)
+    const share = st(g, o, rid).tg - 2 - 0.25 * qs.pa;
+    const read = sep + noiseSd * randn(g) + (tw[t] ?? 0) * 14 - (share > 0 ? 4 * share : 0);
     if (!best || read > best.read) best = { t, rid, cid, sep, read, se };
   }
 

@@ -3,7 +3,7 @@
 // kit for quick games and the next league you start.
 import { render } from '../app.js';
 import { S, save, savePrefs } from '../state.js';
-import { esc } from '../ui.js';
+import { esc, pageHead } from '../ui.js';
 import { CHANTS, CHANT_KEYS, KICKOFFS, STADIUMS, STADIUM_KEYS, WORDMARKS, cleanKit, inkOn, kitOf, shade, venueName } from '../kits.js';
 import { paintEndZone } from '../kitdraw.js';
 import { CREST_KEYS, crestName, crestOf, crestPreview, identityOf, teamLogo } from '../logos.js';
@@ -52,36 +52,36 @@ export function renderKit() {
   const time = kit.kickoff === 'night' ? 'night' : kit.kickoff === 'day' ? 'day' : 'dusk';
   return `<section class="kitscreen">
     <div class="kit-head">
-      <div><h1>Franchise kit</h1><p class="muted">${league ? `${esc(team.name)} wear this from your next game on, home and away; your home games are played in your stadium.` : 'For quick games and the next league you start.'}</p></div>
+      ${pageHead({ kicker: esc(team.name), title: 'Kit', line: league ? 'You wear this from your next game on, home and away. Your home games are played in your stadium. Changes are saved as you make them.' : 'For quick games and the next franchise you start. Changes are saved as you make them.' })}
       <div class="kit-bug" style="--team:${team.color};--team2:${kit.color2};--team-ink:${inkOn(team.color)}">${teamLogo(team, { size: 64, cls: 'kb-crest' })}<span class="kb-abbr">${esc(team.abbr)}</span><span class="kb-name">${esc(team.name)}${identityOf(team) ? `<small>${esc(identityOf(team).tag)}</small>` : ''}</span></div>
     </div>
     <div class="kit-grid">
       <div class="card kit-form">
-        <h2>Colors</h2>
+        <h3>Colors</h3>
         <div class="kit-colors">
           <label>Main color<input type="color" id="k-color" value="${team.color}"></label>
           <label>Second color<input type="color" id="k-color2" value="${kit.color2}"></label>
         </div>
         <div class="swatches" role="group" aria-label="Main color presets">${SWATCHES.map((c) => `<button class="swatch ${c === team.color.toLowerCase() ? 'on' : ''}" style="--sw:${c}" data-act="kit" data-k="color" data-v="${c}" aria-label="Main color ${c}"></button>`).join('')}</div>
-        <h2>Crest</h2>
+        <h3>Crest</h3>
         <div class="crests" role="group" aria-label="Team crest">${['', ...CREST_KEYS, 'monogram'].map((k) => {
           const on = (kit.logo || '') === k, shown = k || crestOf({ ...team, kit: { ...kit, logo: '' } });
           return `<button class="crest-pick ${on ? 'on' : ''}" data-act="kit" data-k="logo" data-v="${k}" aria-pressed="${on}" title="${esc(k ? crestName(k) : `Your own: ${crestName(shown)}`)}">${crestPreview(team, shown, 52)}<span>${esc(k ? crestName(k) : 'Your own')}</span></button>`;
         }).join('')}</div>
         <p class="small muted">The crest takes your colors. It shows on the scoreboard, the schedule, every table and at midfield in your home stadium.</p>
-        <h2>End zone</h2>
+        <h3>End zone</h3>
         <label>Wordmark<input id="k-word" maxlength="18" placeholder="${esc(team.name)}" value="${esc(kit.wordmark)}"></label>
         ${seg('style', WORDMARKS, kit.style)}
         <canvas id="kit-ez" class="kit-ez" width="640" height="120" aria-label="End zone preview"></canvas>
-        <h2>Kickoff</h2>
+        <h3>Kickoff</h3>
         ${seg('kickoff', KICKOFFS, kit.kickoff)}
         <p class="small muted">Playoff games are always in prime time. ${kit.stadium === 'haunted' ? 'The hollow never plays in daylight.' : ''}</p>
       </div>
       <div class="card kit-form">
-        <h2>Home stadium</h2>
+        <h3>Home stadium</h3>
         <div class="stadiums">${STADIUM_KEYS.map((k) => `<button class="stadium ${kit.stadium === k ? 'on' : ''}" data-act="kit" data-k="stadium" data-v="${k}" aria-pressed="${kit.stadium === k}">
           ${postcard(k, time)}<b>${esc(STADIUMS[k].name)}</b><span class="small">${esc(venueName(team, k))}</span><span class="small muted">${esc(STADIUMS[k].blurb)}</span></button>`).join('')}</div>
-        <h2>Crowd chant</h2>
+        <h3>Crowd chant</h3>
         <div class="chants">${CHANT_KEYS.map((k) => `<div class="chant ${kit.chant === k ? 'on' : ''}"><button class="btn tiny ${kit.chant === k ? 'on' : ''}" data-act="kit" data-k="chant" data-v="${k}" aria-pressed="${kit.chant === k}">${esc(CHANTS[k].name)}</button>
           <span class="small muted">${esc(CHANTS[k].blurb)}</span><button class="btn tiny ghost" data-act="kitchant" data-v="${k}" aria-label="Hear ${esc(CHANTS[k].name)}">Play</button></div>`).join('')}</div>
         <p class="small muted">Your home crowd sings it at kickoff, after your scores and takeaways, and on big third downs.</p>

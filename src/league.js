@@ -16,7 +16,7 @@ export const AI_TEAMS = [
   { name: 'Saffron Seers', abbr: 'SAF', color: '#D9A21B', coach: 'balanced', coachName: 'Best Available' },
   { name: 'Vermilion Volts', abbr: 'VER', color: '#D8452F', coach: 'types', coachName: 'Type Stacker' },
   { name: 'Celadon Bloom', abbr: 'CEL', color: '#3E9B5A', coach: 'balanced', coachName: 'Best Available' },
-  { name: 'Fuchsia Shadows', abbr: 'FUC', color: '#B03A8C', coach: 'speed', coachName: 'Speed Kills' },
+  { name: 'Fuchsia Shadows', abbr: 'FSH', color: '#B03A8C', coach: 'speed', coachName: 'Speed Kills' },
   { name: 'Cinnabar Blaze', abbr: 'CIN', color: '#E0702A', coach: 'trench', coachName: 'Trench Builder' },
   { name: 'Lavender Haunts', abbr: 'LAV', color: '#7D5BB5', coach: 'types', coachName: 'Type Stacker' },
   { name: 'Viridian Rangers', abbr: 'VIR', color: '#2E7D6B', coach: 'balanced', coachName: 'Best Available' },
@@ -97,6 +97,8 @@ export function migrateLeague(L) {
     L.trade ??= null; L.offseason ??= null;
     L.version = 2;
   }
+  // (The Shadows were abbreviated another way until somebody read a scoreboard out loud.)
+  for (const t of L.teams ?? []) if (t.name === 'Fuchsia Shadows') t.abbr = 'FSH';
   L.injuries ??= {}; L.weekly ??= [];
   // Free agency and career records arrived within version 2: fill them in where missing.
   L.contracts ??= {}; L.cap ??= null; L.fa ??= null;
@@ -564,6 +566,19 @@ const COACH_NOTES = {
   ...Object.fromEntries(Object.entries(SCHEMES).filter(([k]) => k !== 'balanced').map(([k, s]) => [k, `${s.name}: ${s.blurb}`])),
 };
 
+// Tale of the tape: each side of the ball against the unit it lines up across from. Units are on
+// different scales, so each is compared by where it stands in the league (d: how far yours is ahead).
+const TAPE = [['passOff', 'coverage'], ['runOff', 'runDef'], ['coverage', 'passOff'], ['passRush', 'passOff']];
+export function tape(L, myId, oppId) {
+  const G = draftGrades(L), mine = G[myId], theirs = G[oppId];
+  if (!mine || !theirs) return [];
+  const z = (k, v) => {
+    const vals = G.map((g) => g[k].value), mean = vals.reduce((x, y) => x + y, 0) / vals.length;
+    return (v - mean) / (Math.sqrt(vals.reduce((x, y) => x + (y - mean) ** 2, 0) / vals.length) || 1);
+  };
+  return TAPE.map(([a, b]) => ({ mine: a, theirs: b, ga: mine[a].grade, gb: theirs[b].grade, d: z(a, mine[a].value) - z(b, theirs[b].value) }));
+}
+
 // Pre-game report for the user's next opponent.
 export function scoutReport(L, myId, oppId) {
   const me = teamForGame(L.teams[myId], L), opp = teamForGame(L.teams[oppId], L);
@@ -580,10 +595,9 @@ export function scoutReport(L, myId, oppId) {
       if (w) weather.push({ side, id, weather: w });
     }
   }
-  const mu = unitRatings(me.lineup), ou = unitRatings(opp.lineup);
-  const sum = (group) => edges.filter((e) => e.mine === 'off' && e.group === group).reduce((s, e) => s + e.edge, 0) * 50;
-  const pass = mu.passOff - ou.coverage + sum('cover'), run = mu.runOff - ou.runDef + sum('trench');
-  const lean = pass > run + 2 ? 'Attack through the air.' : run > pass + 2 ? 'Lean on the run game.' : 'Stay balanced.';
+  // (From the same tape the page shows, so the plan and the key matchup say one thing.)
+  const [air, ground] = tape(L, myId, oppId).map((r) => r.d);
+  const lean = air > ground + 0.3 ? 'Attack through the air.' : ground > air + 0.3 ? 'Lean on the run game.' : 'Stay balanced.';
   let plan = 'No type edges either way, so this one comes down to raw ratings.';
   const top = best[0];
   if (top) {
@@ -605,13 +619,14 @@ const offScore = (s) => n(s.py) * 0.04 + n(s.ptd) * 4 - n(s.pint) * 2 + (n(s.ry)
 const defScore = (s) => n(s.tk) + 4 * n(s.dsk) + 5 * n(s.dint) + 3 * n(s.ff) + 1.5 * n(s.pd);
 export const impact = (s) => offScore(s) + defScore(s);
 
-export function statLine(s) {
-  const parts = [];
+// (one: the numbers of a single game, where fewer are worth telling.)
+export function statLine(s, one = false) {
+  const parts = [], many = one ? 40 : 100;
   if (n(s.pa) > 0) parts.push(`${n(s.py)} pass yds, ${n(s.ptd)} TD, ${n(s.pint)} INT`);
-  if (n(s.ry) >= 100) parts.push(`${n(s.ry)} rush yds, ${n(s.rtd)} TD`);
-  if (n(s.rcy) >= 100) parts.push(`${n(s.rc)} rec, ${n(s.rcy)} yds, ${n(s.rctd)} TD`);
-  if (defScore(s) >= 15) parts.push(`${n(s.tk)} tkl, ${n(s.dsk)} sacks, ${n(s.dint)} INT`);
-  return parts.join(' · ') || `${n(s.tk)} tackles`;
+  if (n(s.ry) >= many || (one && n(s.rtd) > 0)) parts.push(`${n(s.ry)} rush yds, ${n(s.rtd)} TD`);
+  if (n(s.rcy) >= many || (one && n(s.rctd) > 0)) parts.push(`${n(s.rc)} rec, ${n(s.rcy)} yds, ${n(s.rctd)} TD`);
+  if (defScore(s) >= (one ? 8 : 15)) parts.push(`${n(s.tk)} tkl, ${n(s.dsk)} sacks, ${n(s.dint)} INT`);
+  return parts.join(' · ') || (one && !n(s.tk) ? `${n(s.ry) + n(s.rcy)} yds` : `${n(s.tk)} ${n(s.tk) === 1 ? 'tackle' : 'tackles'}`);
 }
 
 export function awards(L) {

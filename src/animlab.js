@@ -13,7 +13,7 @@
 // returns them, for test/animaudit.mjs.
 import * as THREE from 'three';
 import { modelTemplate, makeModelFigure, disposeModelFigure, hasModel } from './model3d.js';
-import { driveModel, bodyStyle } from './rigdrive.js';
+import { driveModel, bodyStyle, carryPoint } from './rigdrive.js';
 import { Animator } from './anim3d.js';
 import { ALL_IDS, PLAYERS } from './ratings.js';
 import { bodyOf } from './body.js';
@@ -30,18 +30,38 @@ export const LAB_STATES = {
   jog: { speed: 0.55, s: () => ({ mode: 'live' }) },
   sprint: { speed: 1, s: () => ({ mode: 'live', sprint: true }) },
   backpedal: { speed: 0.4, back: true, s: () => ({ mode: 'live', backpedal: true }) },
+  sidestep: { speed: 0.35, side: true, s: () => ({ mode: 'live' }) },
   cut: { speed: 0.8, zig: true, s: () => ({ mode: 'live', sprint: true }) },
   carry: { speed: 0.85, s: () => ({ mode: 'live', carrier: true, sprint: true }) },
   'qb-hold': { speed: 0, s: () => ({ mode: 'live', carrier: true, qbHold: true }) },
-  throw: { speed: 0, s: (u) => { const k = (u % 1.6) / 1.6; return { mode: 'live', carrier: k < 0.45, qbHold: k < 0.3, throwU: k < 0.3 ? 0.2 : Math.min(1, (k - 0.3) / 0.5) }; } },
+  // (The simulation's own timing: a windup of 0.22 seconds to 0.45 of the throw, 0.4 for the rest.)
+  throw: { speed: 0, s: (u) => { const k = (u % 1.6) - 0.6; return { mode: 'live', carrier: k < 0.22, qbHold: k < 0.22, throwU: k < 0 || k > 0.62 ? null : k < 0.22 ? (k / 0.22) * 0.45 : 0.45 + ((k - 0.22) / 0.4) * 0.55 }; } },
+  kick: { speed: 0, s: (u) => { const k = (u % 1.6) - 0.6; return { mode: 'live', kickU: k < 0 || k > 0.9 ? null : k / 0.9 }; } },
+  give: { speed: 0.2, s: (u) => ({ mode: 'live', mesh: u % 1.4 > 0.5 && u % 1.4 < 1.1 ? 1 : 0, give: true, meshSide: 1, carrier: u % 1.4 < 0.9 }) },
+  take: { speed: 0.5, s: (u) => ({ mode: 'live', mesh: u % 1.4 > 0.5 && u % 1.4 < 1.1 ? 1 : 0, give: false, meshSide: -1, carrier: u % 1.4 > 0.9 }) },
   catch: { speed: 0.6, s: (u) => { const k = (u % 1.6) / 1.6; return { mode: 'live', reach: k < 0.5 ? k * 2 : 0, carrier: k >= 0.5 }; } },
   block: { speed: 0.3, s: () => ({ mode: 'live', engaged: true, pushSide: 0 }) },
   tackle: { speed: 0.7, s: (u) => { const k = (u % 2) / 2; return { mode: 'live', dive: k < 0.6 ? Math.min(1, k / 0.15) : Math.max(0, 1 - (k - 0.6) / 0.2) }; } },
   tackled: { speed: 0, s: (u) => { const k = (u % 2.4) / 2.4; return { mode: 'live', fall: k < 0.25 ? k / 0.25 : k < 0.7 ? 1 : Math.max(0, 1 - (k - 0.7) / 0.3), fallDir: [0, -1] }; } },
-  juke: { speed: 0.7, s: (u) => { const k = (u % 1.2) / 1.2; return { mode: 'live', juke: k < 0.3 ? Math.sin((k / 0.3) * Math.PI) * (Math.floor(u / 1.2) % 2 ? 1 : -1) : 0 }; } },
-  spin: { speed: 0.6, s: (u) => { const k = (u % 1.4) / 1.4; return { mode: 'live', spin: k < 0.35 ? (k / 0.35) * Math.PI * 2 : null }; } },
+  juke: { speed: 0.7, s: (u) => { const k = (u % 1.2) / 0.35, side = Math.floor(u / 1.2) % 2 ? 1 : -1; return { mode: 'live', carrier: true, juke: k < 1 ? Math.sin(k * Math.PI) * side : 0, jukeU: k < 1 ? k : null, jukeSide: side }; } },
+  truck: { speed: 0.8, s: (u) => { const k = (u % 1.2) / 0.4; return { mode: 'live', carrier: true, truck: k < 1 ? Math.sin(k * Math.PI) : 0, truckU: k < 1 ? k : null }; } },
+  spin: { speed: 0.6, s: (u) => { const k = (u % 1.4) / 0.45; return { mode: 'live', carrier: true, spin: k < 1 ? k * Math.PI * 2 : null, spinU: k < 1 ? k : null }; } },
   celebrate: { speed: 0, s: () => ({ mode: 'dead', celebrate: 1 }) },
+  // Brought down and up again the way the simulation times it (Animator.lie): onto his front, his
+  // back and his side, and the tackler who goes down with him.
+  'down-front': { speed: 0, s: (u) => fallen(u, [0, 1]) },
+  'down-back': { speed: 0, s: (u) => fallen(u, [0, -1]) },
+  'down-side': { speed: 0, s: (u) => fallen(u, [1, 0.1]) },
+  'down-tackler': { speed: 0, s: (u) => ({ ...fallen(u, [0.2, 1]), grab: 1, pounce: true, fallA: 1.34 }) },
+  // A hard start, a stop and a cut, for the weight of the body.
+  'start-stop': { speed: 0, v: (u) => { const k = u % 3; return k < 0.7 ? k / 0.7 : k < 1.7 ? 1 : Math.max(0, 1 - (k - 1.7) / 0.35); }, s: () => ({ mode: 'live' }) },
+  ...Object.fromEntries(['joy', 'cheer', 'roar', 'flex', 'pump', 'bump', 'point', 'clap', 'wag', 'help', 'slump'].map((m) => [`mood-${m}`, { speed: 0, s: (u) => ({ mode: 'dead', mood: m, moodT: u }) }])),
 };
+// u seconds after contact: down in half a second, on the turf for one, up in 0.8, then standing.
+function fallen(u0, fallDir) {
+  const u = u0 % 3.4, k = u / 0.5, fall = u > 2.3 ? 0 : k >= 0.92 ? 1 : k < 0.18 ? 0 : ((k - 0.18) / 0.74) ** 1.9;
+  return { mode: 'dead', fall, fallA: 1.5, fallDir, fallSim: true, flatT: Math.max(0, u - 0.5), impact: 0.7, rise: u > 1.5 && u < 2.3 ? (u - 1.5) / 0.8 : null };
+}
 
 // ---------- measuring the rendered mesh ----------
 // A sample of the model's vertices, each tagged with the body part its strongest bone belongs
@@ -191,7 +211,7 @@ export function rigReport(fig, id) {
   else if (!T.clips.run && !T.clips.walk) warn.push('No run or walk clip: the stride is procedural.');
   const unmapped = bones.filter((b) => !R?.bones.some((e) => e.bone === b)).length;
   return {
-    id, name: PLAYERS[id]?.name, style, cls: bodyOf(id).cls, height: +T.height.toFixed(2), scale: +T.scale.toFixed(3),
+    id, name: PLAYERS[id]?.name, style, cls: bodyOf(id).cls, height: +T.height.toFixed(2), width: +T.width.toFixed(2), depth: +T.depth.toFixed(2), core: +(T.core ?? 0).toFixed(2), scale: +T.scale.toFixed(3),
     bones: bones.length, mapped: R?.bones.length ?? 0, unmapped, legs: R?.legs ?? 0, arms: R?.arms ?? 0, quad: !!R?.quad,
     hands: { L: R?.hands.L?.name ?? null, R: R?.hands.R?.name ?? null },
     clips: Object.fromEntries(Object.entries(T.clips).map(([k, c]) => [k, +c.duration.toFixed(2)])), parts, warn,
@@ -207,18 +227,18 @@ export function runState(fig, id, state, secs = 2, dt = 1 / 30, meter = null, an
   anim.setFigure(fig);
   anim.style = bodyStyle(id, fig);
   const H = fig.template.height;
-  const top = TOP, speed = L.speed * top;
+  const top = TOP;
   const m = meter ?? new Meter(fig);
   m.reset();
   let yaw = 0, x = 0, z = 0, u = 0;
   const warm = 0.6;
   for (let f = 0; u < secs + warm; f++, u += dt) {
-    const turn = L.zig ? Math.cos(u * 2.6) * 2.2 : 0;
+    const turn = L.zig ? Math.cos(u * 2.6) * 2.2 : 0, speed = (L.v ? L.v(u) : L.speed) * top;
     yaw += turn * dt;
     const dir = L.back ? -1 : 1;
-    x += Math.sin(yaw) * speed * dt * dir; z += Math.cos(yaw) * speed * dt * dir;
+    if (L.side) { x += Math.cos(yaw) * speed * dt; z -= Math.sin(yaw) * speed * dt; } else { x += Math.sin(yaw) * speed * dt * dir; z += Math.cos(yaw) * speed * dt * dir; }
     fig.group.position.set(x, 0, z); fig.group.rotation.y = yaw + (anim.yawOffset ?? 0);
-    const s = { top, height: H, speed, turn, set: true, ...L.s(u) };
+    const s = { top, height: H, speed, turn, set: true, hover: anim.style === 'flyer', ...(L.side && { vf: 0, vs: speed }), ...L.s(u) };
     anim.update(dt, s);
     driveModel(fig, anim, s, dt);
     fig.group.rotation.y = yaw + (anim.yawOffset ?? 0);
@@ -326,15 +346,15 @@ export function startLab(root = document.body) {
       L.x = L.z = L.yaw = 0;
       if (L.manual) cam.position.set(2.3 * T.height, T.height * 0.62, 0.9 * T.height);
     }
-    const S = LAB_STATES[L.state], H = L.fig.template.height, speed = S.speed * TOP;
     L.u += dt;
+    const S = LAB_STATES[L.state], H = L.fig.template.height, speed = (S.v ? S.v(L.u) : S.speed) * TOP;
     // Back and forth over twelve yards, so the camera keeps it framed.
     const turn = S.zig ? Math.cos(L.u * 2.6) * 2.2 : 0;
     L.yaw += turn * dt;
     const dir = S.back ? -1 : 1;
-    L.x += Math.sin(L.yaw) * speed * dt * dir; L.z += Math.cos(L.yaw) * speed * dt * dir;
+    if (S.side) { L.x += Math.cos(L.yaw) * speed * dt; L.z -= Math.sin(L.yaw) * speed * dt; } else { L.x += Math.sin(L.yaw) * speed * dt * dir; L.z += Math.cos(L.yaw) * speed * dt * dir; }
     if (Math.hypot(L.x, L.z) > 12) { L.x = L.z = 0; L.meter.havePrev = false; }
-    const s = { top: TOP, height: H, speed, turn, set: true, ...S.s(L.u) };
+    const s = { top: TOP, height: H, speed, turn, set: true, hover: L.anim.style === 'flyer', ...(S.side && { vf: 0, vs: speed }), ...S.s(L.u) };
     L.anim.update(dt, s);
     L.fig.group.position.set(L.x, 0, L.z);
     driveModel(L.fig, L.anim, s, dt);
@@ -349,8 +369,9 @@ export function startLab(root = document.body) {
     if (root.querySelector('#lab-feet').checked) for (let k = 0; k < fw.length; k += 3) if (fw[k + 1] <= lim) pts.push(fw[k], Math.max(0.01, fw[k + 1]), fw[k + 2]);
     feet.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     // Camera: from the side and a little in front.
-    const c = new THREE.Vector3(L.x + 2.3 * H, H * 0.62, L.z + 0.9 * H);
-    cam.position.lerp(c, L.manual ? 1 : 0.12); cam.lookAt(L.x, H * 0.42, L.z);
+    // (L.cam moves it, for the contact-sheet scripts: sideways, up, ahead and where it aims, in heights.)
+    const [cx, cy, cz, aim] = L.cam ?? [2.3, 0.62, 0.9, 0.42], c = new THREE.Vector3(L.x + cx * H, H * cy, L.z + cz * H);
+    cam.position.lerp(c, L.manual ? 1 : 0.12); cam.lookAt(L.x, H * aim, L.z);
     sun.position.set(L.x + 6, 12, L.z + 4); sun.target.position.set(L.x, 0, L.z);
     if (now - L.resAt > 1500) { L.res = L.meter.result(); L.meter.reset(); L.resAt = now; }
     const R = L.report, d = L.fig.diag ?? {};
@@ -373,5 +394,5 @@ export function startLab(root = document.body) {
     if (draw) r.render(scene, cam);
   }
   requestAnimationFrame(frame);
-  window.__pbLab = { ALL: ALL_IDS, audit, rigReport, runState, LAB_STATES, view: L, setState, step, load: (id) => { sel.value = String(id); load(id); } };
+  window.__pbLab = { ALL: ALL_IDS, audit, rigReport, runState, LAB_STATES, view: L, carryPoint, setState, step, load: (id) => { sel.value = String(id); load(id); } };
 }

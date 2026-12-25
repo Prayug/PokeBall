@@ -21,7 +21,8 @@
 // The zone RPO and the jet sweep are not tricks, but their reads live here too: the RPO's
 // quarterback reads the overhang defender at the mesh and throws the bubble or gives.
 import { BITES, chance, clamp } from '../engine.js';
-import { DT, RECEIVERS, dist, event, seek, setCarrier, sgn, coast } from './core.js';
+import { DT, RECEIVERS, dist, event, noPush, perceive, seek, setCarrier, sgn, coast } from './core.js';
+import { readDelay } from './defense.js';
 import { startThrow } from './passing.js';
 import { landmarks } from './runs.js';
 
@@ -94,7 +95,7 @@ function swapPasser(lp, p, key) {
   lp.qbState = 'drop';
   lp.reads = null;
   lp.eligible = RECEIVERS.filter((k) => O[k]?.role === 'route');
-  for (const pad of [lp, lp.p2]) if (pad && pad.user === lp.o && (pad.control === qb || pad.control === p || !pad.control)) { pad.control = p; pad.manual = false; }
+  for (const pad of [lp, lp.p2]) if (pad && !lp.handsOff && pad.user === lp.o && (pad.control === qb || pad.control === p || !pad.control)) { pad.control = p; pad.manual = false; }
 }
 
 // A free defender got to the man holding the ball before the trick was done: he runs with it.
@@ -139,8 +140,11 @@ function flea(lp, T, h) {
     return;
   }
   if (T.stage === 'fake') {
-    // He presses the line for a beat, sells it, then turns and pitches it back.
-    if (h === rb && arrived(lp) && (lp.t - T.at > 0.75 || rb.x > T.press.x - 0.3)) {
+    // He presses the line for a beat, sells it, then turns and pitches it back; sooner when a man
+    // comes free in his face (against linebackers sitting in the gaps he would run right into one,
+    // every time, with the ball).
+    const hot = lp.t - T.at > 0.22 && lp.players.some((q) => q.side === 'def' && !q.eng && q.stun <= 0 && q.x > rb.x - 0.5 && dist(q, rb) < q.r + rb.r + 1.7);
+    if (h === rb && arrived(lp) && (lp.t - T.at > 0.75 || rb.x > T.press.x - 0.3 || hot)) {
       give(lp, rb, qb, clamp(dist(rb, qb) * 0.08, 0.25, 0.8));
       T.stage = 'back'; T.holder = qb; T.at = lp.t;
       rb.role = 'passblock';
@@ -353,6 +357,7 @@ export function trickRushTarget(lp, p) {
 // deep man who bit sits flat-footed. Returns true when it set his want.
 export function trickCover(lp, p) {
   const T = lp.trick;
+  if (T && !lp.carrierSet && p.zone?.x >= 15 && !T.fooled.has(p)) return overTop(lp, p);
   if (!T || !selling(lp) || !T.fooled.has(p) || lp.carrierSet) return false;
   const h = trickBall(lp) ?? lp.off.QB;
   if (!h) return false;
@@ -373,6 +378,25 @@ export function trickCover(lp, p) {
   }
   // Everyone else triggers downhill toward the ball, never through the line.
   return seek(p, { x: Math.max(1.2, h.x + 3), y: h.y * 0.8 + p.y * 0.2 }, 0.8, 0.5), true;
+}
+// A deep man in a zone who kept his eyes. The ball going back and forth behind the line is nothing
+// to him: he gives ground and stays over the top of the deepest man on his part of the field until
+// it is thrown. (On an ordinary pass he comes up to meet a receiver at the depth of his zone; do
+// that through the extra second a trick takes, and a man running straight at him is by him before
+// the ball is back in the passer's hands, whatever the call was.)
+function overTop(lp, p) {
+  const z = p.zone;
+  let deep = null;
+  for (const k of RECEIVERS) {
+    const r = lp.off[k];
+    if (r?.role === 'route' && Math.abs(r.y - z.y) < z.r + 1 && (!deep || r.x > deep.x)) deep = r;
+  }
+  if (!deep || deep.x < 1) return false;
+  const s = perceive(lp, deep, p.readT ??= readDelay(lp, p));
+  p.zoneMan = deep;
+  seek(p, { x: Math.max(z.x - 1, s.x + s.vx * 0.3 + 4), y: s.y * 0.7 + z.y * 0.3 }, 1, 0.8);
+  noPush(p, deep);
+  return true;
 }
 // Reverse: the backside defenders who did not bite stay home for it.
 export function trickPursue(lp, p) {

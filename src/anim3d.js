@@ -3,6 +3,8 @@
 // sprint, block) cross-fade by weight; one-shot and contextual layers (carry, ball up by the
 // ear, throw, catch, dive, tackled, juke, spin, truck, stunned, celebrate) blend over them.
 // Everything is driven by what the simulation says the player is doing this frame.
+import { bodyOf } from './body.js';
+import { needOf } from './gait.js';
 
 // Pose channels: rotation x/y/z for each animated bone, then root pitch, roll, lift (yards)
 // and a yaw offset applied by the stage (spins).
@@ -13,6 +15,89 @@ const bi = Object.fromEntries(B.map((b, i) => [b, i * 3]));
 
 const BASE = ['idle', 'stance', 'run', 'block'];
 const FADE = 10; // cross-fade rate (1/s)
+// The channels of the pose a real model's skeleton is bent into (model3d.poseLimbs). The football
+// pose first (see Animator.football), then what the rest of a play asks of a body (lying on the
+// turf, getting up, celebrating): per arm the swing (a, radians, back is positive), how far it is
+// out from the side (s), the bend of the elbow (e) and of the forearm in the plane of the chest
+// (f); per leg the hip (h) and the knee (k); legs apart (splay), the head down (nod) or turned
+// (shake), shoulders and spine hanging (droop), a four-legged pounce, and the tail let down.
+const FB = { crouch: 0, lean: 0, armsFwd: 0, down: 0, reach: 0, carry: 0, throwArm: 0, twist: 0 };
+// kH and kK: hip and knee of the kicking leg; oL and oR: one leg alone out to the side.
+export const POSE = { ...FB, aL: 0, aR: 0, sL: 0, sR: 0, eL: 0, eR: 0, fL: 0, fR: 0, hL: 0, hR: 0, kL: 0, kR: 0, kH: 0, kK: 0, oL: 0, oR: 0, splay: 0, nod: 0, shake: 0, droop: 0, pounce: 0, tail: 0 };
+const QK = Object.keys(POSE);
+
+// ---------- the moves of the game, in key poses ----------
+// Each move the simulation times (a throw, a kick, a juke ...) is a handful of poses, each at its
+// share of the move (0..1), and the body goes from one to the next; no pose means whatever he was
+// doing underneath. Three versions of each: on two legs with arms, on four legs, and for a body that
+// can only say it with all of itself. pitch, roll, yaw, lift (body heights) and stretch move the
+// body as a whole; the rest are the channels above.
+//
+// The throw: ball by the ear, shoulders turned away and the front foot reaching out, then hips,
+// shoulders and arm through in that order, let go high in front at 0.45 (where the simulation lets
+// go), and the arm down across the body.
+const HOLD = { aR: -0.5, sR: 0.5, eR: 1.85, fR: 0.45, aL: -0.7, sL: 0.22, eL: 1.55, fL: -0.45, twist: -0.32, lean: 0.06, splay: 0.12 };
+const MOVES = {
+  throw: {
+    arms: [[0, HOLD],
+      [0.18, { aR: 0.45, sR: 1.4, eR: 0.3, fR: 1.5, aL: -1.35, sL: 0.3, eL: 0.3, fL: 0, twist: -0.75, lean: -0.14, crouch: 0.32, hL: -0.55, kL: 0.4, hR: 0.2, kR: 0.4, nod: 0.02, pitch: -0.1 }],
+      [0.34, { aR: -0.75, sR: 1.05, eR: 0.35, fR: 0.95, aL: -0.7, sL: 0.5, eL: 0.9, twist: 0.35, lean: 0.12, crouch: 0.3, hL: -0.5, kL: 0.12, hR: 0.35, kR: 0.3, pitch: 0 }],
+      [0.47, { aR: -2.35, sR: 0.3, eR: 0.25, fR: 0.1, aL: -0.2, sL: 0.5, eL: 1.35, twist: 0.8, lean: 0.36, crouch: 0.26, hL: -0.4, kL: 0.12, hR: 0.45, kR: 0.35, pitch: 0.08 }],
+      [0.68, { aR: -0.8, sR: -0.4, eR: 0.45, fR: 0, aL: 0.35, sL: 0.4, eL: 1.1, twist: 1.05, lean: 0.62, crouch: 0.42, hL: -0.35, kL: 0.4, hR: 0.42, kR: 0.8, nod: -0.25, pitch: 0.1 }], [1, null]],
+    four: [[0, null], [0.2, { nod: -0.6, twist: -0.5, pitch: -0.2, pounce: -0.3, crouch: 0.25, roll: 0.06 }], [0.47, { nod: 0.4, twist: 0.45, pitch: 0.12, crouch: 0.15, lift: 0.03 }], [0.68, { nod: 0.6, twist: 0.3, pitch: 0.1, crouch: 0.4 }], [1, null]],
+    none: [[0, null], [0.2, { pitch: -0.34, yaw: -0.4, stretch: -0.07, nod: -0.3 }], [0.47, { pitch: 0.34, yaw: 0.35, stretch: 0.09, lift: 0.07, nod: 0.25 }], [0.68, { pitch: 0.24, yaw: 0.2, stretch: -0.05 }], [1, null]],
+  },
+  // The kick: the plant and the backswing, through the ball at a third of the way, and high after it.
+  kick: {
+    arms: [[0, null], [0.2, { kH: 0.95, kK: 1.4, hL: -0.3, kL: 0.35, aL: -0.9, sL: 0.6, aR: 0.5, sR: 0.5, twist: -0.4, lean: 0.2, crouch: 0.22, pitch: 0.06 }],
+      [0.333, { kH: -0.45, kK: 0.3, hL: 0.05, kL: 0.25, aL: -0.4, sL: 0.8, aR: -0.1, sR: 0.6, twist: 0.2, lean: 0.1, crouch: 0.12, pitch: -0.12 }],
+      [0.52, { kH: -1.85, kK: 0.02, hL: 0.3, kL: 0.1, aL: -1.5, sL: 0.5, aR: 0.8, sR: 0.7, twist: 0.5, lean: 0.35, nod: -0.05, crouch: 0, pitch: -0.24, lift: 0.05 }],
+      [0.72, { kH: -1.1, kK: 0.5, hL: 0.1, kL: 0.15, aL: -0.7, sL: 0.6, aR: 0.4, sR: 0.6, twist: 0.35, lean: 0.25, pitch: -0.08 }], [1, null]],
+    four: [[0, null], [0.2, { kH: 0.7, kK: 1.1, pitch: -0.05, nod: -0.2, crouch: 0.3, roll: 0.08 }], [0.333, { kH: -0.5, kK: 0.2, pitch: -0.12, nod: 0.1, roll: 0.1 }], [0.52, { kH: -1.7, kK: 0, pitch: -0.3, nod: -0.3, pounce: -0.25, roll: 0.08, lift: 0.02 }], [1, null]],
+    none: [[0, null], [0.2, { pitch: -0.42, stretch: -0.09, nod: -0.3 }], [0.333, { pitch: 0.32, stretch: 0.08, lift: 0.04, nod: 0.2 }], [0.52, { pitch: 0.5, stretch: 0.06, lift: 0.12 }], [0.8, { pitch: 0.1, stretch: -0.08 }], [1, null]],
+    // (A long body comes round with its tail.)
+    tail: [[0, null], [0.12, { crouch: 0.3, yaw: 0.35 }], [0.6, { yaw: -6.283, lift: 0.03 }], [0.601, { yaw: 0 }], [1, null]],
+  },
+  // The juke, to his right: a dip and a lean the wrong way, off the far foot planted wide, and gone.
+  juke: {
+    arms: [[0, null], [0.18, { roll: -0.28, crouch: 0.6, twist: 0.5, shake: 0.35, oL: 0.45, hL: -0.1, kL: 0.15, hR: -0.35, kR: 0.7, sL: 0.7, lean: 0.35 }],
+      [0.42, { roll: 0.36, crouch: 0.55, twist: -0.4, shake: -0.35, oL: 0.62, hL: 0.05, kL: -0.3, hR: -1, kR: 1.4, sL: 1.1, eL: 0.4, lean: 0.4 }],
+      [0.62, { roll: 0.46, crouch: 0.35, twist: -0.45, shake: -0.4, oL: 0.75, hL: 0.15, kL: 0, hR: -0.7, kR: 0.8, sL: 1.15, eL: 0.4, lean: 0.4 }],
+      [0.85, { roll: 0.28, crouch: 0.25, twist: -0.2, oL: 0.35, hR: -0.4, kR: 0.4, sL: 0.6, lean: 0.3, lift: 0.03 }], [1, null]],
+    four: [[0, null], [0.2, { roll: -0.2, yaw: 0.25, crouch: 0.6, twist: 0.4, nod: 0.2 }], [0.5, { roll: 0.34, yaw: -0.4, twist: -0.5, pounce: -0.35, oL: 0.45, crouch: 0.15, lift: 0.05 }], [0.8, { roll: 0.2, yaw: -0.2, crouch: 0.35 }], [1, null]],
+    none: [[0, null], [0.2, { roll: -0.34, stretch: -0.12 }], [0.5, { roll: 0.55, stretch: 0.08, lift: 0.08, yaw: -0.3 }], [0.8, { roll: 0.25, stretch: -0.06 }], [1, null]],
+  },
+  // The truck: pads down and in under him, then up and through behind the forearm.
+  truck: {
+    arms: [[0, null], [0.3, { crouch: 1, lean: 1, nod: -0.45, twist: 0.45, aL: -0.7, sL: 0.45, eL: 1.75, fL: -0.35, pitch: 0.08 }], [0.62, { crouch: 0.4, lean: 0.85, nod: -0.35, twist: -0.5, aL: -1.35, sL: 0.2, eL: 0.9, fL: 0, pitch: 0.16, lift: 0.02 }], [1, null]],
+    four: [[0, null], [0.3, { crouch: 0.6, nod: 0.7, pitch: 0.12 }], [0.62, { nod: 0.05, pitch: -0.1, crouch: 0.1, lift: 0.03 }], [1, null]],
+    none: [[0, null], [0.3, { pitch: 0.2, stretch: -0.13, nod: 0.3 }], [0.62, { pitch: 0.55, stretch: 0.1, lift: 0.04 }], [1, null]],
+  },
+  // The spin: tucked in tight on one foot.
+  spin: {
+    arms: [[0, null], [0.25, { crouch: 0.55, aL: -0.75, sL: -0.05, eL: 1.75, fL: -0.5, lean: 0.25, nod: 0.12, hR: -0.35, kR: 0.8 }], [0.7, { crouch: 0.35, aL: -0.6, sL: 0.1, eL: 1.5, fL: -0.4, lean: 0.2, hR: -0.2, kR: 0.4, lift: 0.03 }], [1, null]],
+    four: [[0, null], [0.3, { crouch: 0.5, pounce: -0.4, lift: 0.04 }], [0.7, { pounce: -0.25, lift: 0.05 }], [1, null]],
+    none: [[0, null], [0.4, { stretch: 0.1, lift: 0.08 }], [1, null]],
+  },
+  // The spike: the ball up over his shoulder on his toes, and down into the turf with all of him.
+  spike: {
+    arms: [[0, null], [0.34, { aR: -2.75, sR: 0.35, eR: 0.45, fR: 0, aL: -0.6, sL: 0.6, eL: 0.7, twist: -0.45, lean: -0.16, crouch: 0, nod: -0.12, pitch: -0.08, lift: 0.05 }],
+      [0.52, { aR: -0.75, sR: 0.05, eR: 0.05, fR: 0, aL: 0.3, sL: 0.6, eL: 0.9, twist: 0.5, lean: 0.8, crouch: 0.55, nod: 0.15, pitch: 0.1, lift: 0 }],
+      [0.72, { aR: -0.1, sR: 0.2, eR: 0.15, fR: 0, aL: 0.3, sL: 0.6, eL: 0.9, twist: 0.45, lean: 0.6, crouch: 0.45, nod: 0, pitch: 0.06 }], [1, null]],
+    four: [[0, null], [0.34, { nod: -0.6, pounce: -0.5, pitch: -0.12 }], [0.52, { nod: 0.6, pounce: 0, pitch: 0.14, crouch: 0.45 }], [0.72, { nod: 0.4, pitch: 0.08, crouch: 0.35 }], [1, null]],
+    none: [[0, null], [0.34, { pitch: -0.32, stretch: 0.1, lift: 0.09, nod: -0.25 }], [0.52, { pitch: 0.4, stretch: -0.1, nod: 0.25 }], [0.72, { pitch: 0.2, stretch: -0.06 }], [1, null]],
+  },
+  // The snap, back between his legs and straight into the block.
+  snap: { arms: [[0, { down: 1, lean: 0.7, crouch: 0.9 }], [0.45, { aR: 1.5, down: 0, lean: 0.95, crouch: 0.95, nod: 0.15 }], [1, null]], four: [[0, null], [0.4, { nod: 0.7, crouch: 0.4 }], [1, null]], none: [[0, null], [0.4, { pitch: 0.2 }], [1, null]] },
+};
+// The same move to the other side.
+const SWAP = { L: 'R', R: 'L' }, TURNS = new Set(['roll', 'yaw', 'twist', 'shake']);
+const mirror = (K) => K.map(([u, P]) => [u, P && Object.fromEntries(Object.entries(P).map(([k, v]) => (TURNS.has(k) ? [k, -v] : /^[a-zA-Z][LR]$/.test(k) ? [k[0] + SWAP[k[1]], v] : [k, v])))]);
+const JUKES = Object.fromEntries(Object.entries(MOVES.juke).map(([k, K]) => [k, { 1: K, '-1': mirror(K) }]));
+// The exchange: the passer holds it out to his side, the back opens his arms for it.
+const GIVE = { aR: -0.8, eR: 0.35, sR: 0.05, fR: -0.1, aL: -0.45, eL: 1.1, sL: 0.15, lean: 0.42, crouch: 0.4 }, TAKE = { aR: -0.35, eR: 1.6, sR: 0.4, fR: -0.35, aL: -0.55, eL: 1.75, sL: 0.6, fL: -0.55, lean: 0.35, crouch: 0.3 };
+// The tilt of a body lying flat, before the turf and its own shape have their say.
+const FLAT = 1.5;
 
 function pose() { return new Float32Array(N); }
 
@@ -38,6 +123,9 @@ export function idleGesture(t, seed, style = 'biped') {
 }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = (u) => u * u * (3 - 2 * u);
+const mix = (a, b, k) => a + (b - a) * k;
+// A string of hops, each T seconds: how high (0..1) at time t. A thrown body slows as it rises.
+const hops = (t, T) => { const v = (t / T) % 1; return 4 * v * (1 - v); };
 
 export class Animator {
   constructor(fig, seed = Math.random()) {
@@ -51,10 +139,26 @@ export class Animator {
     this.gait = seed * 10;
     this.t = seed * 30;
     this.fallK = 0;
-    this.diveK = 0;
+    this.diveK = 0; this.leapK = 0;
     this.fallX = 0; this.fallZ = 1;
-    // Football pose for real models (see model3d.poseLimbs), eased toward each frame's target.
-    this.fb = { crouch: 0, lean: 0, armsFwd: 0, down: 0, reach: 0, carry: 0, throwArm: 0, twist: 0 };
+    // Football pose for real models (see model3d.poseLimbs), eased toward each frame's target,
+    // and the whole pose of this frame, with everything else a body does on top of it.
+    this.fb = { ...FB };
+    this.q = { ...POSE };
+    // Going down: how far over the body is (radians) and which way its head goes (its own frame).
+    this.tilt = 0; this.over = 1;
+    // Moods (after the whistle): the weight and the clock of each, so one fades into the next,
+    // and what they do to the body as a whole.
+    this.em = {};
+    this.E = { lift: 0, pitch: 0, roll: 0, yaw: 0, stretch: 0 };
+    // Moves under way (see MOVES), and how much of the stride they take over.
+    this.mv = {}; this.hold = 0;
+    // Weight: 0 for a body of 25 kg or less up to 1 at 500 (massK), and how far below 25 (lightK).
+    // The whole body leans on two damped springs, slow and loose for a heavy one, so it rocks
+    // into a start, a stop and a cut instead of taking the angle at once.
+    this.massK = 0; this.lightK = 0;
+    this.leanP = { x: 0, v: 0 }; this.leanR = { x: 0, v: 0 };
+    this.amp = 0; this.duty = 0.5; this.reach = 0; this.give = 0; this.ahead = 1; this.aside = 0; this.shuffle = 0; this.hoverW = 0; this.vf = 0; this.af = 0;
     this.lastSpeed = 0;
     this.accel = 0;
     this.sprK = 0; // eased 0..1 while sprinting
@@ -69,7 +173,11 @@ export class Animator {
     this.style = 'biped';
   }
 
-  setFigure(fig) { this.fig = fig; }
+  setFigure(fig) {
+    this.fig = fig;
+    const id = fig?.template?.id, kg = id ? bodyOf(id).kg ?? 60 : 60;
+    this.massK = clamp(Math.log(kg / 25) / Math.log(20), 0, 1); this.lightK = clamp(Math.log(25 / Math.max(0.5, kg)) / Math.log(10), 0, 1);
+  }
 
   // s: the player's situation this frame (see Stage.situation()).
   update(dt, s) {
@@ -104,11 +212,35 @@ export class Animator {
     // (Snorlax, Tyranitar) scurries, it does not glide.
     // (legSweep: yards a foot travels per radian of swing, measured on the model; model3d
     // stride() sweeps the planted foot back at about 0.71 x amplitude x rate.)
-    const leg = this.fig?.feet ? this.fig.legSweep : 0;
+    // A heavy body takes longer, slower strides and a light one short quick ones; and from a jog
+    // up there is a moment in every stride with both feet off the turf, so a foot is planted for
+    // less of it (duty: the share of the whole cycle) and the legs need not hurry so.
+    // (gait.js: the wider the reach, the slower the legs may go round. A body steps at the pace its
+    // size and weight like and swings its legs as wide as that takes; only legs too short for it
+    // have to hurry.)
+    const leg = this.fig?.feet ? this.fig.legSweep : 0, heavy = this.massK, light = this.lightK;
+    // Which way he is going, from where he faces: backing up or sidestepping, the legs step that way.
+    const way = 1 - Math.exp(-dt * 12), sp = Math.max(0.6, s.speed);
+    this.ahead += (clamp(s.vf === undefined ? (s.backpedal ? -1 : 1) : s.vf / sp, -1, 1) - this.ahead) * way;
+    this.aside += (clamp((s.vs ?? 0) / sp, -1, 1) - this.aside) * way;
+    const ampWant = moving ? (0.4 + 0.6 * Math.min(1, sf) + 0.35 * spr) * (1 + 0.16 * heavy - 0.1 * light) : s.engaged ? 0.35 : 0;
+    // Turning on the spot takes steps too.
+    const spin = !moving && !s.engaged && s.mode !== 'pre' ? clamp((Math.abs(s.turn ?? 0) - 0.5) / 2.5, 0, 1) : 0;
+    this.shuffle += (spin - this.shuffle) * (1 - Math.exp(-dt * 8));
+    this.amp += (Math.max(ampWant, this.shuffle * 0.34) - this.amp) * (1 - Math.exp(-dt * 7));
+    const fore = clamp(this.ahead, 0, 1);
+    this.duty = 0.5 - (clamp((sf - 0.3) / 0.4, 0, 1) * (0.15 - 0.035 * heavy) + spr * (0.07 - 0.03 * heavy)) * (0.3 + 0.7 * fore);
+    let reach = s.engaged ? 0.2 : 0.2 * this.shuffle;
     if (moving && leg > 0.05) {
-      const amp = Math.max(0.25, 0.62 * (0.4 + 0.6 * Math.min(1, sf) + 0.35 * spr));
-      rate = Math.max(rate, Math.min(30, s.speed / (leg * amp * 0.71)));
+      const need = needOf(s.speed, leg, this.duty), like = (7.5 + 8.5 * Math.min(1, sf) + 3 * spr) * (1 + 0.25 * light - 0.22 * heavy) * clamp((1.7 / H) ** 0.35, 0.8, 1.25);
+      reach = Math.asin(clamp(need / like, 0.12, Math.sin((0.68 + 0.14 * spr) * (0.55 + 0.45 * fore) * (this.fig.stiff ? 0.7 : 1))));
+      rate = Math.min(30, need / Math.sin(Math.max(0.12, this.reach)));
     }
+    // (Off the turf there is nothing to step on: the legs trail, model3d.driveLimbs.)
+    reach *= 1 - this.hoverW;
+    this.reach += (reach - this.reach) * (1 - Math.exp(-dt * 9));
+    this.give = 1 + 0.25 * heavy - 0.1 * light;
+    if (!moving && this.shuffle > 0.05) rate = Math.max(rate, 10 - 4 * heavy);
     this.gaitRate = rate;
     this.gait += dt * rate;
     const ph = this.gait;
@@ -119,6 +251,8 @@ export class Animator {
     let p = L.idle; p.fill(0);
     p[bi.chest] = Math.sin(t * 1.9) * 0.035; p[bi.head + 1] = Math.sin(t * 0.6) * 0.18; p[bi.head] = Math.sin(t * 1.9 + 0.5) * 0.03;
     p[bi.armL + 2] = 0.06 + Math.sin(t * 1.9) * 0.03; p[bi.armR + 2] = -0.06 - Math.sin(t * 1.9) * 0.03;
+    // (Up off the turf and down again: a second or so of settling, never a jump.)
+    const air = this.hoverW += ((s.hover ? 1 : 0) - this.hoverW) * (1 - Math.exp(-dt * 5));
     if (s.hover) { p[bi.armL + 2] -= 0.4 * Math.sin(t * 7); p[bi.armR + 2] += 0.4 * Math.sin(t * 7); }
     // stance: down in a three-point stance on the line, set elsewhere
     p = L.stance; p.fill(0);
@@ -148,8 +282,9 @@ export class Animator {
     p[bi.head] = -runLean * 0.6;
     // The bob. A model with feet is set on its lowest foot (model3d.groundFeet), so its body
     // rises and falls with its legs by itself; it only leaves the turf in a sprint, between
-    // strides, when both legs are spread. A figure without feet bobs on the old guess.
-    p[LIFT] = this.fig?.feet ? Math.abs(sn) * H * (0.02 + 0.025 * spr) * clamp((sf - 0.3) / 0.4, 0, 1) : Math.abs(cs) * H * (0.025 + 0.035 * Math.min(1, sf) + 0.03 * spr);
+    // strides, when both legs are spread. A figure without feet bobs on the old guess. (A run of the
+    // model's own, fig.limbW 0, has its leaps in it.)
+    p[LIFT] = this.fig?.feet ? this.flight(ph) * H * (0.03 + 0.02 * light + 0.02 * spr) * (1 - 0.35 * heavy) * (this.fig.limbW ?? 1) : Math.abs(cs) * H * (0.025 + 0.035 * Math.min(1, sf) + 0.03 * spr);
     // Short-legged Pokémon waddle.
     p[ROLL] = sn * (s.shortLegs ? 0.1 : 0.035) * Math.min(1, sf + 0.3);
     // block: leaning in, arms locked out, feet churning
@@ -176,12 +311,13 @@ export class Animator {
     const o = this.out; o.fill(0);
     for (const k of BASE) { const wk = this.w[k] / (sum || 1); if (wk < 1e-3) continue; const q = L[k]; for (let i = 0; i < N; i++) o[i] += q[i] * wk; }
 
-    // Leaning into turns.
-    o[ROLL] += clamp(-(s.turn ?? 0) * s.speed * 0.035, -0.4, 0.4);
-    if (s.hover) { o[LIFT] += H * 0.18 + Math.sin(t * 3 + this.gait) * H * 0.03; o[bi.legL] += 0.25; o[bi.legR] += 0.25; o[bi.armL + 2] -= 0.35 * Math.sin(t * (moving ? 12 : 7)); o[bi.armR + 2] += 0.35 * Math.sin(t * (moving ? 12 : 7)); }
+    // Leaning into turns, starts and stops.
+    this.weigh(dt, s, sf);
+    if (!this.fig?.model) o[ROLL] += clamp(-(s.turn ?? 0) * s.speed * 0.035, -0.4, 0.4);
+    if (air > 0.01) { o[LIFT] += (H * 0.18 + Math.sin(t * 3 + this.gait) * H * 0.03) * air; o[bi.legL] += 0.25 * air; o[bi.legR] += 0.25 * air; o[bi.armL + 2] -= 0.35 * Math.sin(t * (moving ? 12 : 7)) * air; o[bi.armR + 2] += 0.35 * Math.sin(t * (moving ? 12 : 7)) * air; }
     // Fliers pitch into their flight and bank harder; floaters drift on a slow bob.
-    if (this.style === 'flyer' && s.hover) { o[PITCH] += 0.28 * Math.min(1, sf) * this.w.run; o[ROLL] += clamp(-(s.turn ?? 0) * s.speed * 0.03, -0.3, 0.3); }
-    if (this.style === 'floater' && !(s.fall > 0.3)) o[LIFT] += H * 0.1 + Math.sin(t * 2.1 + this.gait * 0.2) * H * 0.04;
+    if (this.style === 'flyer') { o[PITCH] += 0.28 * Math.min(1, sf) * this.w.run * air; o[ROLL] += clamp(-(s.turn ?? 0) * s.speed * 0.03, -0.3, 0.3) * air; }
+    if (this.style === 'floater') { this.float = (this.float ?? 1) + ((s.fall > 0.3 ? 0 : 1) - (this.float ?? 1)) * (1 - Math.exp(-dt * 5)); o[LIFT] += (H * 0.1 + Math.sin(t * 2.1 + this.gait * 0.2) * H * 0.04) * this.float; }
 
     // ----- overlays -----
     const blendIn = (name, want, rate = 12) => {
@@ -210,7 +346,7 @@ export class Animator {
     set(w, bi.armL, -2.5); set(w, bi.armR, -2.5); set(w, bi.armL + 2, 0.25); set(w, bi.armR + 2, -0.25); set(w, bi.head, 0.3);
     if (s.reachHigh) o[LIFT] += w * s.reachHigh;
     // Kicking: the plant, then the kicking leg swings up through the ball and follows through.
-    if (s.kickU != null) {
+    if (s.kickU != null && !this.fig?.model) {
       const u = s.kickU, back = u < 0.3 ? u / 0.3 : 0, thru = u >= 0.3 ? Math.sin(Math.min(1, (u - 0.3) / 0.5) * Math.PI * 0.5) * (1 - Math.max(0, u - 0.8) * 3) : 0;
       o[bi.legR] += 0.9 * back - 2.1 * thru; o[bi.armL] -= 1.0 * thru; o[bi.armR] += 0.6 * thru; o[PITCH] -= 0.15 * thru;
     }
@@ -218,30 +354,40 @@ export class Animator {
     // The jolt of a hit, through the whole body (the bones get theirs in football()).
     if (s.hit) { o[PITCH] += (s.brace ? 0.12 : -0.22) * s.hit; o[ROLL] += Math.sin(t * 40) * 0.04 * s.hit; }
     // Juke and truck
-    if (s.juke) { o[ROLL] += s.juke * 0.4; o[LIFT] += Math.abs(s.juke) * H * 0.06; }
-    if (s.truck) { set(s.truck, PITCH, 0.55); set(s.truck, bi.armR, -1.5); set(s.truck, bi.armR + 2, 0.1); set(s.truck, bi.head, -0.3); }
+    if (s.juke && !this.fig?.model) { o[ROLL] += s.juke * 0.4; o[LIFT] += Math.abs(s.juke) * H * 0.06; }
+    if (s.truck && !this.fig?.model) { set(s.truck, PITCH, 0.55); set(s.truck, bi.armR, -1.5); set(s.truck, bi.armR + 2, 0.1); set(s.truck, bi.head, -0.3); }
     // Stunned: wobbling.
     if (s.stun) { o[ROLL] += Math.sin(t * 15) * 0.14 * s.stun; o[bi.head + 2] += Math.sin(t * 11) * 0.2 * s.stun; }
     // Diving tackle: laid out, arms out front.
     this.diveK = s.dive ?? 0;
-    if (s.dive) {
+    if (s.dive && this.fig?.model) o[LIFT] += Math.sin(Math.min(1, s.dive) * Math.PI) * H * 0.16;
+    else if (s.dive) {
       const k = s.dive;
       set(k, PITCH, 1.32); set(k, bi.armL, -2.7); set(k, bi.armR, -2.7); set(k, bi.legL, 0.45); set(k, bi.legR, 0.35); set(k, bi.head, -0.9);
       o[LIFT] += Math.sin(Math.min(1, k) * Math.PI) * H * 0.18;
     }
-    // Going down (tackled, sacked, whiffed): falls the way it was hit, arms out.
+    // Going down (tackled, sacked, whiffed): falls the way it was hit, arms out. A fall the
+    // simulation times (s.fallSim) is followed as it is; a stumble is eased into and out of.
     const fallWant = s.fall ?? 0;
-    this.fallK += (fallWant - this.fallK) * (1 - Math.exp(-dt * (fallWant > this.fallK ? 9 : 4)));
-    if (s.fallDir) { this.fallX = s.fallDir[0]; this.fallZ = s.fallDir[1]; }
-    if (this.fallK > 1e-3) {
+    // (Up again, there is no more of the fall left than he still had to get up from: eased out of
+    // from the top, he tipped over once more as he came to his feet.)
+    if (s.rise == null && this.left != null) this.fallK = Math.min(this.fallK, this.left);
+    this.left = null;
+    this.fallK += (fallWant - this.fallK) * (1 - Math.exp(-dt * (s.fallSim ? 60 : fallWant > this.fallK ? 9 : 4)));
+    if (s.fallDir) {
+      // (A long body rolls onto a side instead of standing on its nose: the side it is pushed to.)
+      if (this.fallK < 0.08) this.over = Math.abs(s.fallDir[0]) > 0.12 ? Math.sign(s.fallDir[0]) : this.seed < 0.5 ? 1 : -1;
+      this.fallX = s.fallDir[0]; this.fallZ = s.fallDir[1];
+    }
+    if (this.fallK > 1e-3 && !this.fig?.model) {
       const k = ease(clamp(this.fallK, 0, 1));
       // fallDir is local: [x, z]; pitching about x tips toward +z, rolling about z tips toward -x.
       set(k, PITCH, 1.42 * this.fallZ); set(k, ROLL, -1.42 * this.fallX);
       set(k, bi.armL + 2, -1.1); set(k, bi.armR + 2, 1.1); set(k, bi.armL, -0.4); set(k, bi.armR, -0.4);
       set(k, bi.legL, 0.2); set(k, bi.legR, -0.15); set(k, LIFT, 0);
     }
-    // Celebrating: jumping with both arms up.
-    if (s.celebrate) {
+    // Celebrating: jumping with both arms up (a real model has moods for this, see feel()).
+    if (s.celebrate && !this.fig?.model) {
       const k = s.celebrate;
       set(k, bi.armL + 2, -2.3 + Math.sin(t * 12) * 0.25); set(k, bi.armR + 2, 2.3 - Math.sin(t * 12) * 0.25);
       set(k, bi.armL, 0); set(k, bi.armR, 0); set(k, PITCH, -0.1);
@@ -250,8 +396,41 @@ export class Animator {
     if (s.spin != null) o[YAW] = s.spin;
 
     this.football(dt, s, t);
+    if (this.fig?.model) this.body(dt, s, t);
     this.apply(o);
     return o;
+  }
+
+  // How far through a moment with every foot off the turf the stride is, as a height (0..1, up
+  // and down again): each leg is planted for `duty` of its cycle from the same point of it
+  // (model3d.stride), the two sides half a cycle apart, a gallop's pairs closer together.
+  flight(ph) {
+    const D = this.duty * 2;
+    if (D > 0.97) return 0;
+    const gal = this.style === 'quad' ? this.sprK : 0, legs = gal > 0.05 ? [0, 1 - 0.8 * gal, 1, 1 + 0.8 * gal] : [0, 1];
+    let since = 2, left = 2;
+    for (const k of legs) {
+      const u = (((ph - Math.PI / 2) / Math.PI + k) % 2 + 2) % 2;
+      if (u < D) return 0;
+      since = Math.min(since, u - D); left = Math.min(left, 2 - u);
+    }
+    return Math.sin((Math.PI * since) / (since + left)) * clamp((since + left) / 0.16, 0, 1);
+  }
+
+  // The body's own weight. It leans into a start and sits back into a stop, and leans into a cut
+  // with its feet planted outside it, each angle on a damped spring: a small body snaps to it, a
+  // heavy one takes longer to get there and rocks past it a little.
+  weigh(dt, s, sf) {
+    const vf = s.vf ?? s.speed * (s.backpedal ? -1 : 1);
+    this.af += (clamp((vf - this.vf) / Math.max(dt, 1e-3), -40, 40) - this.af) * (1 - Math.exp(-dt * 10)); this.vf = vf;
+    const off = this.tilt > 0.3 || this.diveK > 0.1 || s.engaged ? 0 : 1, H = this.massK;
+    const P = clamp(this.af * (this.af > 0 ? 0.021 : 0.026), -0.3, 0.27) * off;
+    const R = clamp(-(s.turn ?? 0) * s.speed * 0.021, -1, 1) * (0.36 - 0.1 * H) * off;
+    const w = 15 - 7.5 * H, z = 0.85 - 0.3 * H, n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n;
+    for (const [S, want] of [[this.leanP, P], [this.leanR, R]]) for (let i = 0; i < n; i++) { S.v += (w * w * (want - S.x) - 2 * z * w * S.v) * h; S.x += S.v * h; }
+    // Hips down to push off, to stop and through the cut, and at each heavy landing.
+    this.sink = Math.min(0.5, Math.abs(this.leanR.x) * 0.9 + Math.max(0, -this.leanP.x) * 1.3 + Math.max(0, this.leanP.x) * 0.5);
+    this.stomp = H * Math.cos(this.gait) ** 2 * this.w.run * Math.min(1, sf + 0.25);
   }
 
   // The football pose a real model's skeleton is bent into this frame: stance by position
@@ -279,8 +458,11 @@ export class Animator {
       [T.crouch, T.lean, T.armsFwd, T.down] = P;
     } else if (s.mode === 'live') { T.crouch = 0.2; T.lean = 0.1; T.armsFwd = 0.15; }
     if (s.carrier && !s.qbHold) T.carry = 1;
-    if (s.qbHold) { T.throwArm = -3.3; T.armsFwd = Math.max(T.armsFwd, 0.3); T.twist = -0.25; T.carry = 0; }
-    if (s.throwU != null && s.throwU < 1) {
+    // (A real model's throw is in key poses, see MOVES.)
+    if (s.qbHold && this.fig?.model) T.carry = 0;
+    else if (s.qbHold) { T.throwArm = -3.3; T.armsFwd = Math.max(T.armsFwd, 0.3); T.twist = -0.25; T.carry = 0; }
+    if (this.fig?.model) { if (s.throwU != null) T.carry = 0; }
+    else if (s.throwU != null && s.throwU < 1) {
       const u = s.throwU;
       // Cocked, whipped through by a third of the way, then the follow-through.
       T.throwArm = u < 0.3 ? -3.3 + (u / 0.3) * 2.2 : -1.1 + (u - 0.3) * 0.6;
@@ -292,12 +474,293 @@ export class Animator {
     if (s.wrap) { T.armsFwd = Math.max(T.armsFwd, 0.9 * s.wrap); T.crouch = Math.max(T.crouch, 0.35 * s.wrap); T.lean = Math.max(T.lean, 0.45 * s.wrap); }
     // Taking a hit: the carrier is rocked back and upright, the tackler gives at the waist.
     if (s.hit) { T.lean += (s.brace ? 0.25 : -0.4) * s.hit; T.armsFwd = Math.max(T.armsFwd, (s.brace ? 1 : 0.4) * s.hit); T.crouch = Math.max(T.crouch, 0.3 * s.hit); }
+    // The holder on a field goal: down on a knee over the ball, a hand on top of it.
+    if (s.kneel) { T.crouch = 1; T.lean = 0.62; T.down = 0.8; T.armsFwd = 0.1; }
     if (s.dive) { T.lean = Math.max(T.lean, 0.7 * s.dive); T.armsFwd = Math.max(T.armsFwd, s.dive); }
-    if (s.truck) { T.lean = Math.max(T.lean, 0.55 * s.truck); T.crouch = Math.max(T.crouch, 0.4 * s.truck); }
-    if (s.celebrate) { T.reach = s.celebrate; T.lean = -0.1; }
-    if (this.fallK > 0.3) { T.armsFwd = 0.6; T.crouch = 0; }
+    if (s.truck && !this.fig?.model) { T.lean = Math.max(T.lean, 0.55 * s.truck); T.crouch = Math.max(T.crouch, 0.4 * s.truck); }
+    if (s.celebrate && !this.fig?.model) { T.reach = s.celebrate; T.lean = -0.1; }
+    if (this.fallK > 0.3) { T.armsFwd = this.fig?.model ? 0 : 0.6; T.crouch = 0; }
     const k = 1 - Math.exp(-dt * 10), kThrow = 1 - Math.exp(-dt * 30);
     for (const key of Object.keys(T)) this.fb[key] += (T[key] - this.fb[key]) * (key === 'throwArm' || key === 'twist' ? kThrow : k);
+  }
+
+  // ---------- the whole pose of a real model ----------
+  // The football pose, then the weight of the run, then whatever takes over from it: a move with the
+  // ball, a dive, the turf, getting up, and what he feels after the whistle.
+  body(dt, s, t) {
+    const q = this.q, F = this.fb;
+    for (const k of QK) q[k] = F[k] ?? 0;
+    q.crouch += this.sink * 0.9 + this.stomp * 0.3;
+    const E = this.E; E.lift = E.pitch = E.roll = E.yaw = E.stretch = 0;
+    this.moves(dt, s, t);
+    this.lie(dt, s, t);
+    this.feel(dt, s, t);
+  }
+
+  // What the simulation says he is doing with the ball, in key poses (MOVES, at the top).
+  moves(dt, s, t) {
+    const R = this.fig.rig, kind = !R || !(R.legs || R.arms) ? 'none' : R.quad ? 'four' : R.arms ? 'arms' : 'none', q = this.q;
+    const long = !R?.legs && (this.style === 'serpent' || this.fig.template.depth > this.fig.template.height * 1.2);
+    this.hold = 0;
+    const ease1 = (k, want, rate) => (this.ov[k] = (this.ov[k] ?? 0) + (want - (this.ov[k] ?? 0)) * (1 - Math.exp(-dt * rate)));
+    // In the pocket: ball up in both hands, light on his feet.
+    const h = ease1('pocket', s.qbHold && s.throwU == null ? 1 : 0, s.throwU != null ? 60 : 11);
+    if (h > 0.01 && kind === 'arms') { this.pose(HOLD, h); q.crouch += (0.16 + 0.07 * Math.sin(t * 7.3)) * h; q.twist += 0.05 * Math.sin(t * 2.6) * h; }
+    // The exchange. (side: which side of him the other man is on.)
+    const m = ease1('mesh', s.mesh ?? 0, 16);
+    if (m > 0.01) {
+      if (s.mesh) { this.meshGive = !!s.give; this.meshSide = s.meshSide ?? 1; }
+      if (kind === 'arms') { this.pose(this.meshGive ? GIVE : TAKE, m); q.twist += (this.meshGive ? 0.6 : 0.2) * this.meshSide * m; } else if (this.meshGive) { this.E.yaw += 0.3 * this.meshSide * m; q.nod += 0.3 * m; }
+    }
+    this.move('snap', s.snapU, MOVES.snap[kind], dt);
+    this.move('spike', s.spikeU, MOVES.spike[kind], dt, 0.5);
+    this.move('throw', s.throwU, MOVES.throw[kind], dt, 0.7);
+    this.move('kick', s.kickU, MOVES.kick[long ? 'tail' : kind], dt, 0.9);
+    this.move('juke', s.jukeU, JUKES[kind][s.jukeSide < 0 ? -1 : 1], dt, 0.75);
+    this.move('truck', s.truckU, MOVES.truck[kind], dt);
+    this.move('spin', s.spinU, MOVES.spin[kind], dt, 0.35);
+  }
+  // One move at u of the way through it (null: not doing it). Cut short, it runs out on its own
+  // clock and fades instead of stopping dead. legs: how much of the stride it takes over.
+  move(name, u, K, dt, legs = 0) {
+    const M = this.mv; let m = M[name];
+    if (u == null || u >= 1) {
+      if (!m) return;
+      m.u += dt * 2.4; m.w -= dt * 7;
+      if (m.w <= 0 || m.u >= 1) { delete M[name]; return; }
+    } else {
+      if (!m) m = M[name] = { u, w: 0, K };
+      if (u < 0.5 || !m.K) m.K = K;
+      m.u = u; m.w += (1 - m.w) * (1 - Math.exp(-dt * 30));
+    }
+    const S = m.K; let i = 0;
+    while (i < S.length - 2 && m.u > S[i + 1][0]) i++;
+    const [a, A] = S[i], [b, B] = S[i + 1], k = ease(clamp((m.u - a) / (b - a), 0, 1));
+    for (const c in A) this.channel(c, B && c in B ? mix(A[c], B[c], k) : A[c], m.w * (B && c in B ? 1 : 1 - k));
+    for (const c in B) if (!A || !(c in A)) this.channel(c, B[c], m.w * k);
+    this.hold = Math.max(this.hold, legs * m.w * Math.min(1, m.u * 6, (1 - m.u) * 5));
+  }
+  pose(P, w) { for (const c in P) this.channel(c, P[c], w); }
+  channel(c, v, w) {
+    const q = this.q, E = this.E;
+    if (c === 'lift') E.lift += v * this.H * w; else if (c in E) E[c] += v * w; else q[c] += (v - q[c]) * w;
+  }
+
+  // Off his feet. The body goes over the way his head falls (this.fallX, fallZ in his own frame),
+  // arms and legs loose on the turf, then the way back up: hands under him or sitting up, feet
+  // under the hips, and up through the legs.
+  lie(dt, s, t) {
+    const q = this.q, E = this.E, st = this.style, T = this.fig.template;
+    const long = this.long = st === 'quad' || st === 'serpent' || T.depth > T.height * 1.5;
+    const legs = this.fig.rig?.legs > 0, r = s.rise ?? null, dive = this.diveK, late = r == null ? 1 : 1 - ease(clamp(r * 1.1, 0, 1));
+    let k = clamp(this.fallK, 0, 1);
+    this.tilt = 0; this.pounceK = 0; this.flat = 1;
+    if (r != null) this.left = late;
+    // (A four-legged tackler leaves the turf for his last stride: up at the man with his paws out,
+    // and down with him. Two arms wrap instead, see football.)
+    const leap = this.leapK += ((long ? s.leap ?? 0 : 0) - this.leapK) * (1 - Math.exp(-dt * 18)), up = leap * (1 - k);
+    if (k < 1e-3 && dive < 1e-3 && leap < 0.01) return;
+    const put = (key, v, w) => { q[key] += (v - q[key]) * w; };
+    const z = this.seed * 9.7, A = (n) => Math.sin(z + n * 2.3);
+    if (dive > 1e-3 || (long && (s.pounce || leap > 0.01))) {
+      // Laid out through the air, arms past his head, back arched; four legs stretch out instead.
+      const d = Math.max(dive, leap * 0.8, s.pounce && long ? k * late : 0);
+      if (long) {
+        E.lift += up * 0.13 * this.H * (1.2 - 0.5 * this.massK); E.pitch -= up * (legs ? 0.3 : 0.12);
+        this.pounceK = d; put('pounce', 1, d); put('crouch', 0, d); E.pitch += Math.sin(Math.min(1, d) * Math.PI) * -0.18 + (legs ? 0 : 0.3 * d); E.roll += legs ? 0 : this.over * -0.35 * d;
+        if (r != null) q.crouch += Math.sin(Math.PI * clamp(r, 0, 1)) * 0.7;
+      }
+      else {
+        this.tilt = 1.36 * d; put('tail', -1, d);
+        put('sL', 2.45, d); put('sR', 2.3, d); put('aL', -0.25, d); put('aR', -0.25, d); put('nod', -0.5, d); put('splay', 0.18, d); put('hL', 0.25, d); put('hR', 0.12, d); put('kL', 0.5, d * 0.6);
+        put('lean', -0.1, d); put('crouch', 0, d); put('armsFwd', 0, d); put('carry', q.carry, d);
+      }
+      if (long && s.pounce) k = 0;
+      if (dive > 1e-3 && !(k > 1e-3)) return;
+    }
+    if (k < 1e-3) return;
+    // (Onto its side, a body wider than it is tall only tips up on an edge; and one with a deep
+    // chest and a neck out in front is on its front well before it is level.)
+    const flat = (s.fallA ?? 1.42) * (long ? (st === 'serpent' ? 0.62 : 0.9 * clamp(1.9 - 0.9 * (T.width / T.height), 0.35, 1)) : clamp(1.32 - 0.45 * ((T.core ?? 0) / T.height), 0.74, 1));
+    this.flat = Math.min(1, flat);
+    const back = clamp(-this.fallZ * 1.4, 0, 1), face = clamp(this.fallZ * 1.4, 0, 1), side = 1 - Math.max(back, face);
+    // Up again: how far over he still is, and how deep he squats on the way.
+    let over = k, squat = 0, push = 0, sit = 0;
+    if (r != null) {
+      const u = ease(clamp(r, 0, 1));
+      this.left = over = 1 - ease(clamp(r * (back > 0.5 ? 1.12 : 1.05), 0, 1)) ** 0.9;
+      squat = Math.sin(Math.PI * clamp(r, 0, 1) ** 0.75); push = Math.sin(Math.PI * clamp(r / 0.62, 0, 1)); sit = back * Math.sin(Math.PI * clamp(r / 0.7, 0, 1));
+      if (!legs && !long) { E.lift += Math.sin(Math.PI * clamp((r - 0.55) / 0.4, 0, 1)) * this.H * (0.12 - 0.06 * this.massK); E.stretch -= Math.sin(Math.PI * clamp(r / 0.5, 0, 1)) * 0.06; }
+      if (long) E.roll += Math.sin(clamp((r - 0.72) / 0.28, 0, 1) * Math.PI * 4) * 0.1 * (1 - r) * 3;
+      void u;
+    }
+    const lay = Math.max(this.tilt, flat * over);
+    this.tilt = lay;
+    const w = r == null ? k : clamp(over * 1.25, 0, 1), W = w * w * (3 - 2 * w);
+    // The turf: a jolt through the limbs as he lands, and a last bounce.
+    const ft = s.flatT ?? 9, jolt = ft < 0.9 ? Math.exp(-ft * 6) : 0, B = Math.abs(Math.sin(ft * 12)) * jolt * (r == null ? 1 : 0) * (0.5 + 0.5 * (s.impact ?? 0.5));
+    E.lift += B * this.H * (0.1 - 0.06 * this.massK); this.tilt -= B * 0.1; E.stretch -= jolt * 0.05 * (1 + this.massK) * (r == null ? 1 : 0);
+    if (long) {
+      put('crouch', 0.5, W); put('nod', 0.15 + B * 0.6, W); put('splay', 0.1, W); put('hL', -0.25 + 0.2 * A(1), W); put('hR', 0.2 * A(2), W); put('kL', 0.5, W); put('kR', 0.3, W); put('lean', 0, W); put('armsFwd', 0, W);
+      if (r != null) put('crouch', 0.9, squat * 0.8);
+      return;
+    }
+    put('tail', -1.25 * (1 - side * 0.7), W); put('lean', back * 0.12 - face * 0.12, W); put('crouch', 0, W); put('armsFwd', 0, W); put('down', 0, W); put('reach', 0, W); put('twist', 0.12 * A(3), W);
+    const grab = s.grab ?? 0, flop = 0.5 * jolt * Math.sin(ft * 15);
+    // Face down: one arm thrown out past the head, the other by the side (a tackler's both still
+    // reach for the man he brought down); on his back: arms wide, knees up a little.
+    put('sL', mix(1.25 + 0.55 * A(1) + flop, 2.5, grab) * (1 - back) + (1.3 + 0.3 * A(1) + flop) * back, W);
+    put('sR', mix(1.75 + 0.5 * A(2) - flop, 2.35, grab) * (1 - back) + (1.05 + 0.4 * A(2) - flop) * back, W * (1 - 0.75 * q.carry));
+    put('fL', (0.5 + 0.3 * A(4)) * (1 - grab), W); put('fR', (0.4 + 0.3 * A(5)) * (1 - grab), W * (1 - q.carry));
+    put('nod', face * (-0.32 + B * 1.2) + back * (0.18 - B * 0.8) + side * 0.1, W); put('shake', 0.35 * A(6) * (1 - grab), W);
+    put('splay', 0.26 + 0.12 * A(7) + flop * 0.3, W);
+    put('hL', back * (-0.55 + 0.25 * A(8)) + face * 0.1 - side * 0.4, W); put('kL', back * 0.95 + face * (0.35 + 0.3 * A(8)) + side * 0.7, W);
+    put('hR', back * -0.12 - face * 0.05, W); put('kR', back * 0.25 + face * 0.12 + side * 0.3, W);
+    if (r == null) return;
+    // Getting up. From his front he pushes the turf away; from his back he sits up first.
+    q.crouch += squat * (legs ? 1.55 : 0);
+    const p = push * (1 - back);
+    put('aL', -1.25, p); put('aR', -1.25, p * (1 - q.carry)); put('sL', 0.3, p); put('sR', 0.3, p * (1 - q.carry)); put('eL', 0.35, p); put('nod', -0.25, p);
+    put('hL', -Math.max(0, Math.PI / 2 - lay) * 0.8, sit); put('hR', -Math.max(0, Math.PI / 2 - lay) * 0.8, sit); put('kL', 0.25, sit); put('kR', 0.5, sit);
+    put('lean', 0.75, Math.max(sit * 0.9, squat * 0.55)); put('sL', 0.45, sit); put('sR', 0.45, sit * (1 - q.carry)); put('aL', 0.55, sit); put('aR', 0.45, sit * (1 - q.carry)); put('nod', 0.3, sit);
+  }
+
+  // What he feels, once the whistle has gone (p.mood, see live/aftermath.js): every mood is a small
+  // routine on its own clock, faded in and out, so it never starts or stops with a jump. Which
+  // version of it he does, and at what beat, comes from his seed. A body without arms or legs
+  // says it with all of itself.
+  feel(dt, s, t) {
+    const want = this.tilt > 0.5 || s.engaged ? null : s.mood ?? (s.celebrate > 0.3 ? 'joy' : null), M = this.em;
+    this.rear = this.aloft = 0;
+    if (want && !(M[want]?.w > 0.02)) M[want] = { w: 0, u: s.moodT ?? 0 };
+    for (const k in M) {
+      const m = M[k];
+      m.u += dt; m.w += ((k === want ? 1 : 0) - m.w) * (1 - Math.exp(-dt * (k === want ? 7 : 6)));
+      if (m.w < 0.01 && k !== want) { delete M[k]; continue; }
+      this.act(k, m.w, m.u, s, t);
+    }
+  }
+  act(kind, w, u, s, t) {
+    const q = this.q, E = this.E, H = this.H, heavy = this.massK, R = this.fig.rig, still = !!s.still;
+    const arms = !!R && !R.quad && R.arms >= 1, legs = !!R && R.legs >= 2, v = (this.seed * 7.31) % 1, sd = v < 0.5 ? 1 : -1;
+    // How much of it fits on top of a run: the arms are busy, the feet more so.
+    const run = this.w.run, st = 1 - run, T = (0.56 + 0.3 * heavy) * (0.92 + 0.16 * v);
+    // (A rig without legs bends as one piece: leaning far back would lift its feet off the turf.)
+    const put = (key, val, k = w) => { if (key === 'lean' && val < 0 && R && !legs) val *= 0.3; q[key] += (val - q[key]) * Math.min(1, k); };
+    const both = (a, val, k = w) => { put(`${a}L`, val, k); put(`${a}R`, val, k); };
+    // The ball goes up with the hand: still tucked as on the run, it was held in front of his face.
+    // (aloft tells carryPoint.)
+    const show = () => { put('carry', 0); this.aloft = Math.max(this.aloft, w); };
+    // A hop with all of him: sink, spring, land. amp: yards.
+    const hop = (amp, at = u, T1 = T) => {
+      if (still) return 0;
+      const h = hops(at, T1), low = (1 - h) ** 5, a = amp * (1 - 0.6 * heavy) * st * w;
+      E.lift += h * a; if (legs) { q.crouch += low * 0.9 * Math.min(1, a / (H * 0.08)); q.kL += h * 0.5 * w * st; q.kR += h * 0.35 * w * st; } else E.stretch += (h - 0.45) * 0.14 * w * st;
+      return h;
+    };
+    // Four legs: up on the hind ones, pawing the air, and down again with all the weight. hold:
+    // seconds up there. (rear tells groundFeet to leave the front feet in the air; the neck gives, so
+    // that he looks ahead over them and not at the sky.)
+    const four = this.style === 'quad', rearUp = (hold, at = u) => {
+      if (still) { put('nod', -0.4); return; }
+      const a = 0.24 + 0.16 * heavy, c = 0.2 + 0.08 * heavy, R = a + hold + c + 0.3, z = ((at % R) + R) % R;
+      const k = (z < a ? ease(z / a) : z < a + hold ? 1 : z < a + hold + c ? 1 - ((z - a - hold) / c) ** 2 : 0) * w * st, land = z > R - 0.3 ? Math.sin(((z - R + 0.3) / 0.3) * Math.PI) : 0;
+      const paw = Math.sin(at * 13) * 0.28 * k;
+      this.rear = Math.max(this.rear, k);
+      E.pitch -= (0.68 - 0.2 * heavy) * k; put('pounce', -0.9, k); put('nod', 0.5 - 0.15 * heavy, k); put('tail', 0.25, k); q.kL += paw; q.kR -= paw; q.crouch += (0.12 * k + 0.7 * land * w * st) * (1 - q.crouch);
+    };
+    switch (kind) {
+      case 'joy': case 'cheer': {
+        const big = kind === 'joy' ? 1 : 0.72, beat = Math.sin(u * (still ? 3 : 11) + v * 6);
+        const hero = !!s.hero, way = hero ? (u % 3.4 < 1.9 ? 0 : 3) : v < 0.4 ? 0 : v < 0.68 ? 1 : 2;
+        if (!arms) {
+          // Four legs rear and stamp; a flier or a floater loops up and round; the rest bounce.
+          if (four && v < 0.75) rearUp(0.3 + 0.35 * v, u + (kind === 'joy' ? v * 0.8 : 0));
+          else if (this.long || this.style === 'quad') { const h = hop(H * 0.13 * big); E.pitch += (-0.3 * h + 0.06) * w * st; put('pounce', -0.45, w * h * 0.8 * st); put('nod', -0.35, w * 0.7); E.roll += Math.sin(u * 5 + v * 6) * 0.06 * w * st; }
+          else if (this.hoverW > 0.5 || this.style === 'floater') { E.lift += (0.5 - 0.5 * Math.cos(u * 4.2)) * H * 0.3 * big * w * (still ? 0.3 : 1); if (!still) E.yaw += ease(clamp((u % 2.6) / 0.9, 0, 1)) * Math.PI * 2 * sd * w * (v < 0.6 ? 1 : 0) * st; E.roll += Math.sin(u * 4.2) * 0.14 * w; }
+          else { hop(H * 0.3 * big); E.roll += Math.sin((u * Math.PI) / T) * 0.13 * w * st; }
+          break;
+        }
+        if (way === 3) { this.act('flex', w, u, s, t); break; }
+        show();
+        const h = way === 0 ? hop(H * 0.27 * big) : hop(H * 0.09 * big, u, T * 0.85);
+        if (way === 0) { both('s', 2.45 + 0.18 * beat, w * (0.35 + 0.65 * st)); both('f', 0.25 + 0.2 * h, w * st); put('nod', -0.3); put('splay', 0.2 * h, w * st); put('lean', -0.12, w * st); }
+        else if (way === 1) {
+          // One fist, pumped.
+          const p = 0.5 + 0.5 * Math.sin(u * 9 + v * 5), a = sd > 0 ? 'L' : 'R', b = sd > 0 ? 'R' : 'L';
+          put(`s${a}`, 2.2 + 0.45 * p, w * (0.35 + 0.65 * st)); put(`f${a}`, 0.9 - 0.8 * p, w * st); put(`s${b}`, 0.45, w * st); put(`e${b}`, 1.1, w * st); put('nod', -0.2); E.roll += -sd * 0.07 * w * st;
+        } else { both('s', 2.2 + 0.25 * Math.sin(u * 5.5 + v * 6), w * (0.35 + 0.65 * st)); put('nod', -0.22); E.roll += Math.sin(u * 5.5 + v * 6) * 0.1 * w * st; }
+        break;
+      }
+      case 'roar': {
+        // Down into a crouch, then up and open, chest out, shaking with it.
+        const k = clamp(u / 0.28, 0, 1), o = ease(clamp((u - 0.22) / 0.25, 0, 1)), tr = Math.sin(u * 38) * 0.025 * o * (still ? 0 : 1);
+        put('crouch', 0.9 * k * (1 - o) + 0.35 * o); put('lean', 0.6 * k * (1 - o) - (four ? 0 : 0.35 * o)); put('nod', 0.4 * k * (1 - o) - 0.6 * o); put('splay', 0.22);
+        if (arms) { show(); both('s', 0.35 + 0.75 * o + tr); both('a', -0.35 * (1 - o)); both('f', -0.5 * o); both('e', 0.9 * k * (1 - o) + 0.55 * o); }
+        else if (four) { rearUp(0.75, Math.max(0, u - 0.1)); put('nod', 0.2, w * o * 0.8); }
+        else { E.pitch += (0.2 * k * (1 - o) - 0.24 * o + tr) * w; hop(H * 0.1, Math.max(0, u - 0.15)); }
+        break;
+      }
+      case 'flex': {
+        const p = ease(clamp(u / 0.3, 0, 1)), sq = Math.sin(clamp((u % 1.1) / 1.1, 0, 1) * Math.PI);
+        if (arms) { show(); both('s', 1.35 * p + 0.12 * sq); both('f', 1.55 * p + 0.35 * sq); both('a', 0); put('lean', -0.18); put('nod', -0.12); put('splay', 0.16); put('crouch', 0.18 + 0.12 * sq); }
+        else if (four) rearUp(0.45);
+        else { E.stretch += 0.07 * p * w; E.pitch -= 0.12 * p * w; hop(H * 0.1); put('nod', -0.3); }
+        break;
+      }
+      case 'pump': {
+        const p = Math.sin(clamp((u % 0.62) / 0.62, 0, 1) * Math.PI), a = sd > 0 ? 'L' : 'R';
+        if (arms) { put(`a${a}`, -1.5 + 0.75 * p); put(`e${a}`, 1.9 - 0.2 * p); put(`s${a}`, 0.2); put('crouch', 0.25 + 0.4 * p); put('lean', 0.15 + 0.12 * p); put('nod', 0.1 * p); }
+        else { hop(H * 0.1, u, 0.62); put('nod', 0.35 * p); }
+        break;
+      }
+      case 'bump': {
+        // Up together, chest to chest, and off each other again.
+        const h = hops(clamp(u - 0.1, 0, 0.55), 0.55), b = Math.exp(-(((u - 0.36) / 0.12) ** 2));
+        if (!still) E.lift += h * H * (0.2 - 0.12 * heavy) * w;
+        put('crouch', 0.8 * clamp(1 - Math.abs(u - 0.06) / 0.1, 0, 1)); E.pitch += (-0.2 * h + 0.12 * b) * w; put('lean', -0.25 * h);
+        if (arms) { both('s', 0.9 + 0.7 * h); both('f', 0.7); } put('nod', -0.15);
+        break;
+      }
+      case 'point': {
+        // First down: the arm goes out the way they are going.
+        const k = u < 0.18 ? ease(u / 0.18) * 0.6 : 0.6 + 0.4 * ease(clamp((u - 0.18) / 0.12, 0, 1)), a = q.carry > 0.4 ? 'L' : 'R';
+        if (arms) { put(`a${a}`, -2.5 + 0.95 * k); put(`s${a}`, 0.12); put(`e${a}`, 1.1 * (1 - k)); put('lean', 0.12 * k); put('splay', 0.14); put('nod', -0.05); }
+        else { hop(H * 0.12); put('nod', -0.25); }
+        break;
+      }
+      case 'clap': {
+        const c = Math.sin(u * (still ? 6 : 15 - 4 * heavy) + v * 6);
+        if (arms) { both('a', -0.95); both('e', 0.75); both('s', 0.02 + 0.2 * c); both('f', -0.45 + 0.28 * c); put('nod', 0.05 + 0.05 * c); put('crouch', 0.12); }
+        else { E.roll += Math.sin(u * 8 + v * 6) * 0.08 * w * st; hop(H * 0.05, u, T * 0.8); put('nod', 0.12 * c); }
+        break;
+      }
+      case 'wag': {
+        // Not today: a finger held up and wagged, the head going with it.
+        const c = Math.sin(u * 9.5), k = ease(clamp(u / 0.25, 0, 1));
+        if (arms) { put('aR', -1.35 * k); put('sR', 0.35); put('eR', 1.55 * k); put('fR', 0.45 * c); put('sL', 0.3); put('nod', -0.05); put('shake', 0.24 * c); put('lean', 0.05); }
+        else { E.yaw += 0.28 * c * w; put('shake', 0.3 * c); }
+        break;
+      }
+      case 'help': {
+        // A hand down for the man on the turf, weight on the back foot to pull him up.
+        const k = ease(clamp(u / 0.35, 0, 1)), pull = 0.5 + 0.5 * Math.sin(clamp((u - 0.35) / 0.6, 0, 1) * Math.PI * 2 - Math.PI / 2);
+        if (arms) { const a = v < 0.5 ? 'L' : 'R'; put(`a${a}`, (-1.05 + 0.2 * pull) * k); put(`s${a}`, 0.05); put(`e${a}`, 0.12 + 0.35 * pull); put('lean', (0.72 - 0.35 * pull) * k); put('crouch', 0.5 * k); put('nod', 0.32 * k); }
+        else { put('nod', 0.6 * k); E.pitch += 0.16 * k * w; put('crouch', 0.3); }
+        break;
+      }
+      case 'slump': case 'sad': {
+        // The air goes out of him: head down, shoulders forward, arms hanging, a slow shake of the head.
+        const k = ease(clamp(u / 0.55, 0, 1)), deep = kind === 'slump' ? 1 : 0.8, no = Math.sin(clamp((u - 0.7) / 1.3, 0, 1) * Math.PI * 4) * 0.22 * (kind === 'slump' ? 1 : 0);
+        put('droop', k * deep); put('nod', 0.62 * k * deep); put('shake', no); put('lean', 0.22 * k * deep, w * st);
+        if (arms) { put('armsFwd', 0.12, w * st); both('s', -0.06, w * 0.8 * st); }
+        if (!R) { E.pitch += 0.2 * k * deep * w; E.stretch -= 0.05 * k * w; } else if (this.style === 'quad' || !legs) E.pitch += 0.07 * k * deep * w;
+        if (this.hoverW > 0.3 || this.style === 'floater') E.lift -= H * 0.1 * k * w;
+        break;
+      }
+      case 'glad': put('nod', -0.12); E.lift += still ? 0 : Math.abs(Math.sin(u * 5)) * H * 0.02 * st * w; break;
+      default: break;
+    }
   }
 
   apply(o) {
@@ -308,9 +771,12 @@ export class Animator {
       // layers is softened so a full model does not tip over in a stance.
       // Rigs bend at the spine and knees (poseLimbs), so their whole body leans less;
       // models without a skeleton can only lean as one piece, so they lean more.
-      const hard = Math.max(clamp(this.fallK, 0, 1), this.diveK);
+      // (Down on the turf, or on the way, the tilt of the fall is laid over all of this.)
+      // (How far down he is goes by how far a body of his shape tips at all: a wide one never came to
+      // lie, and stood on the tips of its legs with the rest of it in the air.)
+      const E = this.E, tip = this.flat ?? 1, lying = clamp((this.tilt / tip - 0.35) / 0.65, 0, 1), hard = Math.max(clamp(this.tilt / tip / 1.2, 0, 1), this.pounceK);
       const soft = f.rig ? 0.2 : 0.55;
-      const k = soft + (1 - soft) * hard;
+      const k = soft * (1 - hard);
       // Models with no legs to stride (no skeleton, or none the rig could find) and no run
       // clip would glide: they bound instead, one hop a step with a forward rock and a
       // side-to-side waddle, squashing as they land and stretching as they push off.
@@ -365,20 +831,37 @@ export class Animator {
         if (set === 'skill') { const u = (tt * 0.36 + this.seed) % 1; if (u < 0.14) toes = Math.max(toes, Math.abs(Math.sin((u / 0.14) * Math.PI * 3)) * live); }
       }
       const idle = this.idleLife(H, hard, run);
-      f.pivot.rotation.set(pitch + rock + dip * 0.07 + idle.pitch, (f.rig ? 0 : this.fb.twist * 0.8) + sl * Math.sin(ph) * 0.32 + lookY + idle.yaw, o[ROLL] * k + m * Math.sin(ph) * 0.1 + sl * Math.sin(ph + 0.8) * 0.06 + swayR + idle.roll, 'XZY');
+      // The lean of a start, a stop or a cut, and a heavy body's weight going from foot to foot.
+      const give = (1 - hard) * (f.rig ? 1 : 1.25), tread = this.massK * Math.sin(ph) * 0.05 * run * (legless ? 0 : 1);
+      f.pivot.rotation.set(pitch + rock + dip * 0.07 + idle.pitch + this.leanP.x * give + this.stomp * 0.035 + E.pitch, (f.rig ? 0 : this.fb.twist * 0.8) + sl * Math.sin(ph) * 0.32 + lookY + idle.yaw + E.yaw,
+        o[ROLL] * k + m * Math.sin(ph) * 0.1 + sl * Math.sin(ph + 0.8) * 0.06 + swayR + idle.roll + this.leanR.x * give + tread + E.roll, 'XZY');
+      // Going over: one turn about the level axis across the way his head goes, whichever way that
+      // is. He turns about his middle, not his feet: the legs go out from under a tackled man, and
+      // it leaves him lying over the spot the simulation has him on, and getting up on it.
+      let dx = 0, dz = 0;
+      if (this.tilt > 1e-3) {
+        const lx = this.diveK > this.fallK ? 0 : this.long ? this.over : this.fallX, lz = this.diveK > this.fallK ? 1 : this.long ? 0 : this.fallZ, l = Math.hypot(lx, lz) || 1;
+        const s2 = Math.sin(this.tilt / 2), Qf = this.qf ?? (this.qf = f.pivot.quaternion.clone());
+        Qf.set((lz / l) * s2, 0, (-lx / l) * s2, Math.cos(this.tilt / 2));
+        f.pivot.quaternion.premultiply(Qf);
+        const reach = Math.sin(this.tilt) * (f.template?.height ?? H) * 0.5;
+        dx = (-lx / l) * reach; dz = (-lz / l) * reach;
+      }
+      f.pivot.position.x = dx; f.pivot.position.z = dz;
       // A crouch lowers the hips, so the feet stay on the turf.
-      const c = this.fb.crouch, drop = f.rig ? (f.hipH ?? 0) * (1 - 0.5 * (Math.cos(0.55 * c) + Math.cos(0.3 * c))) : 0;
+      const c = this.q.crouch, drop = f.rig ? (f.hipH ?? 0) * (1 - 0.5 * (Math.cos(0.55 * c) + Math.cos(0.3 * c))) : 0;
       if (f.feet) {
         // Feet set the height (rigdrive calls model3d.groundFeet once the bones are posed):
         // this is how high the lowest foot should be, and how much the feet decide it.
-        this.air = Math.max(0, o[LIFT]) + hop + toes * H * 0.025 + Math.max(0, idle.lift - H * 0.01);
-        this.groundW = this.hoverK > 0.5 ? 0 : 1 - Math.max(clamp(this.fallK, 0, 1), this.diveK);
+        this.air = Math.max(0, o[LIFT]) + hop + toes * H * 0.025 + Math.max(0, idle.lift - H * 0.01) + Math.max(0, E.lift);
+        this.groundW = (1 - this.hoverW) * (1 - lying);
         f.pivot.position.y = this.air;
-      } else f.pivot.position.y = Math.max(0, o[LIFT]) - drop + hop + toes * H * 0.025 - dip * H * 0.02 + idle.lift;
+      } else { this.air = Math.max(0, o[LIFT]) + Math.max(0, E.lift); f.pivot.position.y = Math.max(0, o[LIFT]) - drop + hop + toes * H * 0.025 - dip * H * 0.02 + idle.lift + E.lift; }
+      this.lieW = lying;
       // Breathing while standing (harder for a lineman in his stance, and deeper standing about
       // than set), squash and stretch while bounding.
       const breath = set === 'line' ? 0.03 : 0.018;
-      const sy = 1 + Math.sin(this.t * (set === 'line' ? 2.8 : 2.3)) * (breath * this.w.stance + 0.03 * this.w.idle) * (1 - hard) + m * (hs - 0.55) * 0.12 + idle.stretch;
+      const sy = 1 + Math.sin(this.t * (set === 'line' ? 2.8 : 2.3)) * (breath * this.w.stance + 0.03 * this.w.idle) * (1 - hard * 0.6) + m * (hs - 0.55) * 0.12 + idle.stretch + E.stretch;
       f.pivot.scale.set(1 / Math.sqrt(sy), sy, 1 / Math.sqrt(sy));
       return;
     }

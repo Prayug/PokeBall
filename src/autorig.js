@@ -29,8 +29,51 @@ function floatAttr(a, size) {
   return new THREE.BufferAttribute(out, size);
 }
 
+// A second look for the legs of a body whose lowest slices do not simply split in two: a tail that
+// drags on the turf between them (Kabutops, Rhyperior), a hand or a pipe that reaches the ground
+// (Garbodor), a skirt of fur (Shaymin). Each slice falls into separate patches of surface; legs are
+// two patches of about the same size standing opposite each other, followed up from the ground for
+// as long as they stay apart from everything else. Returns their middle and size in model units,
+// with a front and a hind pair when there are two of them, or null.
+function columns(P, cx, cz, y0, H) {
+  const NS = 40, C = H * 0.03, cells = Array.from({ length: NS }, () => new Map());
+  for (let i = 0; i < P.length; i += 3) {
+    const k = Math.floor(((P[i + 1] - y0) / H) * NS); if (k < 0 || k >= NS * 0.45) continue;
+    const a = Math.round((P[i] - cx) / C), b = Math.round((P[i + 2] - cz) / C); cells[k].set(a * 4096 + b, [a, b]);
+  }
+  const patches = cells.map((m) => {
+    const out = [], left = new Set(m.keys());
+    for (const start of m.keys()) {
+      if (!left.delete(start)) continue;
+      const stack = [start], p = { n: 0, x: 0, z: 0, x0: 1e9, x1: -1e9, z0: 1e9, z1: -1e9 };
+      while (stack.length) {
+        const [a, b] = m.get(stack.pop()); p.n++; p.x0 = Math.min(p.x0, a); p.x1 = Math.max(p.x1, a); p.z0 = Math.min(p.z0, b); p.z1 = Math.max(p.z1, b);
+        for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) { const c = (a + u) * 4096 + b + v; if (left.delete(c)) stack.push(c); }
+      }
+      if (p.n >= 3) out.push({ x: ((p.x0 + p.x1) / 2) * C, z: ((p.z0 + p.z1) / 2) * C, w: (p.x1 - p.x0 + 1) * C, d: (p.z1 - p.z0 + 1) * C });
+    }
+    return out;
+  });
+  const pairs = (list) => {
+    const out = [];
+    for (const l of list) if (l.x > 0) for (const r of list) {
+      const size = Math.max(l.w, l.d) / Math.max(r.w, r.d);
+      if (r.x < 0 && Math.abs(l.x + r.x) < H * 0.14 && Math.abs(l.z - r.z) < H * 0.14 && size > 0.5 && size < 2 && Math.max(l.w, r.w) < H * 0.5 && l.x - r.x > H * 0.05) out.push({ x: (l.x - r.x) / 2, z: (l.z + r.z) / 2, r: (l.w + r.w + l.d + r.d) / 8, off: Math.abs(l.x + r.x) + Math.abs(l.z - r.z) });
+    }
+    return out.sort((a, b) => a.off - b.off);
+  };
+  const follow = (from, k0) => { let at = from, k = k0 + 1, x = from.x, z = from.z, r = from.r, n = 1; for (; k < NS * 0.45; k++) { const next = pairs(patches[k]).find((p) => Math.abs(p.x - at.x) < H * 0.08 && Math.abs(p.z - at.z) < H * 0.1 && p.r < from.r * 1.8); if (!next) break; at = next; x += at.x; z += at.z; r = Math.max(r, at.r); n++; } return { x: x / n, z: z / n, r, k }; };
+  // From the ground up (one foot may stand a little higher than the other), the tallest pair wins.
+  const found = [];
+  for (let k = 0; k < 2; k++) for (const p of pairs(patches[k])) if (!found.some((f) => Math.abs(f.x - p.x) < H * 0.12 && Math.abs(f.z - p.z) < H * 0.15)) found.push(follow(p, k));
+  const tall = found.filter((f) => f.k >= NS * 0.1).sort((a, b) => b.k - a.k);
+  if (!tall.length) return null;
+  const one = tall[0], two = tall.find((f) => Math.abs(f.z - one.z) > H * 0.28 && Math.abs(f.x - one.x) < H * 0.2);
+  return { x: two ? (one.x + two.x) / 2 : one.x, r: two ? Math.max(one.r, two.r) : one.r, top: (Math.min(one.k, two?.k ?? NS) / NS) * H, z: one.z, front: two ? Math.max(one.z, two.z) : null, back: two ? Math.min(one.z, two.z) : null };
+}
+
 // The body plan from the vertices (model space): see the top of the file.
-export function analyse(P, flying, forceQuad = false) {
+export function analyse(P, flying, forceQuad = false, hand = null, arms = true) {
   const n = P.length / 3;
   const xs = [], ys = [], zs = [];
   for (let i = 0; i < n; i++) { xs.push(P[i * 3]); ys.push(P[i * 3 + 1]); zs.push(P[i * 3 + 2]); }
@@ -59,11 +102,15 @@ export function analyse(P, flying, forceQuad = false) {
     while (k < NS * 0.5 && splitZ(sl[k], D * 0.05)) k++;
     if (k >= NS * 0.08) { legK = k; zOnly = true; }
   }
-  let legTop = (legK / NS) * H;
-  const legs = legTop >= H * 0.04;
+  let legTop = (legK / NS) * H, col = null;
+  let legs = legTop >= H * 0.04 && hand !== false;
+  if (hand) col = { x: hand.x * H, r: hand.r * H, z: hand.z * H, top: hand.top * H };
+  else if (!legs && !flying && hand !== false) col = columns(P, cx, cz, y0, H);
+  if (col) { legs = true; legTop = col.top; }
   // Four legs: the leg slices split front to back too, and the body is longer than tall.
   let quad = zOnly;
-  if (legs && !zOnly) {
+  if (col) quad = !!col.front;
+  else if (legs && !zOnly) {
     let zk = 0;
     for (let k = 0; k < legK; k++) if (splitZ(sl[k], D * 0.08)) zk++;
     quad = (zk >= legK * 0.6 && D > H * 0.75) || forceQuad;
@@ -76,7 +123,7 @@ export function analyse(P, flying, forceQuad = false) {
   const wT = Math.max(H * 0.04, q(torsoK, 0.3) || W * 0.3);
   // Arms (or wings): the widest run of slices well wider than the torso, above the legs.
   let arm = null;
-  if (!quad) {
+  if (!quad && arms) {
     let best = null, cur = null;
     for (let k = Math.ceil((legTop / H + 0.08) * NS); k < NS * 0.94; k++) {
       if (hw[k] > wT * 1.45) { if (!cur) cur = { a: k, b: k, reach: 0, sum: 0, wy: 0 }; cur.b = k; cur.reach = Math.max(cur.reach, hw[k]); cur.sum += hw[k] - wT; cur.wy += (hw[k] - wT) * k; }
@@ -101,14 +148,21 @@ export function analyse(P, flying, forceQuad = false) {
   }
   // Leg spacing and the knees.
   let legX = wT * 0.5;
-  if (legs) {
+  if (col) legX = col.x;
+  else if (legs) {
     const a = []; for (let k = 0; k < legK; k++) for (const d of sl[k].dx) a.push(Math.abs(d));
     a.sort((m, k) => m - k); legX = Math.max(wT * 0.2, q(a, 0.5));
   }
-  let frontZ = coreFront * 0.6, backZ = -coreBack * 0.6;
-  if (quad) {
-    const f = [], b = []; for (let k = 0; k < legK; k++) for (const d of sl[k].dz) (d > 0 ? f : b).push(d);
-    f.sort((m, k) => m - k); b.sort((m, k) => m - k);
+  // The front pair and the hind pair stand on either side of the widest gap along the body, which
+  // is not always the middle of the mesh (Suicune's ribbons and mane reach far behind it).
+  let frontZ = coreFront * 0.6, backZ = -coreBack * 0.6, midZ = 0;
+  if (col?.front) { frontZ = col.front; backZ = col.back; midZ = (frontZ + backZ) / 2; }
+  else if (quad) {
+    const d = []; for (let k = 0; k < legK; k++) d.push(...sl[k].dz);
+    d.sort((m, k) => m - k);
+    let gap = 0;
+    for (let i = Math.floor(d.length * 0.15); i < d.length * 0.85; i++) if (d[i + 1] - d[i] > gap) { gap = d[i + 1] - d[i]; midZ = (d[i] + d[i + 1]) / 2; }
+    const f = d.filter((z) => z > midZ), b = d.filter((z) => z <= midZ);
     if (f.length) frontZ = q(f, 0.5); if (b.length) backZ = q(b, 0.5);
   }
   // A tail: enough of the mesh well behind the core, off the ground.
@@ -118,7 +172,20 @@ export function analyse(P, flying, forceQuad = false) {
     for (let i = 0; i < n; i++) { const dz = P[i * 3 + 2] - cz, y = P[i * 3 + 1] - y0; if (dz < -Math.max(coreBack * 1.5, H * 0.12) && y > legTop * 0.5) { cnt++; far = Math.min(far, dz); } }
     if (cnt > n * 0.02 && -far > Math.max(coreBack * 2, H * 0.25)) tail = { z0: -coreBack * 1.05, z1: far, y: y0 + Math.max(legTop, H * 0.3) };
   }
-  return { y0, H, cx, cz, W, D, legs, quad, legTop: y0 + legTop, legX, frontZ, backZ, wT, arm, neckY, tail };
+  return { y0, H, cx, cz, W, D, legs, quad, legTop: y0 + legTop, legX, legR: col?.r ?? 0, legZ: col?.z ?? 0, frontZ, backZ, midZ, wT, arm, neckY, tail };
+}
+
+// A four-legged body whose legs the slices cannot tell from its tusks, belly, shell or beard
+// (Mamoswine, Hippowdon, Torkoal): where they stand is measured by hand (modelfix.js, legs).
+// x: how far out from the middle, r: how thick, top: where they join the body, in body heights;
+// back, front, head, tail: how far along the body from its hind end the legs, the neck and the
+// root of a tail are, in body lengths.
+export function planned(P, legs) {
+  const ys = [], lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < P.length; i++) { const c = i % 3; lo[c] = Math.min(lo[c], P[i]); hi[c] = Math.max(hi[c], P[i]); if (c === 1) ys.push(P[i]); }
+  ys.sort((a, b) => a - b);
+  const y0 = lo[1], H = q(ys, 0.995) - y0, at = (u) => lo[2] + (hi[2] - lo[2]) * u, cz = (at(legs.back) + at(legs.front)) / 2;
+  return { plan: true, y0, H, cx: (lo[0] + hi[0]) / 2, cz, W: hi[0] - lo[0], D: hi[2] - lo[2], legs: true, quad: true, legTop: y0 + legs.top * H, legX: legs.x * H, legR: legs.r * H, frontZ: at(legs.front) - cz, backZ: at(legs.back) - cz, headZ: at(legs.head) - cz, wT: legs.x * H, arm: null, neckY: y0 + H * 0.6, tail: legs.tail ? { z0: at(legs.tail) - cz, z1: lo[2] - cz, y: y0 + H * 0.3 } : null };
 }
 
 // A serpent's weights: shared between the two joints the point lies between, along the body.
@@ -129,25 +196,47 @@ function serpentWeights(A, x, y, z) {
   return { [names[j]]: 1 - u, [names[j + 1]]: u };
 }
 
+// Legs long enough for one have an ankle, a fifth of the way up, so the sole can stay on the turf
+// while the shin goes over it (model3d.js, levelFeet).
+const ankleOf = (A) => (A.legs && A.legTop - A.y0 >= A.H * 0.16 ? A.y0 + Math.max(A.H * 0.035, (A.legTop - A.y0) * 0.2) : null);
+const footOf = (A, y) => { const a = ankleOf(A); return a === null ? 0 : 1 - smooth(a - A.H * 0.015, a + A.H * 0.03, y); };
+
 // Per-vertex bone weights (unnormalized), for a point at (x, y, z) in model space.
 function weightsAt(A, x, y, z) {
   const dx = x - A.cx, dz = z - A.cz, H = A.H, s = dx >= 0 ? 'L' : 'R';
   const w = {};
   let rest = 1;
+  if (A.plan) {
+    // In one of the four columns (and the toes, which stand out from them at the bottom), or along
+    // the body: hips, chest, head.
+    const fore = dz > (A.frontZ + A.backZ) / 2, d = Math.hypot(Math.abs(dx) - A.legX, dz - (fore ? A.frontZ : A.backZ)) / (A.legR * (y < A.y0 + H * 0.09 ? 1.7 : 1));
+    const leg = (1 - smooth(1, 1.35, d)) * (1 - smooth(A.legTop - H * 0.1, A.legTop + H * 0.06, y));
+    const knee = A.y0 + (A.legTop - A.y0) * 0.5, low = 1 - smooth(knee - H * 0.04, knee + H * 0.04, y), foot = footOf(A, y);
+    w[`${s}${fore ? 'Arm' : 'Thigh'}`] = leg * (1 - low); w[`${s}${fore ? 'ForeArm' : 'Leg'}`] = leg * low * (1 - foot); w[`${s}${fore ? 'Hand' : 'Foot'}`] = leg * low * foot;
+    const head = smooth(A.headZ - H * 0.12, A.headZ + H * 0.12, dz), chest = smooth(A.backZ * 0.5, A.frontZ * 0.5, dz);
+    const tail = A.tail ? smooth(A.tail.z0 * 0.92, A.tail.z0 * 1.15, dz) : 0, tip = A.tail ? smooth(A.tail.z0, A.tail.z1, dz) : 0;
+    w.Head = (1 - leg) * head; w.Spine = (1 - leg) * (1 - head) * chest; w.Hips = (1 - leg) * (1 - head) * (1 - chest) * (1 - tail);
+    if (tail) { w.Tail1 = (1 - leg) * tail * (1 - tip); w.Tail2 = (1 - leg) * tail * tip; }
+    return w;
+  }
   if (A.legs) {
-    const leg = 1 - smooth(A.legTop - H * 0.05, A.legTop + H * 0.03, y);
+    let leg = 1 - smooth(A.legTop - H * 0.05, A.legTop + H * 0.03, y);
+    // (Legs found one by one do not take what stands beside them along: a tail, a hem.)
+    // (Nor do the rest: a bird's tail feathers reach down behind the legs, and went with every stride.)
+    if (leg > 0 && A.tail && !A.quad) leg *= smooth(Math.min(A.tail.z0 * 1.25, -A.legX - H * 0.16), Math.min(A.tail.z0, -A.legX - H * 0.08), dz);
+    if (leg > 0 && A.legR) leg *= 1 - smooth(1.05, 1.5, Math.hypot(Math.abs(dx) - A.legX, dz - (A.quad ? (dz > A.midZ ? A.frontZ : A.backZ) : A.legZ)) / (A.legR * (y < A.y0 + H * 0.08 ? 1.5 : 1)));
     if (leg > 0) {
       const side = smooth(-A.legX * 0.25, A.legX * 0.25, dx);
       const knee = A.y0 + (A.legTop - A.y0) * 0.5, low = 1 - smooth(knee - H * 0.04, knee + H * 0.04, y);
-      const front = A.quad ? smooth(A.backZ * 0.15, A.frontZ * 0.15, dz) : 0;
+      const part = (A.frontZ - A.backZ) * 0.08, front = A.quad ? smooth(A.midZ - part, A.midZ + part, dz) : 0;
       const parts = A.quad ? [['', 1 - front], ['F', front]] : [['', 1]];
       for (const [fk, fw] of parts) {
         if (fw <= 0) continue;
         for (const [sk, sw] of [['L', side], ['R', 1 - side]]) {
           const v = leg * fw * sw;
           if (v <= 0) continue;
-          const up = fk ? `${sk}Arm` : `${sk}Thigh`, dn = fk ? `${sk}ForeArm` : `${sk}Leg`;
-          w[up] = (w[up] ?? 0) + v * (1 - low); w[dn] = (w[dn] ?? 0) + v * low;
+          const up = fk ? `${sk}Arm` : `${sk}Thigh`, dn = fk ? `${sk}ForeArm` : `${sk}Leg`, ft = fk ? `${sk}Hand` : `${sk}Foot`, foot = footOf(A, y);
+          w[up] = (w[up] ?? 0) + v * (1 - low); w[dn] = (w[dn] ?? 0) + v * low * (1 - foot); if (foot) w[ft] = (w[ft] ?? 0) + v * low * foot;
         }
       }
       rest -= leg;
@@ -169,7 +258,7 @@ function weightsAt(A, x, y, z) {
     }
   }
   if (A.tail && rest > 0) {
-    const t = smooth(A.tail.z0 * 0.9, A.tail.z0 * 1.2, dz) * smooth(A.y0 + A.H * 0.05, A.y0 + A.H * 0.2, y);
+    const t = smooth(-A.tail.z0 * 0.9, -A.tail.z0 * 1.2, -dz) * (A.quad ? smooth(A.y0 + A.H * 0.05, A.y0 + A.H * 0.2, y) : 1);
     const v = t * rest;
     if (v > 0) {
       const mid = (A.tail.z0 + A.tail.z1) / 2, far = smooth(mid * 0.85, mid * 1.15, dz);
@@ -233,7 +322,7 @@ function serpentNames(N) {
   return Array.from({ length: N }, (_, i) => (i === 0 ? 'Head' : i === 1 ? 'Neck' : i < mid ? `Spine${mid - i}` : i === mid ? 'Hips' : `Tail${i - mid}`));
 }
 
-export function autoRig(scene, flying, forceQuad = false) {
+export function autoRig(scene, flying, forceQuad = false, legs = null, arms = true) {
   scene.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(scene.matrixWorld).invert();
   const meshes = [];
@@ -270,7 +359,7 @@ export function autoRig(scene, flying, forceQuad = false) {
       sample.push(a.x + (b.x - a.x) * u + (c.x - a.x) * v, a.y + (b.y - a.y) * u + (c.y - a.y) * v, a.z + (b.z - a.z) * u + (c.z - a.z) * v);
     }
   });
-  let A = analyse(sample, flying, forceQuad);
+  let A = legs?.back != null ? planned(sample, legs) : analyse(sample, flying, forceQuad, legs, arms);
   if (!A.legs) {
     // The eyes (by material name) mark the head end of a long body.
     const e = new THREE.Vector3(); let ne = 0;
@@ -298,18 +387,25 @@ export function autoRig(scene, flying, forceQuad = false) {
     for (let i = mid + 1; i < N; i++) add(names[i], names[i - 1], J[i].x, J[i].y, J[i].z);
   } else {
   const { cx, cz, H } = A, chestY = A.legTop + (A.neckY - A.legTop) * 0.6;
-  add('Hips', null, cx, A.legTop, cz);
-  add('Spine', 'Hips', cx, chestY, cz);
-  add('Head', 'Spine', cx, A.neckY, cz);
+  if (A.plan) {
+    add('Hips', null, cx, A.neckY, cz + A.backZ * 0.6); add('Spine', 'Hips', cx, A.neckY, cz + A.frontZ * 0.5); add('Head', 'Spine', cx, A.neckY, cz + A.headZ);
+  } else {
+    add('Hips', null, cx, A.legTop, cz);
+    add('Spine', 'Hips', cx, chestY, cz);
+    add('Head', 'Spine', cx, A.neckY, cz);
+  }
   if (A.legs) {
-    const knee = A.y0 + (A.legTop - A.y0) * 0.5;
+    const knee = A.y0 + (A.legTop - A.y0) * 0.5, ankle = ankleOf(A);
     for (const s of ['L', 'R']) {
       const x = cx + (s === 'L' ? 1 : -1) * A.legX;
-      add(`${s}Thigh`, 'Hips', x, A.legTop, cz + (A.quad ? A.backZ : 0));
-      add(`${s}Leg`, `${s}Thigh`, x, knee, cz + (A.quad ? A.backZ : 0));
+      const z = cz + (A.quad ? A.backZ : A.legZ ?? 0);
+      add(`${s}Thigh`, 'Hips', x, A.legTop, z);
+      add(`${s}Leg`, `${s}Thigh`, x, knee, z);
+      if (ankle !== null) add(`${s}Foot`, `${s}Leg`, x, ankle, z);
       if (A.quad) {
         add(`${s}Arm`, 'Spine', x, A.legTop, cz + A.frontZ);
         add(`${s}ForeArm`, `${s}Arm`, x, knee, cz + A.frontZ);
+        if (ankle !== null) add(`${s}Hand`, `${s}ForeArm`, x, ankle, cz + A.frontZ);
       }
     }
   }

@@ -4,14 +4,14 @@ import { startLab } from './animlab.js';
 import { applyGrowth, autoDepthChart } from './ratings.js';
 import { createGame, manualSub, simUntil } from './engine.js';
 import { worldSpots } from './live.js';
-import { cry, initAudio, ui } from './audio.js';
+import { crowdRest, cry, initAudio, ui } from './audio.js';
 import { applySound, clickSound, soundButtonHtml, soundInput, soundTest, syncMusic, toggleMute } from './screens/sound.js';
 import { cameraDefaults } from './camera3d.js';
 import * as LG from './league.js';
-import { S, clearTimers, deleteSlot, loadPrefs, loadSaved, migrateStorage, reduceMotion, save, savePrefs, snapshot, timers } from './state.js';
+import { S, clearTimers, deleteSlot, dropGame, loadPrefs, loadSaved, migrateStorage, ownGame, reduceMotion, save, savePrefs, snapshot, timers } from './state.js';
 import { download, esc, teamBadge, teamMark, user } from './ui.js';
 import { afterHomeRender, homeAct, homeKey, homeLaunch, importSave, initHome, loadSnapshot, renderHome } from './screens/home.js';
-import { boardRowsHtml, detailHtml, draftSkip, draftSwap, draftTick, moveQueue, queueTop, renderDraft, renderGrades, toggleQueue, userDraft } from './screens/draft.js';
+import { boardRowsHtml, draftSkip, draftSwap, draftTick, moveQueue, queueTop, renderDraft, renderGrades, showPicked, toggleQueue, userDraft } from './screens/draft.js';
 import { depthClick, renderDepth } from './screens/depth.js';
 import { finishLeagueGame, recapText, renderResult, renderSeason, simPlayoffOthers } from './screens/season.js';
 import { renderOffseason } from './screens/offseason.js';
@@ -26,10 +26,13 @@ import * as TR from './trades.js';
 import * as FA from './freeagency.js';
 import { autoAdvance, doCall, renderGame, setDifficulty, setMode, startGame, toggleTakeOver, userSide, userTimeout } from './screens/game.js';
 import { applyDifficulty } from './difficulty.js';
-import { L3, clearInput, closeHelp, doSnap, ensureStage, fitStage, mountStage, onKey, presnapAct, recall, resetBetweenGames, setCamera, setDebug, stage, startReplay, syncOverlays, toggleDetails, userChallenge } from './screens/live3d.js';
+import { L3, clearInput, closeHelp, doSnap, ensureStage, fitStage, mountStage, onKey, presnapAct, recall, resetBetweenGames, setCamera, setDebug, settleCall, stage, startReplay, stopReplay, syncOverlays, toggleDetails, userChallenge } from './screens/live3d.js';
 import { renderLobby } from './screens/lobby.js';
+import { initBack, trackPlace } from './screens/back.js';
 import { bindUI, create as netCreate, join as netJoin, joinFromHash, leave as netLeave, roomLink, seek as netSeek, send as netSend, setName as netSetName } from './net.js';
 import { openFilm } from './screens/film.js';
+import { boothHush } from './screens/booth.js';
+import { webglAvailable } from './field3d.js';
 import { csBack, csBook, csMove, csOpen } from './screens/callsheet.js';
 import { beginTutorial, endTutorial, restartTutorial, skipExercise } from './screens/tutorial.js';
 
@@ -37,6 +40,13 @@ const app = document.getElementById('app');
 
 export function setScreen(screen) {
   const changed = S.screen !== screen;
+  // (Leaving while the booth looks at the last play: it is decided now.)
+  if (changed && S.screen === 'game') { settleCall(); boothHush(); crowdRest(); }
+  // A game comes back with nothing open over it, and the season page comes with its own game.
+  if (changed && screen === 'game') S.menuOpen = S.detailsOpen = false;
+  if (changed && screen === 'season' && ownGame()) resetBetweenGames();
+  if (changed && screen === 'home' && !S.game && !S.online && findQuick()) resetBetweenGames();
+  if (changed) { S.depthSel = S.depthBench = null; S.soundOpen = false; }
   S.screen = screen;
   clearTimers();
   save();
@@ -69,9 +79,42 @@ export function quickGame({ twoPlayer = false, spectate = false, tutorial = fals
   const meta = { quick: true, userTeamId: a.id, twoPlayer };
   if (spectate) meta.spectate = true;
   // The practice field (tutorial.js): you play every snap yourself.
-  if (tutorial) { meta.tutorial = true; S.coach = false; S.watch = false; S.spectate = false; beginTutorial(); } else endTutorial();
+  // (It needs the field: without 3D it is a quick game.)
+  if (tutorial && webglAvailable()) { meta.tutorial = true; S.coach = false; S.watch = false; S.spectate = false; beginTutorial(); } else endTutorial();
   startGame(game, meta);
 }
+
+// Back to the home screen (with a panel open, when the Back button returns to one).
+export function goHome(panel = null) {
+  S.menuPanel = panel; S.menuMore = null; S.menuSel = panel;
+  if (S.online) netLeave({ keepScreen: true });
+  if (S.screen === 'game') settleCall();
+  if (S.game?.final && S.gameMeta?.quick) { keepQuick(); dropGame(); }
+  setScreen('home');
+}
+
+// A quick game is not a save: it waits in the tab itself, so a reload, a wrong Back, a look at the
+// franchise or some practice does not lose it. The home screen offers the way back into it.
+const QUICK_KEY = 'pokeball.quick';
+function keepQuick() {
+  try {
+    const M = S.gameMeta;
+    // (With a franchise, practice or an online game on, the one that waits goes on waiting.)
+    if (!S.game || !M?.quick || M.online || M.tutorial) return;
+    if (!S.game.final && !S.streamer) sessionStorage.setItem(QUICK_KEY, JSON.stringify({ game: S.game, gameMeta: M }));
+    else sessionStorage.removeItem(QUICK_KEY);
+  } catch { /* storage blocked or full: the game lives as long as the page */ }
+}
+function findQuick() {
+  try {
+    const q = JSON.parse(sessionStorage.getItem(QUICK_KEY) || 'null');
+    if (!q?.game || !q.gameMeta?.quick) return false;
+    S.game = LG.replaceRetiredInGame(q.game); S.gameMeta = q.gameMeta;
+    return true;
+  } catch { return false; /* nothing to bring back */ }
+}
+// Another game takes its place: it waits.
+export function parkQuick() { if (S.gameMeta?.quick) { keepQuick(); S.game = null; S.gameMeta = null; } }
 
 // ---------- top bar ----------
 function renderTop() {
@@ -81,31 +124,40 @@ function renderTop() {
     if (L.phase === 'draft') items.push(['draft', 'Draft room']);
     else if (L.phase === 'offseason') items.push(['offseason', 'Offseason'], ['season', 'Last season']);
     else if (L.phase === 'freeagency') items.push(['freeagency', 'Free agency']);
-    else items.push(['grades', 'Draft grades'], ['depth', 'Depth chart'], ['season', 'Season'], ['trades', 'Trade desk']);
-    items.push(['records', 'Records'], ['kit', 'Franchise']);
+    else if (L.phase === 'grades') items.push(['grades', 'Draft grades'], ['depth', 'Depth chart'], ['season', 'Season'], ['trades', 'Trade desk']);
+    else items.push(['season', 'Season'], ['depth', 'Depth chart'], ['trades', 'Trade desk'], ['grades', 'Draft grades']);
+    items.push(['records', 'Records'], ['kit', 'Kit']);
   }
   if (S.game && !S.game.final) items.push(['game', 'Live game']);
   const me = L && user();
   return `<header class="top">
-    <button class="brand" data-act="home" aria-label="Home"><span class="ball" aria-hidden="true"></span>PokeBall</button>
+    <button class="brand" data-act="home" aria-label="Home"><span class="ball" aria-hidden="true"></span><span class="brand-word">PokeBall</span></button>
     <nav>${items.map(([k, label]) => `<button class="nav ${S.screen === k ? 'on' : ''}" data-act="go" data-to="${k}">${label}</button>`).join('')}</nav>
     ${me ? `<span class="top-team">${teamMark(me, 38, 'top-crest')}<span><b>${esc(me.name)}</b><small>Season ${L.season ?? 1}</small></span></span>` : ''}
-    ${S.online && S.net?.code ? `<span class="top-team"><b>#${S.net.mode === 'league' ? 'online' : 'play'}=${esc(S.net.code)}</b><small id="net-ping">${S.netDown ? 'reconnecting…' : S.net.ping != null ? `${S.net.ping} ms` : '…'}</small></span>` : ''}
+    ${S.online && S.net?.code ? `<span class="top-team top-room"><b>Room ${esc(S.net.code)}</b><small id="net-ping">${S.netDown ? 'reconnecting…' : S.net.ping != null ? `${S.net.ping} ms` : '…'}</small></span>` : ''}
     ${soundButtonHtml()}
   </header>`;
 }
+
+const myPlayoffGame = (L, me) => L.playoffs.games.find((g) => g.home === me.id || g.away === me.id);
+
 
 // ---------- events ----------
 // Into a game or a franchise from the main menu: a short cut first (see homeLaunch).
 const launch = (fn) => (S.screen === 'home' ? homeLaunch(fn) : fn());
 function onClick(e) {
   const el = e.target.closest('[data-act]');
+  // A click anywhere else closes the sound panel (on the field too). It is taken out where it stands:
+  // the page drawn anew in the middle of the click would swallow it (a box ticked, a list opened).
+  if (S.soundOpen && !e.target.closest('.sndwrap')) {
+    S.soundOpen = false;
+    document.querySelector('.sndpop')?.remove();
+    document.getElementById('sndbtn')?.setAttribute('aria-expanded', 'false');
+  }
   if (!el || el.disabled) return;
   const act = el.dataset.act;
   const L = S.league;
   clickSound(act);
-  // A click anywhere else closes the sound panel.
-  if (S.soundOpen && act !== 'sound' && act !== 'sndtest' && !el.closest('.sndpop')) S.soundOpen = false;
   if (homeAct(act, el)) return;
   switch (act) {
     case 'onlinequick': netCreate('quick', { name: 'Home' }); break;
@@ -127,19 +179,18 @@ function onClick(e) {
     case 'claimteam': netSend({ t: 'claim', team: Number(el.dataset.team) }); break;
     case 'sound': S.soundOpen = !S.soundOpen; if (S.soundOpen) S.menuOpen = false; render(); break;
     case 'sndtest': soundTest(); break;
-    case 'skip': S.skipOpen = !S.skipOpen; render(); break;
     case 'kit': case 'kitchant': kitAct(act, el); break;
     // A quick game in progress stays open: the home screen and the top bar take you back to it.
     // Home leaves an online room (Rejoin on the home screen, or the room's link, takes the seat back).
-    case 'home': S.menuPanel = null; S.menuMore = null; if (S.online) netLeave({ keepScreen: true }); if (S.game?.final && S.gameMeta?.quick) { S.game = null; S.gameMeta = null; } setScreen('home'); break;
+    case 'home': goHome(); break;
     case 'go': setScreen(el.dataset.to); break;
     case 'continue': {
       const n = Number(el.dataset.slot ?? S.slot);
       const saved = loadSaved(n);
       if (!saved?.league) break;
       launch(() => {
-        // Leaving the home screen saved the league in memory; drop any quick game and switch.
-        if (S.gameMeta?.quick) { S.game = null; S.gameMeta = null; }
+        // Leaving the home screen saved the league in memory; put any quick game aside and switch.
+        parkQuick();
         S.slot = n; S.confirmDelete = null; S.menuPanel = null;
         loadSnapshot(saved);
       });
@@ -149,7 +200,7 @@ function onClick(e) {
     case 'slotgo': {
       const n = Number(el.dataset.slot), saved = loadSaved(n), to = el.dataset.to;
       if (!saved?.league) break;
-      if (S.gameMeta?.quick) { S.game = null; S.gameMeta = null; }
+      parkQuick();
       S.slot = n; S.confirmDelete = null; S.menuPanel = null; S.menuMore = null;
       loadSnapshot(saved);
       if (to && to !== S.screen && S.screen !== 'game') setScreen(to);
@@ -222,7 +273,7 @@ function onClick(e) {
     case 'tutskip': skipExercise(); break;
     case 'tutrestart': restartTutorial(); break;
     case 'tutquick': endTutorial(); launch(() => quickGame()); break;
-    case 'tutexit': endTutorial(); S.game = null; S.gameMeta = null; S.menuPanel = null; setScreen('home'); break;
+    case 'tutexit': endTutorial(); resetBetweenGames(); dropGame(); S.menuPanel = null; setScreen('home'); break;
     case 'quick2': launch(() => quickGame({ twoPlayer: true })); break;
     case 'watchgame': launch(() => quickGame({ spectate: true })); break;
     case 'takeover': toggleTakeOver(); break;
@@ -230,15 +281,14 @@ function onClick(e) {
     case 'select': {
       if (e.target.closest('[data-act="draftbtn"]')) return;
       S.draft.sel = Number(el.dataset.id);
-      const card = document.getElementById('detail');
-      card.innerHTML = detailHtml();
-      document.querySelectorAll('#board-body tr.sel').forEach((r) => r.classList.remove('sel'));
-      document.querySelector(`#board-body tr[data-id="${S.draft.sel}"]`)?.classList.add('sel');
-      // Bring the card out from under the sticky top bar (scroll-margin-top keeps it clear).
-      const bar = document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0;
-      if (card.getBoundingClientRect().top < bar) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      showPicked();
+      // Bring the card out from under the sticky top bar (scroll-margin-top keeps it clear). On a
+      // phone it is further down the page and the bar at the bottom says who is picked.
+      const card = document.getElementById('detail'), top = document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0;
+      if (card.getBoundingClientRect().top < top) card.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
       break;
     }
+    case 'draftinfo': document.getElementById('detail')?.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' }); break;
     case 'draftbtn': { const id = Number(el.dataset.id); const n = L?.pickIndex; userDraft(id, null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
     case 'draftsel': { const id = S.draft.sel, n = L?.pickIndex; userDraft(id, document.getElementById('d-slot')?.value ?? null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
     case 'sort': S.draft.sort = el.dataset.key; render(); break;
@@ -254,11 +304,13 @@ function onClick(e) {
     case 'autodepth': {
       const me = user();
       const { lineup, bench } = autoDepthChart(me.roster);
-      me.lineup = lineup; me.bench = bench; S.depthSel = null; save(); render();
+      me.lineup = lineup; me.bench = bench; S.depthSel = S.depthBench = null; save(); render();
       break;
     }
     case 'playweek': case 'simweek': {
       if (S.online) { netSend({ t: act === 'playweek' ? 'readygame' : 'sim' }); break; }
+      // (This week's game was played to the end and left on its final card.)
+      if (S.game?.final && S.gameMeta && !S.gameMeta.quick) { finishLeagueGame(); break; }
       // The league game already under way: resume it, or sim the rest of it from the score it is at.
       if (S.game && !S.game.final && S.gameMeta && !S.gameMeta.quick) {
         if (act === 'playweek') { setScreen('game'); break; }
@@ -268,7 +320,7 @@ function onClick(e) {
       }
       const me = user();
       const playoff = L.phase === 'playoffs';
-      const gm = playoff ? L.playoffs.games.find((g) => g.home === me.id || g.away === me.id) : LG.userGame(L);
+      const gm = playoff ? myPlayoffGame(L, me) : LG.userGame(L);
       if (!gm) { // eliminated: sim the round
         simPlayoffOthers(L, -1); LG.advancePlayoffs(L); save(); render(); break;
       }
@@ -279,11 +331,23 @@ function onClick(e) {
       else startGame(game, meta);
       break;
     }
+    // Out of the playoffs, or resting on a bye: the round's last game played on the field, with
+    // the AI calling and playing both sides.
+    case 'watchround': {
+      if (S.game?.final && S.gameMeta && !S.gameMeta.quick) { finishLeagueGame(); break; }
+      const busy = S.game && !S.gameMeta?.quick;
+      const gm = L?.phase === 'playoffs' && !S.online && !busy && !myPlayoffGame(L, user()) ? L.playoffs.games[L.playoffs.games.length - 1] : null;
+      if (!gm) break;
+      startGame(LG.startLeagueGame(L, gm.home, gm.away, true, true), { playoff: true, userTeamId: gm.home, spectate: true });
+      delete S.game.diff;  // (nobody's game, so no difficulty)
+      break;
+    }
     case 'simseason': {
       // Sim every week left in the regular season, then show the playoff picture.
-      if (L?.phase !== 'season' || (S.game && !S.game.final && !S.gameMeta?.quick)) break;
+      if (S.game?.final && S.gameMeta && !S.gameMeta.quick) finishLeagueGame({ go: false });
+      if (L?.phase !== 'season' || (S.game && !S.game.final && !S.gameMeta?.quick)) { render(); break; }
       const me = user();
-      if (S.gameMeta?.quick) { S.game = null; S.gameMeta = null; }
+      parkQuick();
       while (L.phase === 'season') {
         const gm = LG.userGame(L);
         if (!gm) { LG.simWeekOthers(L, me.id); LG.advanceWeek(L); continue; }
@@ -326,11 +390,15 @@ function onClick(e) {
     case 'quality': S.quality = el.dataset.q; stage?.setQuality(S.quality); savePrefs(); render(); break;
     case 'details': toggleDetails(); break;
     case 'sim': {
+      // (A review settles first, or its end would bring back the game as it was before the play.)
+      if (L3.replay) stopReplay();
       const g = S.game;
       if (!g || S.busy || (L3.lp && L3.lp.phase !== 'pre')) return;
       L3.lp = null; S.p2Call = null;
       clearTimeout(timers.auto);
       simUntil(g, el.dataset.stop);
+      // (The menu lies over the final card's score.)
+      if (g.final) S.menuOpen = false;
       save(); render(); autoAdvance();
       break;
     }
@@ -344,11 +412,13 @@ function onInput(e) {
   if (t.type === 'range' && t.id?.startsWith('snd-')) { soundInput(t); return; }
   if (t.id === 'k-word') { kitInput(t); return; }
   if (t.id === 'fa-amount') {
-    S.faAmount = Math.round(Number(t.value));
-    const pos = t.selectionStart;
+    const typed = t.value;
+    S.faAmount = Math.round(Number(typed));
     render();
+    // The page is new, and the box with it: what was typed goes back in as it was, with the caret
+    // behind it (a number box takes no caret; writing its value puts it at the end).
     const el = document.getElementById('fa-amount');
-    try { el?.setSelectionRange(pos, pos); } catch { /* number inputs have no selection */ }
+    if (el) { el.value = ''; el.value = typed; }
   }
   if (t.id === 'd-search') { S.draft.search = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
   if (t.id?.startsWith('cal-')) {
@@ -370,6 +440,7 @@ function onChange(e) {
   if (t.id === 'd-type') { S.draft.type = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
   if (t.id === 'd-gen') { S.draft.gen = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
   if (t.id === 'd-rate') { S.draft.rate = t.value; render(); }
+  if (t.id === 'd-sort') { S.draft.sort = t.value; render(); }
   if (t.id === 'd-needs') { S.draft.needs = t.checked; render(); }
   if (t.id === 'd-qauto') { S.draft.queueAuto = t.checked; render(); if (t.checked) draftTick(); }
   if (t.name === 'teams' && t.form?.id === 'setup-form') {
@@ -385,6 +456,7 @@ function onChange(e) {
   if (t.id === 'g-wx') { S.weatherFx = t.checked; stage?.setWeatherFx(S.weatherFx); savePrefs(); }
   if (t.id === 'g-names') { S.names = t.checked; if (stage) stage.showNames = S.names; savePrefs(); }
   if (t.id === 'g-pips') { S.pips = t.checked; if (stage) stage.showPips = S.pips; savePrefs(); }
+  if (t.id === 'g-keys') { S.keyStrip = t.checked; savePrefs(); }
   if (t.id === 'g-debug') setDebug(t.checked);
   if (t.id === 'import-file' && t.files?.[0]) { const n = importSlot(); t.files[0].text().then((text) => importSave(text, n)); }
   if (t.dataset?.cut) {
@@ -416,6 +488,7 @@ function onSubmit(e) {
   S.league = LG.createLeague({ teamName: S.setup.name, abbr: S.setup.abbr, rounds: S.setup.rounds, legendaries: S.setup.legendaries,
     typeCap: S.setup.typeCap, scheme: S.setup.scheme, numTeams: S.setup.teams, userPick: S.setup.pick ?? null, seed: Math.floor(Math.random() * 2 ** 31), ...(S.setup.color ? { userColor: S.setup.color } : {}) });
   if (S.setup.kit) S.league.teams[0].kit = cleanKit(S.setup.kit, S.league.teams[0]);
+  parkQuick();
   S.game = null; S.gameMeta = null; S.desk = null;
   S.draft = { search: '', type: '', rate: 'fit', sort: 'fit', sel: null, clock: 60, autoAll: false, needs: false, queueAuto: false };
   setScreen('draft');
@@ -444,39 +517,56 @@ export function render() {
   }
   const y = window.scrollY;
   const boardScroll = document.querySelector('.board .tablewrap')?.scrollTop;
+  const panelScroll = app.querySelector('.gpanel')?.scrollTop ?? 0;
   const focusId = document.activeElement?.id;
+  // A button pressed with the keyboard or a pad (not the mouse) keeps the focus through the
+  // re-render it caused, by what it does.
+  const pressed = !focusId && document.activeElement?.matches?.('[data-act]:focus-visible') ? `button${Object.entries(document.activeElement.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join('')}` : null;
   // A box being typed in keeps its text and caret through a re-render (an online pick, a ping).
   const typing = document.activeElement?.tagName === 'INPUT' && /^(text|search)$/.test(document.activeElement.type) ? document.activeElement : null;
   const caret = typing && { v: typing.value, a: typing.selectionStart, b: typing.selectionEnd };
+  // The panel open on the home screen stays where it was scrolled to.
+  const panelAt = { k: document.getElementById('mm')?.dataset.panel, y: document.querySelector('.mm-panel')?.scrollTop };
   // The franchise's colors theme every screen: the top bar's stripe, the panels' edge, the active tab.
-  const team = user() ?? { color: S.setup.color || '#e5402b', kit: S.setup.kit, name: S.setup.name, abbr: S.setup.abbr };
+  const team = user() ?? { color: S.setup.color || '#d81e2c', kit: S.setup.kit, name: S.setup.name, abbr: S.setup.abbr };
   const kit = kitOf(team), root = document.documentElement.style;
   root.setProperty('--me', kit.color); root.setProperty('--me2', kit.color2); root.setProperty('--me-ink', inkOn(kit.color));
   // A new screen slides in; a re-render of the same screen (a draft pick, a toggle) does not.
   const enter = S.screen !== lastScreen && S.screen !== 'game';
   lastScreen = S.screen;
-  const menu = body.startsWith('<section class="mm');
-  app.innerHTML = (menu ? '' : renderTop()) + `<main class="scr-${menu ? 'home' : S.screen}${enter ? ' enter' : ''}">${body}</main>`;
-  document.body.classList.toggle('g3d-on', S.screen === 'game' && !!stage);
+  const menu = body.startsWith('<section class="mm'), field = S.screen === 'game' && !!stage;
+  // (The 3D game fills the window: its own corner has the sound button and the way back.)
+  app.innerHTML = (menu || field ? '' : renderTop()) + `<main class="scr-${menu ? 'home' : S.screen}${enter ? ' enter' : ''}">${body}</main>`;
+  document.body.classList.toggle('g3d-on', field);
   document.body.classList.toggle('mm-on', menu);
+  if (panelAt.y && document.getElementById('mm')?.dataset.panel === panelAt.k) document.querySelector('.mm-panel').scrollTop = panelAt.y;
   afterHomeRender();
+  // The screen may have put the focus where it belongs already (into a panel it just opened).
+  const placed = document.activeElement && document.activeElement !== document.body;
   syncMusic();
   if (S.screen === 'game') mountStage();
   if (S.screen === 'kit') drawKitPreview();
   if (S.screen === 'draft') document.documentElement.style.setProperty('--top-h', `${document.querySelector('.top')?.offsetHeight ?? 0}px`);
   if (S.screen === 'draft' && boardScroll != null) { const b = document.querySelector('.board .tablewrap'); if (b) b.scrollTop = boardScroll; }
-  if (focusId) {
+  // A panel that slides in (the game menu, the box score) takes the focus, so Tab starts in it.
+  // (One that was open already keeps its place.)
+  if (panelScroll) { const same = app.querySelector('.gpanel:not(.fresh)'); if (same) same.scrollTop = panelScroll; }
+  const panel = app.querySelector('.gpanel.fresh');
+  if (panel) panel.focus({ preventScroll: true });
+  else if (placed) { /* keep it */ }
+  else if (focusId) {
     const el = document.getElementById(focusId);
     el?.focus({ preventScroll: true });
     if (el && caret) { el.value = caret.v; try { el.setSelectionRange(caret.a, caret.b); } catch { /* not a text box */ } }
-  }
-  // On a narrow screen the call sheet's tab row scrolls: keep the open tab in view.
-  const tab = document.querySelector('.cs-tab.on'), row = tab?.parentElement;
+  } else if (pressed) app.querySelector(pressed)?.focus({ preventScroll: true });
+  // On a narrow screen the navigation scrolls in one row: keep the open screen's tab in view.
+  const tab = document.querySelector('.top .nav.on'), row = tab?.parentElement;
   if (row && row.scrollWidth > row.clientWidth) {
     const t = tab.getBoundingClientRect(), r = row.getBoundingClientRect();
     if (t.left < r.left || t.right > r.right) row.scrollLeft += t.left - r.left - 8;
   }
   window.scrollTo(0, y);
+  trackPlace();
 }
 
 function start(data) {
@@ -504,6 +594,8 @@ function start(data) {
   window.addEventListener('keydown', (e) => {
     // U mutes and unmutes the game on any screen.
     if (e.code === 'KeyU' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, select, textarea')) { e.preventDefault(); toggleMute(); if (S.screen === 'home') render(); return; }
+    // Escape closes the sound panel first, and does nothing else then.
+    if (e.code === 'Escape' && S.soundOpen && !S.helpOpen) { e.preventDefault(); S.soundOpen = false; render(); return; }
     if (homeKey(e)) return;
     onKey(e, true);
   });
@@ -513,8 +605,12 @@ function start(data) {
   initHome();
   if (S.shareIn) S.screen = 'home';
   if (S.streamer && !S.shareIn) { quickGame({ spectate: true }); return; }
+  if (!S.game) findQuick();
+  window.addEventListener('pagehide', keepQuick);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keepQuick(); });
   joinFromHash();
   render();
+  initBack();
   if (S.screen === 'draft') draftTick();
   if (S.screen === 'game') autoAdvance();
   window.claude?.hot?.snapshot?.(() => ({ state: { league: S.league, game: S.game, gameMeta: S.gameMeta, screen: S.screen } }));
@@ -536,7 +632,7 @@ function setupFromForm() {
   if (S.setup.pick != null) S.setup.pick = Math.max(0, Math.min(S.setup.teams - 1, S.setup.pick));
 }
 bindUI({
-  render, setScreen,
+  render, setScreen, park: parkQuick,
   // A league game against the AI: played here like an offline game; its final goes to the server.
   startLocal(msg, saved) {
     startGame(saved || msg.g, { online: true, local: true, league: true, quick: true, key: msg.key, playoff: !!msg.meta?.playoff, userTeamId: msg.team });

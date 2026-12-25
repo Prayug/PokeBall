@@ -18,7 +18,7 @@ import { DEF_PLAYS, OFF_PLAYS, fgDistance } from './engine.js';
 import { POWER_OF } from './powers.js';
 import { TIMES, venueOf } from './kits.js';
 import { bestMatchup } from './types.js';
-import { playerToWatch } from './broadcast.js';
+import { flagText, playerToWatch } from './broadcast.js';
 
 export const CREW = {
   pbp: { name: 'Mack Rivers', role: 'Play-by-play' },
@@ -123,7 +123,7 @@ function finish(B, g, lines) {
 function scoreLine(g) {
   const [h, a] = g.score;
   const H = g.teams[0], A = g.teams[1];
-  if (h === a) return h === 0 ? 'still scoreless' : `tied at ${h}`;
+  if (h === a) return h === 0 ? 'Still scoreless' : `Tied at ${h}`;
   const [w, l, W] = h > a ? [h, a, H] : [a, h, A];
   return `${W.name} ${w}, ${(W === H ? A : H).name} ${l}`;
 }
@@ -454,6 +454,9 @@ export function tension(lp) {
 }
 
 // ---------- after the whistle ----------
+// Whether two entries of the game's record are one: online a play's entry and the record come over
+// the wire side by side, the same entry in two objects (its number tells).
+export const sameEntry = (a, b) => a === b || (a?.n != null && a.n === b?.n);
 // The play went into the game as `e` (its log entry); `before` is the game at the snap; `lp` the
 // live play (null for a play resolved without the field). Mack wraps it in a line unless the live
 // calls said it all, and Dee speaks up when there is something worth saying.
@@ -468,7 +471,7 @@ export function afterLines(B, g, e, before = null, lp = null) {
 function afterRaw(B, g, e, before, lp) {
   if (!e) return [];
   const out = [];
-  const P = B.play?.lp === lp && lp ? B.play : null;
+  const P = lp && B.play?.lp === (lp.live ?? lp) ? B.play : null;
   const said = P?.said ?? new Set();
   B.play = null;
   const o = e.team ?? before?.poss ?? g.poss;
@@ -486,7 +489,7 @@ function afterRaw(B, g, e, before, lp) {
   if (e.kind === 'sub') return [];
   // Penalties: the referee's call, in his words.
   if (e.kind === 'penalty' || e.highlight === 'flag') {
-    const txt = (e.text ?? '').replace(/\s+/g, ' ').trim();
+    const txt = flagText(e.text).replace(/\s+/g, ' ').trim();
     out.push(pbp(txt || 'There is a flag on the play.', 1));
     if (colorOk && rnd(B) < 0.5) out.push(color(pick(B, 'flagc', ["You can't do that. That's a drive killer.", 'Mental mistake, and it costs them.', 'Discipline, Mack. That one hurts.']), 0));
     return out;
@@ -547,6 +550,18 @@ function afterRaw(B, g, e, before, lp) {
   if (td) {
     out.push(...scoreCall(B, g, e, before, scoredBy ?? o, kind === 'pass' ? 'pass' : 'run'));
     streak(B, scoredBy ?? o, 'score');
+    return out;
+  }
+  // (A touchdown the officials did not see: the booth has to, see review.js.)
+  if (lp?.ruledShort) {
+    out.push(pbp(pick(B, 'shrt', [`Is he in? They say ${nm(c)} is short of the goal line!`, 'That looked like a touchdown! They mark him down short.']), 3, 2));
+    out.push(color(pick(B, 'shrtc', ['He broke the plane, Mack. They have to look at that again.', 'I thought he was in. So does the booth: they are taking a look.']), 1, 1));
+    return out;
+  }
+  // (A half can run out on a play, and so can the game: the ball then changes hands without a stop.)
+  const over = before && [2, 4].includes(before.quarter) && (g.final || g.quarter !== before.quarter);
+  if (over && !/Turnover on downs/i.test(e.text ?? '')) {
+    out.push(pbp(c != null && yd ? `${nm(c)} ${yd > 0 ? `picks up ${say(yd)}` : 'goes down'} as time runs out.` : 'And time runs out.', 1));
     return out;
   }
   if ((changed && ['run', 'pass', 'sack', 'play', 'turnover'].includes(e.kind)) || /Turnover on downs/i.test(e.text ?? '')) {

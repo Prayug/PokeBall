@@ -12,14 +12,17 @@
 // Who reviews what, close to the NFL:
 //   - each side has one challenge a half; it needs a timeout to throw the flag, and a lost
 //     challenge costs that timeout (a won one keeps it)
-//   - the booth reviews every close call in the last two minutes of a half and in overtime,
-//     and close scoring plays and turnovers at any time; coaches can't challenge those
-//   - the challenge is open until the next snap
+//   - the booth puts right every score the officials missed or gave wrongly, at any time, and
+//     every close spot or fumble in the last two minutes of a half and in overtime; now and then
+//     it stops the game for a score or a takeaway that was called right. Coaches can't challenge
+//     what the booth has looked at, nor the goal line, which is always the booth's
+//   - a coach can challenge a close call that went against him, until the next snap
 import { addLog } from './engine.js';
 
 // How close a play must be for the officials to miss it, in yards, and how often they miss
-// the closest ones (falling to never at the edge of the window).
-export const REVIEW = { spotWindow: 0.3, goalWindow: 0.45, miss: 0.45, pileMiss: 0.3, fumbleClose: 0.4, fumbleMiss: 0.35 };
+// the closest ones (falling to never at the edge of the window). pileMiss is a score they lose
+// sight of in the pile, and drama how often the booth stops the game for a call that was right.
+export const REVIEW = { spotWindow: 0.3, goalWindow: 0.45, miss: 0.45, pileMiss: 0.08, fumbleClose: 0.4, fumbleMiss: 0.35, drama: 0.12 };
 
 // The same random draw for the same play every time (the game's seed and play number), kept off
 // the game's own random stream so a ruling never changes what happens next.
@@ -110,15 +113,25 @@ export function applyDeltas(g, deltas, sign = 1) {
   }
 }
 
-// Does the booth take this one (no coach's challenge needed or allowed)?
+// Does the booth take this one (no coach's challenge needed or allowed)? Always when a score was
+// missed or given wrongly, so a touchdown is never taken away and left at that. A review that can
+// only confirm the call is worth stopping the game for now and then, not after every second score.
 // pre is the game as it was before the play.
 export function boothReviews(ruling, pre) {
-  return !!ruling && (boothTime(pre) || ruling.scores || !!ruling.call.turnover);
+  if (!ruling) return false;
+  const big = ruling.kind === 'goal' || ruling.scores || !!ruling.call.turnover;
+  if (big) return ruling.wrong || draw(pre, 6) < REVIEW.drama;
+  return boothTime(pre);
 }
 
-// Can side ti throw the challenge flag on this play now?
+// Can side ti throw the challenge flag on this play now? Only at a close call that went against it:
+// on any other play the flag could do nothing but cost a timeout.
 export function canChallenge(g, rec, ti) {
   if (!rec || rec.done || g.final || g.playNo !== rec.playNo || rec.booth) return false;
+  if (rec.ruling?.against !== ti || rec.ruling.kind === 'goal') return false;
+  // (A ball called loose always was: the officials only ever miss one that came out. There is
+  // nothing in that for whoever lost it.)
+  if (rec.ruling.kind === 'fumble' && !rec.ruling.wrong) return false;
   g.challenges ??= [1, 1];
   return (g.challenges[ti] ?? 0) > 0 && (g.timeouts?.[ti] ?? 0) > 0;
 }
@@ -127,7 +140,7 @@ export function canChallenge(g, rec, ti) {
 // wrong is challenged most of the time, a close one that was right only now and then.
 export function aiWantsChallenge(g, rec, ti) {
   const R = rec?.ruling;
-  if (!R || R.against !== ti || !canChallenge(g, rec, ti)) return false;
+  if (!R || !canChallenge(g, rec, ti)) return false;
   return draw(g, 7) < (R.wrong ? 0.7 : 0.12);
 }
 

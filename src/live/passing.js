@@ -839,8 +839,10 @@ export function contest(lp, pWith, pWithout, R, a, d, where) {
   if (hit !== roll < pWithout) {
     const w = hit ? a : d, l = hit ? d : a;
     const se = hit ? R.aSE : R.dSE;
-    note(lp, 'type', se ? `${nm(w.id)}'s ${PLAYERS[w.id].types.join('/')} typing is super effective against ${nm(l.id)} ${where}`
-      : `${nm(l.id)}'s ${PLAYERS[l.id].types.join('/')} typing costs it ${where}`, w);
+    // (A pick that did not happen is told as one that was kept from happening.)
+    const pick = where === 'for the interception';
+    note(lp, 'type', se ? `${nm(w.id)}'s ${PLAYERS[w.id].types.join('/')} typing is super effective against ${nm(l.id)} ${pick && !hit ? 'and keeps the pass from being picked off' : where}`
+      : `${nm(l.id)}'s ${PLAYERS[l.id].types.join('/')} typing costs it ${pick ? (hit ? 'the ball' : 'the interception') : where}`, w);
     if (se) lp.typeWin = { winner: w, loser: l, where };
   }
   return hit;

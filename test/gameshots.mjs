@@ -21,12 +21,12 @@ await page.click('[data-panel="quick"]');
 await page.click('[data-act="quick"]');
 await page.waitForFunction(() => window.__pb?.stage && window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 120000 });
 await page.evaluate(() => { window.__pb.setMode('coach'); const R = window.__pb.RATES; R.falseStart = 0; R.offside = 0; });
-if (await page.$('#help-ov:not([hidden])')) await page.click('[data-act="helpok"]').catch(() => {});
+if (await page.$('#bc-open:not([hidden])')) await page.keyboard.press('Space');
 const shot = (n) => page.screenshot({ path: join(out, `${n}.png`) });
 const OFF = ['slant', 'inside_run', 'post', 'outside_run', 'curl'], DEF = ['base', 'cover2', 'pass_blitz', 'cover3'];
 const log = [];
 for (let n = 0; n < plays; n++) {
-  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 180000 });
+  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay, null, { timeout: 180000 });
   await page.waitForTimeout(1500);
   await shot(`${n}-0-select`);
   const st = await page.evaluate(() => { const g = window.__pb.S.game; return { phase: g.phase, poss: g.poss, down: g.down }; });
