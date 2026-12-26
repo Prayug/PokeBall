@@ -86,6 +86,7 @@ export function pileOn(lp, who, b) {
 // one). It is chosen here and not by the camera (Stage.orbitFor in field3d.js, which follows it), so
 // that whoever is in the way can step out of the picture. yaw: the swing, x and y: the way from
 // him to the lens.
+const VIEW_R = 10.5; // how far off the lens stands from a pile (SHOT_MIN in camera3d.js)
 export function pileView(lp, at, was = null) {
   const dir = lp.o === 0 ? 1 : -1, K = lp.kick, s = lp.user != null && !lp.p2 && lp.user === lp.d && !(K && !K.ko && !K.punt) ? -1 : 1;
   let best = null, bc = Infinity;
@@ -96,8 +97,10 @@ export function pileView(lp, at, was = null) {
     let cost = Math.abs(yaw) * 0.6 - 0.6 * Math.sign(yaw) * clamp((at.y * dir) / 10, -1, 1) - (was === yaw ? 1 : 0);
     if (by) { const ox = by.x - at.x, oy = by.y - at.y; if (ox * x + oy * y < -0.3 && Math.abs(ox * y - oy * x) < Math.max(0.5, at.r * 0.8)) cost += 1.8; }
     for (const p of lp.players) {
-      const ox = p.x - at.x, oy = p.y - at.y, along = ox * x + oy * y;
-      if (along < 0.6 || along > 13 || Math.abs(ox * y - oy * x) > p.r + 0.5) continue;
+      const ox = p.x - at.x, oy = p.y - at.y, along = ox * x + oy * y, lat = Math.abs(ox * y - oy * x), near = VIEW_R - along;
+      // (Off the line between the two, but so near the lens that his back fills a corner of the picture.)
+      if (p !== at && p !== by && near > 0.5 && near < 7 && lat - p.r < near * 0.72) cost += Math.min(1.8, (2.6 * p.h * p.r) / (near * near));
+      if (along < 0.6 || along > 13 || lat > p.r + 0.5) continue;
       cost += p.h / (1 + along * 0.12);
     }
     if (cost < bc) { bc = cost; best = { yaw, x, y }; }

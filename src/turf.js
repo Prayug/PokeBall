@@ -63,6 +63,19 @@ export class Turf {
     if (this.bits.length > MAX) this.bits.splice(0, this.bits.length - MAX);
   }
 
+  // Feet digging in at a sprint, or a body sliding on the grass: a few crumbs thrown up behind and a
+  // breath of dust. (vx, vz): the way it is going; n: how many crumbs.
+  scuff(at, vx, vz, n = 2) {
+    if (!this.ready) return;
+    const rnd = Math.random, l = Math.hypot(vx, vz) || 1, ux = vx / l, uz = vz / l;
+    for (let i = 0; i < n; i++) {
+      const w = (rnd() - 0.5) * 1.5, s = 0.035 + 0.04 * rnd(), v = 0.8 + 1.6 * rnd(), x = -ux + -uz * w, z = -uz + ux * w;
+      this.bits.push({ x: at.x - ux * 0.25 + (rnd() - 0.5) * 0.4, y: 0.05, z: at.z - uz * 0.25 + (rnd() - 0.5) * 0.4, vx: x * v, vy: 1.5 + 1.7 * rnd(), vz: z * v, drag: 0.4, fall: 10.7, t: 0, T: 0.7, a: 0.95, s0: s, s1: s, soft: 0, tint: CRUMB[i % 3] });
+    }
+    this.bits.push({ x: at.x - ux * 0.35, y: 0.1, z: at.z - uz * 0.35, vx: -ux * 0.5, vy: 0.3, vz: -uz * 0.5, drag: 2, fall: 0, t: 0, T: 0.5, a: 0.13 + 0.02 * n, s0: 0.3, s1: 0.75 + 0.1 * n, soft: 1, tint: DUST[n % 2] });
+    if (this.bits.length > MAX) this.bits.splice(0, this.bits.length - MAX);
+  }
+
   // Once a frame, with the time in seconds.
   step(t) {
     const dt = Math.min(0.05, Math.max(0, t - (this.last ?? t)));

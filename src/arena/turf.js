@@ -48,7 +48,7 @@ export function grassTexture(renderer) {
 // Where each piece sits on it, in pixels, and how many pixels it has to a yard.
 const PW = 1536, PH = 1920, EZ = PH / FIELD_W, EZ2 = 376, LOGO = [764, 6, 552, 55.2], NUM = [764, 566, 320, 128, 48.4];
 const FRAG = /* glsl */`
-  uniform sampler2D uGrass, uPaint, uBoards; uniform vec3 uTurfA, uTurfB, uDry, uInk, uTeamA, uTeamB; uniform vec4 uMowA, uMowB; uniform float uGlow, uWet, uSnow, uWear, uSpill, uBoardAt, uLines, uTime, uGain;
+  uniform sampler2D uGrass, uPaint, uBoards; uniform vec3 uTurfA, uTurfB, uDry, uInk, uTeamA, uTeamB; uniform vec4 uMowA, uMowB; uniform vec2 uDrift; uniform float uGlow, uWet, uSnow, uWear, uSpill, uBoardAt, uLines, uTime, uGain;
   float band(float d, float hw, float fw) { return max(0.0, min(d + 0.5 * fw, hw) - max(d - 0.5 * fw, -hw)) / fw; }
   // A painted line, never thinner than a third of a pixel, so the far ones stay lines.
   float stroke(float d, float hw, float fw) { return band(d, max(hw, min(fw, 1.1) * 0.36), fw); }
@@ -92,7 +92,7 @@ const TURF = /* glsl */`
     ink = max(ink, stroke(qz - 30.2, 0.05, fw.y) * step(abs(Q.x - 50.0), 30.0) * smoothstep(-0.2, 0.2, sin(Q.x * 3.14159)) * 0.75);
   }
   vec3 paint = uInk;
-  float cover = ink;
+  float cover = ink, swept = 0.0;
   // The painted sheet: the end zones, the crest, the numbers.
   { vec2 at = vec2(-1.0); float k = 0.0; bool number = false;
     if (field > 0.5) {
@@ -103,16 +103,27 @@ const TURF = /* glsl */`
         if (abs(q.x) < 3.25 && n > 0.5 && n < 9.5) { float side = (n < 5.0 ? -1.0 : 1.0) * s; if (abs(q.x) > 2.05) q.x = q.x * side > 0.0 ? -abs(q.x) : abs(q.x); n = min(n, 10.0 - n); number = true; k = ${NUM[4].toFixed(1)}; at = vec2(${NUM[0]}.0 + 160.0, ${NUM[1]}.0 + 64.0 + (n - 1.0) * 136.0) + q * k; }
       }
     }
-    if (k > 0.0) { vec2 z = vec2(${PW}.0, ${PH}.0); vec4 t = textureGrad(uPaint, at / z, dX * k / z, dY * k / z); if (number) { t.rgb = uInk; float s = clamp(1.6 / (length(dX) * k + 0.6), 0.0, 2.2); t.a = clamp((t.a - 0.5) * (1.0 + s) + 0.5, 0.0, 1.0); ink = max(ink, t.a); }
+    if (k > 0.0) { vec2 z = vec2(${PW}.0, ${PH}.0); vec4 t = textureGrad(uPaint, at / z, dX * k / z, dY * k / z); if (uSnow > 0.0 && ax < 50.0) swept = smoothstep(0.05, 0.22, textureLod(uPaint, at / z, 5.0).a + (g3.g - 0.5) * 0.08); if (number) { t.rgb = uInk; float s = clamp(1.6 / (length(dX) * k + 0.6), 0.0, 2.2); t.a = clamp((t.a - 0.5) * (1.0 + s) + 0.5, 0.0, 1.0); ink = max(ink, t.a); }
       else t.rgb *= 1.06; paint = mix(t.rgb, uInk, cover); cover = max(cover, t.a * 0.96); if (!number && t.a > 0.3) halo *= 0.3; }
   }
   // Paint wears off where the play is, and shows the grass it lies on.
   cover *= 1.0 - (0.25 + 0.45 * wear) * smoothstep(0.1, -0.32, blade) * close; cover *= 1.0 - 0.3 * wear * g3.a;
   turf = mix(turf, paint * (1.0 + blade * 0.42 * close), cover * uLines);
   if (uSnow > 0.0) {
-    // Snow lies on everything but the lines, which the grounds crew has swept, and thins out where the players run.
-    float lie = uSnow * (0.62 + 0.75 * g2.b + 0.5 * (g3.b - 0.5)) - wear * 0.55 - exp(-P.y * P.y / 160.0) * 0.22 * step(ax, 50.0), clean = min(dl, min(abs(qz - 26.65), abs(ax - 60.0)));
-    lie *= smoothstep(0.22, 0.75, clean) * (number(P, az, ax) ? 0.35 : 1.0); turf = mix(turf, vec3(0.80, 0.87, 0.96) * (0.86 + g1.r * 0.25), clamp((lie - 0.42) * 3.2, 0.0, 0.92));
+    // Snow lies white on everything the grounds crew has not swept: a strip along each line and round each hash mark (never
+    // thinner than a pixel, so the far ones still show), the numbers and the crest. It is trodden
+    // down, not through, where the teams line up, and lies in patches in the end zones, so their
+    // names read.
+    // Green patches between the lines made the field a camouflage net; the drifts are in its shade.
+    float mid = exp(-P.y * P.y / 160.0) * step(ax, 50.0), lie = uSnow * (0.80 + 0.40 * g2.b + 0.3 * (g3.b - 0.5)) - wear * 0.35 - mid * 0.1, clean = min(min(dl, ax < 49.5 ? length(vec2(Q.x - floor(Q.x + 0.5), max(0.0, abs(qz - 3.415) - 0.335))) : 1e3), min(abs(qz - 26.65), abs(ax - 60.0))) + (g3.g - 0.5) * 0.16;
+    vec3 snow = mix(vec3(0.64, 0.74, 0.90), vec3(0.90, 0.95, 1.0), smoothstep(0.22, 0.72, g2.b * 0.6 + g3.b * 0.4)) * (0.86 + g1.r * 0.25) * (1.0 - mid * 0.2 * smoothstep(0.52, 0.8, g3.g));
+    lie *= smoothstep(0.1, 0.1 + max(0.32, fw.x * 0.8), clean) * (1.0 - swept); turf = mix(turf, snow, clamp((lie - 0.42) * 3.2, 0.0, field > 0.5 && ax > 50.0 ? 0.1 + 0.7 * smoothstep(0.42, 0.66, g2.b * 0.55 + g3.b * 0.45) : 0.92));
+  }
+  if (uDrift.x > 0.0) {
+    // Sand running over the grass in long streamers, a gust at a time, thinner over the paint.
+    vec2 W = vec2(dot(P, vec2(0.42, 0.9075)), dot(P, vec2(-0.9075, 0.42))); float t = uTime * uDrift.y;
+    float gust = texture2D(uGrass, vec2(W.x * 0.0055 - t * 0.075, W.y * 0.012 + 0.2)).b, a = texture2D(uGrass, vec2(W.x * 0.017 - t * 0.23, W.y * 0.13 + gust * 0.12)).b, b = texture2D(uGrass, vec2(W.x * 0.05 - t * 0.68, W.y * 0.36)).g;
+    float run = smoothstep(0.38, 0.9, a * 0.72 + b * 0.42) * smoothstep(0.32, 0.7, gust); turf = mix(turf, vec3(0.85, 0.70, 0.48) * (0.86 + g1.r * 0.24), uDrift.x * (0.07 + 0.46 * run) * (1.0 - 0.6 * cover));
   }
   vec4 pool = texture2D(uPool, (P + vec2(30.0, 50.0)) / vec2(160.0, 100.0));
   vec3 shade = mix(vec3(pool.g * 0.8 * uGain), uTone * (0.16 + 1.0 * pow(pool.r, 1.5)) * uPulse, uNight);
@@ -137,12 +148,12 @@ export class Turf {
     const t = (this.sheet = new THREE.CanvasTexture(this.canvas)); t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; t.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy()); t.minFilter = THREE.LinearMipmapLinearFilter;
     const c = (v) => ({ value: new THREE.Color(v) }), n = (v) => ({ value: v });
     this.uni = { uGrass: U.uGrass, uPaint: n(t), uBoards: n(null), uBoardAt: n(59.08), uTurfA: c('#2c7a3a'), uTurfB: c('#378a42'), uDry: c('#7c7646'), uInk: c('#eef2ea'), uTeamA: c('#fff'), uTeamB: c('#fff'),
-      uMowA: n(new THREE.Vector4(1, 0, 5, 1)), uMowB: n(new THREE.Vector4(0, 1, 10, 0)), uGlow: n(0), uWet: n(0), uSnow: n(0), uWear: n(0.8), uSpill: n(0), uLines: n(1), uGain: n(1) };
+      uMowA: n(new THREE.Vector4(1, 0, 5, 1)), uMowB: n(new THREE.Vector4(0, 1, 10, 0)), uGlow: n(0), uWet: n(0), uSnow: n(0), uDrift: n(new THREE.Vector2(0, 1)), uWear: n(0.8), uSpill: n(0), uLines: n(1), uGain: n(1) };
     const mat = new THREE.MeshLambertMaterial();
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, this.uni); for (const k of ['uPool', 'uNight', 'uPulse', 'uEmit', 'uStand', 'uTone', 'uSun', 'uTime']) sh.uniforms[k] = U[k];
       sh.vertexShader = 'varying vec3 vWp;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = 'varying vec3 vWp;\n' + SHADE + FRAG + sh.fragmentShader.replace('#include <map_fragment>', TURF.replace('number(P, az, ax)', 'abs(az - 18.65) < 1.3 && ax < 44.0'));
+      sh.fragmentShader = 'varying vec3 vWp;\n' + SHADE + FRAG + sh.fragmentShader.replace('#include <map_fragment>', TURF);
     };
     mat.customProgramCacheKey = () => 'turf';
     // (In tiles: as two triangles from corner to corner, cut off behind the lens, it had a seam right

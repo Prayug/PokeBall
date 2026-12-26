@@ -1,6 +1,7 @@
 // Shared UI state: the screen and settings object, timers, and the save and preference storage.
 import { CAMERA_ALIASES, CAMERA_MODES, CAMERA_SHOTS, cameraDefaults } from './camera3d.js';
 import * as LG from './league.js';
+import { HEX } from './kits.js';
 
 // Leagues live in numbered save slots. The key carries no data version (the league's own
 // `version` field does, and migrateLeague upgrades it); a save from before slots, under the old
@@ -17,7 +18,7 @@ export const S = {
   depthSel: null, depthBench: null, coach: false, gameTab: 'log', busy: false, setup: { name: 'Pallet Starters', abbr: 'PAL', teams: 8, rounds: 24, legendaries: false, typeCap: true, clock: true, scheme: 'balanced' },
   banner: null, subSel: null, resultIdx: null, offCuts: null, importMsg: '',
   menuOpen: false, cam: 'gameplay', weatherFx: true, quality: 'auto', highlights: true,
-  names: true, debug: false, csTab: null, cal: cameraDefaults(), calShot: 'gameplay',
+  names: true, pips: true, debug: false, csTab: null, cal: cameraDefaults(), calShot: 'gameplay',
   sound: true, vol: { master: 0.8, booth: 0.9, crowd: 0.8, fx: 0.8, music: 0.45 }, booth: true, boothVoice: true, captions: true, realCries: true, music: true, soundOpen: false,
   // How often each first-time prompt has been shown (see lessons in screens/live3d.js), whether
   // the strip of keys stays up all the time, and whether the ball has been snapped by hand yet.
@@ -25,7 +26,11 @@ export const S = {
   online: false, net: null, netMsg: '',
   // The main menu: the highlighted item, the open panel, the save slot it shows, the save slot
   // whose ⋯ menu is open, the Pokémon picked in the team builder and the slot a new league goes to.
-  menuSel: null, menuPanel: null, menuSlot: null, menuMore: null, menuTeamPick: null, menuNewSlot: null,
+  menuSel: null, menuPanel: null, menuSlot: null, menuMore: null, menuNewSlot: null,
+  // The parts of the season page somebody has opened (foldHtml in screens/season.js).
+  folds: {},
+  // The team whose players a box score shows where only one team fits (its id; null shows yours).
+  boxTeam: null,
 };
 export const timers = { draft: null, clock: null, auto: null };
 // A game the server plays (online, against a person). A league game against the AI is played on
@@ -50,9 +55,28 @@ export function save() {
   }
   savePrefs();
 }
+// Reads a save. It is a file, so anybody can write one and pass it on, and nothing in it may become
+// part of the page. The pages write a name out as text, whatever is in it; colors, weeks and scores go
+// into the page as they are. So a color is a color, and a < or > or a double quote, which stands in no
+// save the game wrote, is dropped from everything but the names. (The walk through the whole save is
+// for a text that has one of these in it, or a sign written as a code.)
+const ODD = /[<>\\]|"color2?"\s*:\s*(?!"#[0-9a-f]{6}"|null)/i, NAMES = new Set(['name', 'abbr', 'coachName', 'wordmark']);
+function plain(o) {
+  for (const [k, v] of Object.entries(o)) {
+    if (/[<>"]/.test(k)) delete o[k];
+    else if (/^color2?$/.test(k)) { if (!HEX.test(v)) o[k] = k === 'color' ? '#c8102e' : null; }
+    else if (typeof v === 'string') { if (!NAMES.has(k)) o[k] = v.replace(/[<>"]/g, ''); }
+    else if (v && typeof v === 'object') plain(v);
+  }
+}
+export function readSave(text) {
+  const s = JSON.parse(text || 'null');
+  if (s && ODD.test(text)) plain(s);
+  return s;
+}
 export function loadSaved(n = S.slot) {
   try {
-    const s = JSON.parse(localStorage.getItem(slotKey(n)) || 'null');
+    const s = readSave(localStorage.getItem(slotKey(n)));
     if (!s?.league) return null;
     LG.migrateLeague(s.league);
     LG.replaceRetiredInGame(s.game, s.league);
@@ -122,7 +146,8 @@ export function loadPrefs() {
       if (['auto', 'high', 'low'].includes(p.quality)) S.quality = p.quality;
       // (Names over your player went on by default in prefs version 2; an older saved "off" was the old default.)
       if (p.names != null && p.namesV >= 2) S.names = !!p.names;
-      if (p.pips != null) S.pips = !!p.pips;
+      // (So did the rings in the teams' colors.)
+      if (p.pips != null && p.pipsV >= 2) S.pips = !!p.pips;
       if (p.sound != null) S.sound = !!p.sound;
       // The sound settings: the volumes, the booth (voices and captions), the cries, the music.
       if (p.vol && typeof p.vol === 'object') for (const k of Object.keys(S.vol)) if (typeof p.vol[k] === 'number' && p.vol[k] >= 0 && p.vol[k] <= 1) S.vol[k] = p.vol[k];
@@ -140,7 +165,9 @@ export function loadPrefs() {
   } catch { /* ignore */ }
 }
 export function savePrefs() {
-  try { localStorage.setItem(PREF_KEY, JSON.stringify({ coach: S.coach, watch: S.watch, spectate: !!S.spectate, setup: S.setup, cam: S.cam, camV: 6, weatherFx: S.weatherFx, highlights: !!S.highlights, quality: S.quality, names: S.names, namesV: 2, pips: !!S.pips, sound: S.sound, vol: S.vol, booth: S.booth, boothVoice: S.boothVoice, captions: S.captions, realCries: S.realCries, music: S.music, lessons: S.lessons, keyStrip: S.keyStrip, seenTutorial: !!S.seenTutorial, snapped: !!S.snapped, csFold: !!S.csFold, difficulty: S.difficulty, slot: S.slot, camShots: S.cal })); } catch { /* ignore */ }
+  // (On the practice field everybody plays: what is kept is the mode from before, see beginTutorial.)
+  const [coach, watch, spectate] = S.modeKept ?? [S.coach, S.watch, S.spectate];
+  try { localStorage.setItem(PREF_KEY, JSON.stringify({ coach, watch, spectate: !!spectate, setup: S.setup, cam: S.cam, camV: 6, weatherFx: S.weatherFx, highlights: !!S.highlights, quality: S.quality, names: S.names, namesV: 2, pips: S.pips, pipsV: 2, sound: S.sound, vol: S.vol, booth: S.booth, boothVoice: S.boothVoice, captions: S.captions, realCries: S.realCries, music: S.music, lessons: S.lessons, keyStrip: S.keyStrip, seenTutorial: !!S.seenTutorial, snapped: !!S.snapped, csFold: !!S.csFold, difficulty: S.difficulty, slot: S.slot, camShots: S.cal })); } catch { /* ignore */ }
 }
 export function clearTimers() {
   for (const k of Object.keys(timers)) { clearTimeout(timers[k]); clearInterval(timers[k]); timers[k] = null; }

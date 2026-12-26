@@ -2,8 +2,8 @@
 // Pokémon in the pool (cut league-wide, or never drafted). Each Pokémon's salary comes from its overall rating,
 // every team's payroll stays under one league cap, and each round every team may make one
 // sealed bid: the highest bid signs, ties going to the team with the worse record.
-import { PLAYERS, SLOT, SLOT_KEYS } from './ratings.js';
-import { aiLikes, available, bestOpenSlot, keepValue, leagueRng, openRookieDraft, teamStrength } from './league.js';
+import { PLAYERS, SLOT, SLOT_KEYS, bestLineup, wouldAdd } from './ratings.js';
+import { aiLikes, available, bestOpenSlot, keepValue, leagueRng, openRookieDraft, slotValue, teamStrength } from './league.js';
 
 // Two rounds, so every team still has at least two rookie picks after them.
 export const FA_ROUNDS = 2;
@@ -58,10 +58,10 @@ export function faPool(L) {
   return available(L).map((id) => ({ id, cutBy: L.fa?.cuts?.[id] ?? null, ask: askingPrice(id) }));
 }
 
-// How much this signing (releasing `release`) adds to the team, in starting-lineup value.
+// How much this signing (releasing `release`) adds to a computer team, in starting-lineup value,
+// with the lineup its coach would set.
 export function signingGain(team, id, release) {
-  const base = teamStrength(team.roster);
-  return teamStrength([...team.roster.filter((x) => x !== release), id]) - base;
+  return teamStrength([...team.roster.filter((x) => x !== release), id]) - teamStrength(team.roster);
 }
 
 // Quick upper bound on what a Pokémon adds: its best upgrade over a current starter.
@@ -75,25 +75,19 @@ function quickUpgrade(team, id) {
   return best;
 }
 
-// Where a signing would play: the open slot it fills, or the starter it beats by the most.
-export function signingSlot(team, id) {
-  if (SLOT_KEYS.some((k) => team.lineup[k] == null)) return { slot: bestOpenSlot({ slots: team.lineup }, id), open: true, over: 0 };
-  let best = null;
-  for (const k of SLOT_KEYS) {
-    const over = PLAYERS[id].ovr[k] - PLAYERS[team.lineup[k]].ovr[k];
-    if (!best || SLOT[k].value * over > SLOT[best.slot].value * best.over) best = { slot: k, open: false, over };
-  }
-  return best;
-}
-
 // The pool ranked for one team: the signings that help it most, with the release each implies.
+// Yours come with the spot each one would play, which is where `sign` will put him: the open one
+// where he helps most or, with none open, his place in the lineup you would have with him.
 export function faTargets(L, team, limit = 40) {
+  const release = releaseFor(L, team), ranked = (list) => list.map((t) => ({ ...t, release, gain: Math.round(t.gain * 10) / 10 })).sort((a, b) => b.gain - a.gain);
+  if (team.user && SLOT_KEYS.some((k) => team.lineup[k] == null)) {
+    return ranked(faPool(L).map((p) => { const slot = bestOpenSlot({ slots: team.lineup }, p.id); return { ...p, slot, gain: slotValue(p.id, slot) }; })).slice(0, limit);
+  }
   const pool = faPool(L).filter((p) => quickUpgrade(team, p.id) > 0)
     .sort((a, b) => quickUpgrade(team, b.id) - quickUpgrade(team, a.id)).slice(0, limit);
-  return pool.map((p) => {
-    const release = releaseFor(L, team);
-    return { ...p, release, gain: Math.round(signingGain(team, p.id, release) * 10) / 10 };
-  }).sort((a, b) => b.gain - a.gain);
+  if (!team.user) return ranked(pool.map((p) => ({ ...p, gain: signingGain(team, p.id, release) })));
+  const help = wouldAdd(team, pool.map((p) => p.id), release, 1);
+  return ranked(pool.map((p, i) => ({ ...p, slot: help[i].slot, gain: help[i].adds })));
 }
 
 // An AI team's one bid this round, or null. It goes after the best upgrade for the money, and
@@ -175,11 +169,14 @@ function sign(L, team, id, release, amount) {
   }
   team.roster.push(id);
   L.contracts[id] = amount;
-  // Into the open slot where it helps most, as a draft pick would go; the bench if none is open.
+  // Into the open slot where it helps most, as a draft pick would go. With none open, yours starts
+  // when that is worth a point, as after a trade (the page said he would). Everybody else sits,
+  // and your lineup stays as you left it.
   team.slots = { ...team.lineup };
-  const slot = bestOpenSlot(team, id);
-  if (slot === 'BENCH') team.bench.push(id);
-  else { team.lineup[slot] = id; team.slots[slot] = id; }
+  const slot = bestOpenSlot(team, id), mine = slot === 'BENCH' && team.user ? bestLineup(team.roster, team.lineup, 1) : null;
+  if (slot !== 'BENCH') { team.lineup[slot] = id; team.slots[slot] = id; }
+  else if (mine && !mine.bench.includes(id)) { team.lineup = mine.lineup; team.bench = mine.bench; team.slots = { ...mine.lineup }; }
+  else team.bench.push(id);
 }
 
 // Sims the rounds left without the user and opens the rookie draft.

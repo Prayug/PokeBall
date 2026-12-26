@@ -8,9 +8,32 @@ import { OFF_PLAYS, clockText, downText, specialist, spotText } from './engine.j
 import { POWER_OF, powerLine } from './powers.js';
 import { STADIUMS, TIMES, venueOf } from './kits.js';
 import { WEATHER } from './types.js';
+import { PENALTIES } from './penalties.js';
 
 const nm = (id) => PLAYERS[id]?.name ?? 'nobody';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// "A 9-play drive", but "An 8-play drive".
+export const aOrAn = (n) => (/^(8\d*|11|18)$/.test(n) ? 'An' : 'A');
+
+// ---------- what a play was ----------
+// A run, a scramble, a catch, an incompletion, a sack, an interception, a knee or a spike, whatever
+// had been called: the entry says (see wayOf in engine.js). One written before it was kept there is
+// read by its words.
+export function wayOf(e) {
+  if (e.way) return e.way;
+  const P = OFF_PLAYS[e.off], t = e.text ?? '';
+  if (P?.kind === 'kneel' || P?.kind === 'spike') return P.kind;
+  if (e.highlight === 'sack' || / sacks /.test(t)) return 'sack';
+  if (/INTERCEPTED/.test(t)) return 'int';
+  if (/ scrambles/.test(t)) return 'scramble';
+  if (/ finds /.test(t)) return 'catch';
+  if (/incomplete|is dropped|broken up|throws it away|hand on |sails out/.test(t)) return 'inc';
+  return ['run', 'pass'].includes(P?.kind) || P?.fake ? 'run' : null;
+}
+// Whether the ball came loose on it, whoever came up with it.
+export const fumbled = (e) => e.turnover === 'fumble' || /FUMBLE!|Strip sack!|Fumble, but/.test(e.text ?? '');
+// Who made the stop: the man on the field or, for a play nobody ran there, the name in its sentence.
+export const stopperOf = (e, lp = null) => lp?.end?.tackler?.id ?? /Tackled by ((?:Mr\.|Jr\.|[^.])+)\./.exec(e.text ?? '')?.[1] ?? null;
 
 // ---------- positions ----------
 // A lineup slot as a football fan says it. The number that tells two receivers or two tackles
@@ -21,7 +44,9 @@ export function posName(slot) { const k = String(slot ?? '').replace(/\d$/, '');
 // The same inside a sentence the engine wrote: "Holding, offense, Tyranitar (WR2)".
 export const plainSlots = (s) => String(s ?? '').replace(/\((WR[123]|CB[123]|DT[12]|OLB|MLB|LE)\)/g, (_, k) => `(${posName(k)})`);
 // The referee's call the way people say it: "Holding on Mudsdale. 10-yard penalty, repeat 1st down."
-export const flagText = (s) => plainSlots(String(s ?? '').replace(/Flag: ([^,]+), (?:offense|defense), (?:([^(]+?) \([A-Z0-9]+\)|([^.]+))\./, (_, foul, who, team) => `${foul} on ${who ?? team}.`));
+// (f: the foul itself, for the places that also say what he did, in the words of penalties.js.)
+export const flagText = (s, f = null) => plainSlots(String(s ?? '').replace(/Flag: ([^,]+), (?:offense|defense), (?:([^(]+?) \([A-Z0-9]+\)|([^.]+))\./, (_, foul, who, team) => `${foul} on ${who ?? team}.${flagWhy(f)}`));
+const flagWhy = (f) => (PENALTIES[f?.type]?.why ? ` ${PENALTIES[f.type].why}.` : '');
 
 // ---------- drives ----------
 // The plays of a drive as segments on the field, in absolute yards (0 is the home team's goal
@@ -95,16 +120,16 @@ export function boothAfter(g, e, before = null, notes = []) {
   const o = e.team ?? before?.poss ?? g.poss, T = g.teams[o], D = g.teams[1 - o];
   const pick = (opts) => opts[(g.log.length + (e.n ?? 0)) % opts.length];
   const lead = g.score[o] - g.score[1 - o];
-  const late = g.quarter >= 4 && g.clock <= 300;
+  const late = g.quarter >= 4 && g.clock <= 300, way = wayOf(e);
   if (e.highlight === 'td' || (e.kind === 'score' && /TOUCHDOWN/.test(e.text))) {
     const d = g.drives[g.drives.length - 1];
-    const drv = d && d.team === o && d.plays >= 8 ? ` A ${d.plays}-play march.` : d && d.team === o && d.plays <= 2 ? ' That was quick.' : '';
-    if (late && lead > 0 && lead <= 8) return `${T.abbr} take the lead late!${drv}`;
+    const drv = d && d.team === o && d.plays >= 8 ? ` ${aOrAn(d.plays)} ${d.plays}-play march.` : d && d.team === o && d.plays <= 2 ? ' That was quick.' : '';
+    if (late && lead > 0 && before && before.score[o] <= before.score[1 - o]) return `${T.abbr} take the lead late!${drv}`;
     if (lead === 0) return `All square at ${g.score[0]}.${drv}`;
     return pick([`${T.name} find the end zone.${drv}`, `Six for ${T.abbr}.${drv}`, `${T.abbr} punch it in.${drv}`]);
   }
   if (e.kind === 'turnover' || e.highlight === 'turnover') {
-    const n = D.team?.to ?? 0;
+    const n = T.team?.to ?? 0;
     return pick([`${D.abbr} take it away${n > 1 ? `: ${T.abbr} have lost it ${plural(n, 'time')} today` : ''}.`, `Huge swing. ${D.name} have the ball.`]);
   }
   if (e.highlight === 'sack') {
@@ -113,17 +138,19 @@ export function boothAfter(g, e, before = null, notes = []) {
   if (e.kind === 'score' && e.highlight === 'fg') return late && Math.abs(lead) <= 3 ? 'Points on the board, and this one goes down to the wire.' : 'Three points. The drive stalled, but it ends with points.';
   // Milestones: the yards a player has piled up today.
   const c = e.carrier, s = c != null ? T.stats[c] : null;
-  if (s && e.yards > 0) {
-    for (const [have, add, what] of [[s.ry, e.yards, 'rushing'], [s.rcy, e.yards, 'receiving']]) {
-      if (have >= 100 && have - add < 100) return `That's ${have} ${what} yards on the day for ${nm(c)}.`;
-    }
-    const qb = T.lineup.QB, q = T.stats[qb];
+  if (s && e.yards > 0 && !OFF_PLAYS[e.off]?.fake) {
+    // (On the ground or through the air: the yards of this play went to one of the two.)
+    const caught = way === 'catch', have = caught ? s.rcy : s.ry;
+    if (have >= 100 && have - e.yards < 100) return `That's ${have} ${caught ? 'receiving' : 'rushing'} yards on the day for ${nm(c)}.`;
+    const qb = e.qb ?? T.lineup.QB, q = caught ? T.stats[qb] : null;
     if (q && q.py >= 300 && q.py - e.yards < 300) return `${nm(qb)} goes over 300 passing yards.`;
   }
-  if (before && before.down === 3 && g.poss === o && g.down === 1 && before.toGo >= 7) return `${T.abbr} convert on third and ${before.toGo}.`;
-  if (before && before.down === 4 && g.poss === o && g.down === 1) return `They went for it on fourth down, and ${T.abbr} keep the ball.`;
+  // (A first down that was made: a new half starts on first down too.)
+  const made = before && g.poss === o && g.down === 1 && !g.final && (e.yards ?? 0) >= (e.toGo ?? before.toGo);
+  if (made && before.down === 3 && before.toGo >= 7) return `${T.abbr} convert on third and ${before.toGo}.`;
+  if (made && before.down === 4) return `They went for it on fourth down, and ${T.abbr} keep the ball.`;
   if ((e.yards ?? 0) >= 20) {
-    const longest = Math.max(0, ...g.log.filter((x) => x !== e && x.team === o && x.n < e.n).map((x) => x.yards ?? 0));
+    const longest = Math.max(0, ...g.log.filter((x) => x !== e && x.team === o && x.n < e.n && x.kind !== 'penalty' && !x.conversion).map((x) => x.yards ?? 0));
     if (e.yards > longest) return `${T.abbr}'s longest play of the day.`;
   }
   return '';
@@ -148,6 +175,9 @@ export function boothBefore(g) {
   return '';
 }
 
+// What stands on the board between two quarters, and what follows the last play of one: q starts next.
+export const breakText = (q) => (q === 3 ? 'Halftime' : q > 4 ? 'Overtime' : `End of ${['1st', '2nd', '3rd'][q - 2]}`);
+
 // ---------- the result card ----------
 // What goes up after the whistle: one headline (who did what), one line on how, what comes next,
 // and at most one note. A moment (a touchdown, a takeaway, a sack, a field goal, a safety) names
@@ -161,13 +191,15 @@ const WAY = { caught: '', contested: 'in traffic', broken: 'Broken up', dropped:
 // What the card says of a play beyond the game's own line, as plain data: who threw, who made the
 // stop, how a ball was missed. A page that only saw the play run on the server gets it with the whistle.
 const OF_RESULT = ['kind', 'yards', 'qb', 'kicker', 'returner', 'ret', 'how', 'tackler', 'blocker', 'recoveredBy', 'turnover', 'incomplete'];
+// Whether a pass was caught in the end zone, or somewhere short of it and carried in.
+export const caughtIn = (lp) => lp?.inZone ?? (!!lp?.caught && lp.catchX >= lp.goalX);
 export function playFacts(lp) {
   const who = (p) => (p?.id != null ? { id: p.id, side: p.side } : null), r = lp.result, V = lp.throwVerdict;
   return {
     result: r ? Object.fromEntries(OF_RESULT.filter((k) => r[k] !== undefined).map((k) => [k, r[k]])) : null,
     end: lp.end ? { how: lp.end.how, tackler: who(lp.end.tackler), by: who(lp.end.by) } : null,
-    fumble: lp.fumble ? { c: who(lp.fumble.c), q: who(lp.fumble.q) } : null,
-    throwVerdict: V ? { r: who(V.r), by: who(V.by), how: V.how, read: V.read } : null, autoQB: !!lp.autoQB,
+    fumble: lp.fumble ? { c: who(lp.fumble.c), q: who(lp.fumble.q) } : null, inZone: caughtIn(lp),
+    throwVerdict: V ? { r: who(V.r), by: who(V.by), how: V.how, read: V.read } : null, autoQB: !!lp.autoQB, cutThrow: !!lp.cutThrow,
     stats: { target: who(lp.stats?.target) }, notes: (lp.notes ?? []).map((n) => ({ kind: n.kind, text: n.text, who: who(n.who) })),
     ruling: lp.ruling ? { kind: lp.ruling.kind, said: lp.ruling.said } : null, ruledShort: !!lp.ruledShort,
   };
@@ -184,12 +216,14 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
   const yd = e.yards ?? r?.yards ?? 0;
   const text = clean(e.text);
   const next = g.final || g.phase === 'penalty' ? null
+    // (The last play of a quarter is followed by the break, whatever comes after that.)
+    : b.quarter && g.quarter > b.quarter ? { down: breakText(g.quarter), spot: '', over: true }
     : g.phase === 'pat' ? { down: 'The try', spot: 'For one or two' }
     : g.phase === 'kickoff' ? { down: 'Kickoff', spot: '' }
     : { down: downText(g), spot: `${changed ? `${team(g.poss).abbr} ball, ` : ''}${cap(spotText(g))}`, gain: !changed && g.down === 1 && (b.down ?? 1) >= 1 && e.kind === 'play' && yd > 0 };
   const card = (head, line, x = {}) => ({ head, text: line, next, who: null, ti: o, note: null, flag: false, moment: null, ...x });
   // (A band is in the color of the team that made the play, so whose ball it is needs no words.)
-  const moment = (word, ti, who, line, x = {}) => card(word, line, { moment: { word, score: g.score[0] !== b.score[0] || g.score[1] !== b.score[1] }, ti, who, next: next && g.phase === 'play' ? { ...next, spot: cap(spotText(g)) } : next, ...x });
+  const moment = (word, ti, who, line, x = {}) => card(word, line, { moment: { word, score: g.score[0] !== b.score[0] || g.score[1] !== b.score[1] }, ti, who, next: next && !next.over && g.phase === 'play' ? { ...next, spot: cap(spotText(g)) } : next, ...x });
 
   // ---- kicks ----
   if (e.kind === 'kick') {
@@ -197,9 +231,9 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
     if (e.highlight === 'td') return moment('Touchdown', rec, r?.returner ?? null, 'Kickoff return, all the way');
     if (e.head === 'Onside recovered') return moment('Onside recovered', b.poss, r?.recoveredBy ?? null, `${team(b.poss).abbr} keep the ball`);
     if (e.head === 'Onside kick') return card('Onside kick', `${team(g.poss).name} recover it`, { who: r?.recoveredBy ?? null, ti: g.poss });
-    if (/Touchback/.test(text)) return card('Touchback', kicker != null ? `${nm(kicker)} puts the kickoff in the end zone` : 'The kickoff goes into the end zone', { who: kicker, ti: b.poss });
+    if (/Touchback/.test(text)) return card('Touchback', `No return: ${team(rec).name} start at their own ${g.spot}`, { who: kicker, ti: b.poss });
     if (/goes out of bounds/.test(text)) return card('Kickoff out of bounds', `${team(rec).name} take it at the 40`, { who: kicker, ti: b.poss });
-    if (r?.returner != null && r.ret != null) return card(`${nm(r.returner)} returns it ${plural(r.ret, 'yard')}`, r.tackler != null ? `Kickoff return. Tackled by ${nm(r.tackler)}` : 'Kickoff return', { who: r.returner, ti: rec });
+    if (r?.returner != null && r.ret != null) return card(`${nm(r.returner)} returns it ${r.ret > 0 ? plural(r.ret, 'yard') : 'for no gain'}`, r.tackler != null ? `Kickoff return. Tackled by ${nm(r.tackler)}` : 'Kickoff return', { who: r.returner, ti: rec });
     // (Nobody ran it back, or a simulated kick, which has only its sentence.)
     if (r && r.returner == null) return card('Kickoff', 'No return', { who: kicker, ti: b.poss });
     return card('Kickoff', text.replace(/^.*? kicks? off\. /, '').replace(/\.$/, ''), { ti: rec });
@@ -215,8 +249,9 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
     const f = e.foul, name = e.head?.replace(/^Flag: /, '') ?? 'Penalty';
     if (!f) return card(name, cap(text.replace(/^Flags on both teams: .*?\. Offsetting penalties, /, '').replace(/\.$/, '')), { flag: true });
     const on = f.player != null ? nm(f.player) : team(f.team).name;
-    const line = e.pendingFlag ? 'Take the penalty, or keep the play' : cap(text.split('. ').slice(1).join('. ').replace(/\.$/, ''));
-    return card(`${name} on ${on}`, line, { who: f.player ?? null, ti: f.team, flag: true });
+    // (What he did comes first, for whoever has never heard the word; then what it costs.)
+    const line = e.pendingFlag ? 'Take the penalty, or keep the play' : cap(text.split('. ').slice(1).join('. ').replace(/^Spot foul, /, '').replace(/\.$/, ''));
+    return card(`${name} on ${on}`, `${flagWhy(f)} ${line}`.trim(), { who: f.player ?? null, ti: f.team, flag: true });
   }
   if (e.kind === 'info' || e.kind === 'timeout') {
     const line = text.replace(/^Timeout, [^.]*\. /, '').replace(/\.$/, '');
@@ -235,11 +270,11 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
     if (e.highlight === 'td') return moment('Touchdown', d, r?.returner ?? null, `${r?.ret ? `${r.ret}-yard punt` : 'Punt'} return`);
     if (/BLOCKED/.test(text)) return moment('Blocked', d, r?.blocker ?? null, `${nm(P)}'s punt`);
     if (/MUFFED/.test(text)) return moment('Muffed punt', o, null, `${team(o).abbr} recover it`);
-    if (/Touchback/.test(text)) return card('Touchback', `${punt} into the end zone`, { who: P });
+    if (/Touchback/.test(text)) return card('Touchback', `${punt}${/ rolls into/.test(text) ? ', and it rolls' : ''} into the end zone: ${team(d).name} start at their own ${g.spot}`, { who: P });
     if (r?.how === 'fair') return card(`Fair catch by ${nm(r.returner)}`, punt, { who: r.returner, ti: d });
     if (r?.how === 'downed') return card(`Punt downed at the ${100 - g.spot > 50 ? g.spot : 100 - g.spot}`, punt, { who: P });
     if (r?.how === 'out' && !r.ret) return card('Punt goes out of bounds', punt, { who: P });
-    if (r?.returner != null && r.ret != null) return card(`${nm(r.returner)} returns it ${plural(Math.max(0, r.ret), 'yard')}`, `${punt}${r.tackler != null ? `. Tackled by ${nm(r.tackler)}` : ''}`, { who: r.returner, ti: d });
+    if (r?.returner != null && r.ret != null) return card(`${nm(r.returner)} returns it ${r.ret > 0 ? plural(r.ret, 'yard') : 'for no gain'}`, `${punt}${r.tackler != null ? `. Tackled by ${nm(r.tackler)}` : ''}`, { who: r.returner, ti: d });
     return card('Punt', punt.replace(/ yards$/, ' net yards'), { who: P });
   }
 
@@ -249,30 +284,36 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
   if (/Ruled down by contact\.$/.test(text)) return card('Ruled down before the ball came out', `${nm(e.carrier)} keeps it. It was close`, { who: e.carrier ?? null });
 
   // ---- the big moments of a run or a pass ----
-  const qb = r?.qb ?? null, by = end?.tackler?.id ?? null;
+  // (A play nobody ran on the field names its tackler and its sacker only in its sentence.)
+  const way = wayOf(e), qb = r?.qb ?? e.qb ?? null, by = end?.tackler?.id ?? null, stopper = stopperOf(e, lp);
+  const thief = r?.returner ?? e.returner ?? null, caught = way === 'catch';
   if (e.highlight === 'td') {
     const scored = [0, 1].find((i) => g.score[i] - b.score[i] >= 6) ?? o;
-    if (scored !== o) return moment('Touchdown', scored, r?.returner ?? null, r?.turnover === 'fumble' || /FUMBLE/.test(text) ? 'Fumble return' : 'Interception return');
-    const pass = r ? r.kind === 'pass' && qb !== e.carrier : / finds /.test(text);
-    return moment('Touchdown', o, e.carrier ?? null, pass ? `${yd}-yard catch${qb != null ? ` from ${nm(qb)}` : ''}` : `${yd}-yard run`);
+    if (scored !== o) return moment('Touchdown', scored, thief, fumbled(e) ? 'Fumble return' : 'Interception return');
+    // (A ball his own side dropped and he picked up was no run of his.)
+    if (fumbled(e)) return moment('Touchdown', o, e.carrier ?? null, 'He picks up the loose ball and takes it in');
+    return moment('Touchdown', o, e.carrier ?? null, caught ? `${yd}-yard catch${qb != null ? ` from ${nm(qb)}` : ''}` : `${yd}-yard run`);
   }
   if (e.highlight === 'safety') return moment('Safety', d, by, `Two points and the ball${e.carrier != null ? `: ${nm(e.carrier)} goes down in the end zone` : ''}`);
-  if (/INTERCEPTED/.test(text)) return moment('Interception', d, r?.returner ?? e.carrier ?? null, qb != null ? `Off ${nm(qb)}` : 'The defense has it');
-  if (/FUMBLE!/.test(text)) {
-    const lost = changed, F = lp?.fumble;
-    if (lost) return moment('Fumble', d, r?.returner ?? null, F?.c ? `Lost by ${nm(F.c.id)}` : 'The defense has it');
-    return card(`Fumble, ${team(o).abbr} keep it`, F?.q ? `Knocked loose by ${nm(F.q.id)}` : cap(text.split('FUMBLE! ')[1] ?? ''), { who: F?.c?.id ?? e.carrier ?? null });
-  }
+  if (/INTERCEPTED/.test(text)) return moment('Interception', d, thief ?? e.carrier ?? null, qb != null ? `Off ${nm(qb)}` : 'The defense has it');
+  // (The last knee of a half is no stop on fourth down: nobody gets the ball any more.)
+  if (way === 'kneel' && (g.final || (b.quarter && g.quarter > b.quarter))) return card('Kneel', g.final ? 'That ends the game' : g.quarter === 3 ? 'That ends the half' : 'That ends the quarter', { who: team(o).lineup.QB });
+  // (Fourth down and short comes before a ball that was loose and kept: the ball is gone either way.)
   if (/Turnover on downs/.test(text)) {
     const short = Math.max(0, (e.toGo ?? b.toGo ?? 0) - yd);
-    return moment('Turnover on downs', d, by, r?.incomplete ? 'The pass falls incomplete' : `Stopped ${short ? `${plural(short, 'yard')} short` : 'short'}`);
+    return moment('Turnover on downs', d, by, way === 'inc' ? 'The pass falls incomplete' : `Stopped ${short ? `${plural(short, 'yard')} short` : 'short'}`);
   }
-  if (e.highlight === 'sack' || r?.kind === 'sack') return moment('Sack', d, by, `Drops ${nm(e.carrier ?? qb)} for a loss of ${Math.abs(yd)}`);
+  if (fumbled(e)) {
+    const F = lp?.fumble, loser = F?.c?.id ?? e.carrier ?? null;
+    if (e.turnover === 'fumble' || changed) return moment('Fumble', d, thief, loser != null ? `Lost by ${nm(loser)}` : 'The defense has it');
+    return card(`Fumble, ${team(o).abbr} keep it`, F?.q ? `Knocked loose by ${nm(F.q.id)}` : /FUMBLE! /.test(text) ? cap(text.split('FUMBLE! ')[1] ?? '') : `${nm(loser)} loses the ball`, { who: loser });
+  }
+  if (way === 'sack') return moment('Sack', d, by, `${lp?.cutThrow ? `Hits ${nm(e.carrier ?? qb)} before the throw is out,` : `Drops ${nm(e.carrier ?? qb)}`} ${yd < 0 ? `for a loss of ${-yd}` : yd > 0 ? 'just past the line' : 'at the line'}`);
 
   // ---- an ordinary down ----
   const V = lp?.throwVerdict ?? null, note = noteFor(g, e, lp, before, aired);
   if (kind === 'kneel' || kind === 'spike') return card(kind === 'spike' ? 'Spike' : 'Kneel', kind === 'spike' ? 'The clock stops' : g.final ? 'That ends the game' : 'The clock keeps running', { who: team(o).lineup.QB });
-  if (r?.incomplete || /incomplete|is dropped|broken up|throws it away|hand on /.test(text)) {
+  if (way === 'inc') {
     const tgt = lp?.stats?.target?.id ?? V?.r?.id ?? null;
     if (/throws it away/.test(text)) return card('Thrown away', `${nm(qb ?? e.carrier)} lives for the next down`, { who: qb ?? e.carrier, note });
     const why = !V ? '' : V.how === 'broken' || V.how === 'int' ? `Broken up${V.by ? ` by ${nm(V.by.id)}` : ''}` : V.how === 'dropped' && V.by ? `Dropped with ${nm(V.by.id)} on him` : WAY[V.how] ?? '';
@@ -280,7 +321,7 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
     const said = text.replace(/\.$/, '').replace(/^(?:[^!]*! )?.+?'s (pass for .+?)(?: (is tipped) and| *) ?falls incomplete/, (_, p, tip) => cap(p) + (tip ? ` ${tip}` : ''));
     return card(tgt != null ? `Incomplete to ${nm(tgt)}` : 'Incomplete', why || (end?.by ? `Knocked down by ${nm(end.by.id)}` : said), { who: tgt ?? qb ?? e.carrier, note });
   }
-  const who = e.carrier ?? null, stop = by != null ? `Tackled by ${nm(by)}` : end?.how === 'out' ? 'Out of bounds' : end?.how === 'slide' ? 'He slides down' : '';
+  const who = e.carrier ?? null, stop = stopper != null ? `Tackled by ${typeof stopper === 'string' ? stopper : nm(stopper)}` : end?.how === 'out' ? 'Out of bounds' : end?.how === 'slide' ? 'He slides down' : '';
   const head = who == null ? text.split('. ')[0] : yd > 0 ? `${nm(who)} gains ${plural(yd, 'yard')}` : yd < 0 ? `${nm(who)} loses ${plural(-yd, 'yard')}` : `No gain for ${nm(who)}`;
   // How: "Around the right end", "From Polteageist", with what he broke on the way.
   const m = /^.*? (finds|runs|sneaks|scrambles|takes|keeps|pulls|is caught)([^,]*)(?:, (.*?))? for (?:no gain|\d+ yards?|a loss of \d+)\./.exec(text.replace(/^[^!]*! /, ''));
@@ -288,8 +329,8 @@ export function resultCard(g, e, lp = null, before = null, aired = null) {
   const extra = !broke.length ? '' : `, ${tackles > 1 ? `breaks ${tackles} tackles` : broke[0]}`;
   let how = '';
   // (A simulated pass has only its sentence, which starts with who threw it.)
-  if (m && m[1] === 'finds') how = `From ${qb != null ? nm(qb) : text.replace(/^[^!]*! /, '').split(' finds ')[0]}${extra}`;
-  else if (m) how = cap(`${m[1]}${m[2]}`.replace(/^runs (up|around)/, '$1').replace(/^runs the/, 'on the').replace(/^runs$/, `on ${OFF_PLAYS[e.off]?.name ?? 'the ground'}`)) + extra;
+  if (caught) how = `From ${qb != null ? nm(qb) : text.replace(/^[^!]*! /, '').split(' finds ')[0]}${extra}`;
+  else if (m) how = cap(`${m[1]}${m[2]}`.replace(/^runs (up|around|to)/, '$1').replace(/^runs the/, 'on the').replace(/^runs$/, `on ${OFF_PLAYS[e.off]?.name ?? 'the ground'}`)) + extra;
   return card(head, [how, stop].filter(Boolean).join('. '), { who, note });
 }
 // The one note under the result: a call that was close, your own read (a ball thrown to a covered
@@ -346,7 +387,7 @@ export function stingerFor(g, e, before) {
     return { kind: 'td', text: e.conversion ? 'Two points' : 'Touchdown', ti: scorer };
   }
   if (e.head === 'Onside recovered') return { kind: 'to', text: 'Onside recovered', ti: g.poss };
-  if (e.kind === 'turnover' || e.highlight === 'turnover') return { kind: 'to', text: /INTERCEPT/i.test(e.text) ? 'Interception' : /FUMBLE/i.test(e.text) ? 'Fumble' : 'Turnover', ti: 1 - o };
+  if (e.kind === 'turnover' || e.highlight === 'turnover') return { kind: 'to', text: /INTERCEPT/i.test(e.text) ? 'Interception' : fumbled(e) && !/Turnover on downs/.test(e.text) ? 'Fumble' : 'Turnover', ti: 1 - o };
   if (e.kind === 'score' && e.highlight === 'fg') return { kind: 'fg', text: 'Field goal', ti: o };
   if (e.kind === 'score' && /safety/i.test(e.text)) return { kind: 'fg', text: 'Safety', ti: 1 - o };
   if (e.kind === 'quarter') return g.final && e.q >= 4 ? { kind: 'final', text: 'Final', ti: g.winner } : { kind: 'quarter', text: e.head ?? `End of quarter ${e.q}`, ti: null };

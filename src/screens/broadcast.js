@@ -5,13 +5,14 @@
 // and venue from the teams' kits (kits.js).
 import { clockText, downText, quarterText, spotText } from '../engine.js';
 import * as LG from '../league.js';
-import { S } from '../state.js';
+import { S, savePrefs } from '../state.js';
 import { P, esc, posName, sprite } from '../ui.js';
 import { teamLogo } from '../logos.js';
 import { inkOn, kitOf, sidesOf, venueOf } from '../kits.js';
-import { boothBefore, driveLine, driveSegs, openCard, playerToWatch, starOfGame, stingerFor } from '../broadcast.js';
+import { boothBefore, breakText, driveLine, driveSegs, openCard, playerToWatch, starOfGame, stingerFor } from '../broadcast.js';
 import { TOUCH } from '../controls.js';
 import { chant, crowd, setCrowdBase, stinger as playStinger } from '../audio.js';
+import { render } from '../app.js';
 
 // What the package has queued or shown in this game (reset with each new game): `open` and `brk`
 // (the quarter just started) wait for the call sheet's turn, `card` is the one on screen.
@@ -47,15 +48,16 @@ function records(g) {
 }
 // A club in the colors it plays this game in: the visitors may be in their change kit (sidesOf in
 // kits.js), and then every card shows them in it. (Its crest keeps the club's own.)
-const kitted = (t) => { const T = S.game?.teams, i = T?.indexOf(t) ?? -1; return i < 0 ? t : sidesOf(T)[i]; };
+const kitted = (t) => { const T = S.game?.teams, i = T?.indexOf(t) ?? -1; return i < 0 ? t : sidesOf(T, S.game.weather === 'hail')[i]; };
 const teamVars = (club) => { const t = kitted(club), k = kitOf(t); return `--team:${t.color};--team2:${k.color2};--team-ink:${inkOn(t.color)}`; };
 
 // ---------- the scorebug ----------
 // Both teams (in their kit colors, with timeouts, possession and, in a league, their records),
 // the quarter and clock, then down and distance, the ball's spot and the play clock. A flag or a
-// timeout takes the spot's place, and a strip hangs under it only when there is something worth
-// saying (boothBefore). Watch mode grows it from CSS (.game.spectate .bcast).
-export function scorebugHtml(g, { pclock = 40, scored = [0, 0], live = false, kind = null } = {}) {
+// timeout takes the spot's place while its result is up (beat: whoever calls the next play wants to
+// know where the ball lies), and a strip hangs under it only when there is something worth saying
+// (boothBefore). Watch mode grows it from CSS (.game.spectate .bcast).
+export function scorebugHtml(g, { pclock = 40, scored = [0, 0], live = false, beat = false, kind = null } = {}) {
   const [H, A] = g.teams;
   const rec = records(g);
   const now = performance.now();
@@ -66,19 +68,21 @@ export function scorebugHtml(g, { pclock = 40, scored = [0, 0], live = false, ki
   const has = (i) => g.poss === i && !g.final && g.phase !== 'kickoff';
   const team = (t, i) => `<div class="bc-team ${has(i) ? 'has' : ''} ${(scored[i] ?? 0) > now ? 'scored' : ''}" style="${teamVars(t)}">
     ${teamLogo(t, { size: 30, cls: 'bc-logo', title: false })}<span class="bc-id"><b class="bc-abbr">${esc(t.abbr)}</b>${rec?.[i] ? `<small class="bc-rec">${rec[i]}</small>` : ''}${tos(i)}</span>${has(i) ? '<span class="bc-poss" role="img" aria-label="Has the ball"></span>' : ''}<span class="bc-score">${g.score[i]}</span></div>`;
+  const over = g.final ? null : BC.brk, q = over ? over - 1 : g.quarter;
   const last = [...g.log].reverse().find((e) => e.kind !== 'sub' && e.kind !== 'info');
   const pen = g.phase === 'penalty';
-  const spot = !live && !pen && last?.highlight === 'flag' && last.kind === 'penalty' ? '<span class="bc-tag flag">Flag</span>'
-    : !live && last?.kind === 'timeout' ? `<span class="bc-tag">Timeout ${esc(g.teams[last.team]?.abbr ?? '')}</span>`
+  const spot = beat && !live && !pen && last?.highlight === 'flag' && last.kind === 'penalty' ? '<span class="bc-tag flag">Flag</span>'
+    : beat && !live && last?.kind === 'timeout' ? `<span class="bc-tag">Timeout ${esc(g.teams[last.team]?.abbr ?? '')}</span>`
     // (After a touchdown the kick and the try for two are not from the same spot: say what it is for.)
     : `<span class="bc-spot">${g.phase === 'kickoff' ? '' : g.phase === 'pat' ? (!kind ? '1 or 2 points' : kind === 'xp' ? 'Extra point' : 'For 2 points') : g.spot === 50 ? 'Midfield' : spotText(g)}</span>`;
   const clock = g.final ? '<span class="bc-clock run">FINAL</span>'
-    : `<span class="bc-q">${g.quarter <= 4 ? `${['1st', '2nd', '3rd', '4th'][g.quarter - 1]} qtr` : quarterText(g.quarter)}</span><span class="bc-clock ${g.clockRunning || live ? 'run' : ''}" id="gclock" title="${g.clockRunning ? 'Clock running' : 'Clock stopped'}">${clockText(g.clock)}</span>`;
-  const strip = live || g.final ? '' : boothBefore(g);
+    : `<span class="bc-q">${q <= 4 ? `${['1st', '2nd', '3rd', '4th'][q - 1]} qtr` : quarterText(q)}</span>${over ? '<span class="bc-clock">0:00</span>'
+      : `<span class="bc-clock ${g.clockRunning || live ? 'run' : ''}" id="gclock" title="${g.clockRunning ? 'Clock running' : 'Clock stopped'}">${clockText(g.clock)}</span>`}`;
+  const strip = live || over || g.final ? '' : boothBefore(g);
   const fresh = strip && strip !== BC.strip;
   if (!live) BC.strip = strip;
   return `<div class="bcast" id="bcast"><div class="bc-main"><div class="bc-teams">${team(A, 1)}${team(H, 0)}</div><div class="bc-time">${clock}</div></div>
-    ${g.final ? '' : `<div class="bc-sit"><span class="bc-down ${pen ? 'flag' : ''}">${downText(g)}</span>${spot}${live ? '' : `<span class="bc-pc" id="pclock" title="Play clock">:${String(Math.ceil(pclock ?? 40)).padStart(2, '0')}</span>`}</div>`}
+    ${g.final ? '' : over ? `<div class="bc-sit"><span class="bc-down">${breakText(over)}</span></div>` : `<div class="bc-sit"><span class="bc-down ${pen ? 'flag' : ''}">${downText(g)}</span>${spot}${live ? '' : `<span class="bc-pc" id="pclock" title="Play clock">:${String(Math.ceil(pclock ?? 40)).padStart(2, '0')}</span>`}</div>`}
     ${strip ? `<div class="bc-strip ${fresh ? 'fresh' : ''}">${esc(strip)}</div>` : ''}</div>`;
 }
 
@@ -170,10 +174,21 @@ function duoHtml(g, { title, sub = [], score = false, foot = '', hint = '' }) {
   return `<div class="duo-title" id="duo-title">${esc(title)}</div><div class="duo-sides">${side(1)}${side(0)}</div><div class="duo-foot"><span>${esc(foot)}</span>${hint ? `<em>${hint}</em>` : ''}</div><i class="duo-load" id="duo-load" aria-hidden="true"></i>`;
 }
 const HINT = TOUCH ? 'Tap to skip' : 'Press any key';
+// Whoever holds his phone upright sees the field half as big as he could, and nothing tells him. The
+// opening card does, in one line, until it has stood there once for long enough to be read. (It
+// shows on an upright phone only, so turning the phone takes it away: see .duo-turn.)
+const turnHtml = () => (TOUCH && !S.lessons.turn ? '<p class="duo-turn"><svg viewBox="0 0 30 22" aria-hidden="true"><rect x="2" y="2" width="10" height="17" rx="2" opacity="0.5"/><rect class="on" x="8" y="10" width="20" height="10" rx="2"/><path d="M16 3c4 0 6 1 7 4m-3-1.5l3 2 2-3"/></svg>Turn your phone for a bigger picture</p>' : '');
+function turnRead() {
+  const el = layer('bc-open');
+  if (el?.querySelector('.duo-turn')?.offsetHeight && performance.now() - el.movedAt > 1500) { S.lessons.turn = 1; savePrefs(); }
+}
 // A card that has the screen to itself, over an aerial shot of the stadium: the call sheet, the
 // play clock and the other team wait behind it until it is over, or until any key, tap or pad
 // button moves on. `then` is the title it changes to partway (the half that starts).
 export const introOn = () => !!(BC.card || BC.open || BC.brk);
+// The quarter that is about to start, while its card is still to come (null: no break). The one that
+// ended stands until then: its last play has its moment under its own clock, and nobody lines up yet.
+export const breakDue = () => BC.brk;
 function startCard(stage, html, secs, then = null) {
   const now = performance.now();
   BC.card = { at: now, held: 0, until: now + secs * 1000, then, thenAt: now + secs * 620 };
@@ -199,7 +214,7 @@ function showOpen(g, stage) {
     : [c.records?.[i], g.teams[i].id === uid && !S.gameMeta?.spectate ? 'Your team' : ''].filter(Boolean).join(' · ')));
   // (A game left and picked up again says how it stands.)
   const back = g.log.some((e) => e.kind !== 'info' && e.kind !== 'sub'), stand = `${g.quarter > 4 ? 'Overtime' : `Quarter ${g.quarter}`}, ${clockText(g.clock)} left. ${ballText(g)}`;
-  startCard(stage, duoHtml(g, { title: c.venue, sub, score: back, foot: back ? stand : `${c.playoff ? 'Playoffs. ' : ''}${c.stadium}, ${c.time.toLowerCase()}, ${c.weather.toLowerCase()}`, hint: HINT }), 6);
+  startCard(stage, duoHtml(g, { title: c.venue, sub, score: back, foot: back ? stand : `${c.playoff ? 'Playoffs. ' : ''}${c.stadium}, ${c.time.toLowerCase()}, ${c.weather.toLowerCase()}`, hint: HINT }) + turnHtml(), 6);
   // Everyone waits in his Poké Ball until the picture cuts to the field.
   stage?.seal();
   if (stage && stage.loaded < 1) { BC.card.load = BC.card.at; layer('bc-open')?.classList.add('loading'); }
@@ -219,6 +234,7 @@ function showBreak(g, stage, q) {
 // The card is over (or skipped): the game camera and the call sheet come back.
 export function endCard(stage) {
   if (!BC.card) return false;
+  turnRead();
   BC.card = null;
   document.body.classList.remove('pb-card');
   hide('bc-open');
@@ -267,11 +283,12 @@ export function tickCard(g, stage, ready, now = performance.now()) {
   return false;
 }
 
-// The player lower-third before a drive's first snap.
+// The player lower-third before a drive's first snap, once he has done something to talk about (his
+// name and position stand over his head anyway).
 function showPlayer(info) {
-  if (!info) return;
+  if (!info || /^No stats/.test(info.line)) return;
   show('bc-third', `<div class="tw-card" style="${teamVars(info.team)}"><span class="tw-spr">${sprite(info.id)}</span>
-    <div class="tw-body"><b class="tw-name">${esc(info.name)}</b><p class="tw-line">${esc(posName(info.slot))} · ${esc(/^No stats/.test(info.line) ? info.types.join(' and ') : info.line)}</p></div></div>`, 4.2);
+    <div class="tw-body"><b class="tw-name">${esc(info.name)}</b><p class="tw-line">${esc(posName(info.slot))} · ${esc(info.line)}</p></div></div>`, 4.2);
 }
 
 // ---------- the final ----------
@@ -337,7 +354,7 @@ export function afterPlay(g, before, stage, { aired = null } = {}) {
     if (best.kind === 'final') crowd(1);
   }
   // Back from a break on the aerial shot, once the result has had its moment.
-  if (!g.final && fresh.some((e) => e.kind === 'quarter')) BC.brk = g.quarter;
+  if (!g.final && fresh.some((e) => e.kind === 'quarter')) { BC.brk = g.quarter; render(); }
   if (fresh.some((e) => e.head === 'Two-minute warning')) flash('Two-minute warning', '', 2600);
   // A game won in overtime ends on the score, not a quarter break: the final follows.
   if (g.final && best?.kind !== 'final' && aired !== 'final') BC.timers.final = setTimeout(() => { BC.aired = 'final'; playStinger('final'); }, best ? 2100 : 0); else if (homeCrowd === g.poss && before.poss === g.poss && g.down === 1 && before.down >= 3 && Math.random() < 0.6) {

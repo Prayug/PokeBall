@@ -1,10 +1,10 @@
 // The players waiting their turn: everyone on a roster who is not in the play stands by his own
 // team's bench, as tall as he is on the field, and jumps with the crowd when something happens.
 // They are cards that turn to the lens, all drawn at once, with pictures of the models themselves
-// (portraits.js); the small pictures from the menus stand in until his own is taken, during the
-// first plays of a game, and where there is no model to be had. Each player keeps his own place on
-// the touchline, so nobody shuffles about between plays; whoever goes in or comes off shrinks away
-// or grows back in a moment.
+// (portraits.js), taken during the first plays of a game: a man takes his place once his is there.
+// The small pictures from the menus stand in for the shot from the air before the kickoff, and where
+// there is no model to be had. Each player keeps his own place on the touchline, so nobody shuffles
+// about between plays; whoever goes in or comes off shrinks away or grows back in a moment.
 import * as THREE from 'three';
 import { SPRITES } from '../sprites.js';
 import { bodyOf } from '../body.js';
@@ -16,10 +16,11 @@ import { ACROSS, Portraits } from './portraits.js';
 
 const CELL = 128, SIDE = 8, MAX = SIDE * SIDE;
 const STEP = 0.08, AHEAD = 4; // one step of the work every so many seconds; models on their way at a time
+const LATE = 60; // so many seconds without a new picture, and the small ones do after all
 
 export class Reserves {
   constructor(uniforms, renderer) {
-    this.studio = new Portraits(renderer); this.rest = 0;
+    this.studio = new Portraits(renderer); this.rest = 0; this.quiet = this.small = this.late = false; this.dry = 0;
     this.group = new THREE.Group(); this.gen = 0; this.men = []; this.moving = false;
     [this.canvas, this.ctx] = canvas(CELL * SIDE, CELL * SIDE); const t = (this.sheet = new THREE.CanvasTexture(this.canvas)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
     const g = (this.geometry = new THREE.InstancedBufferGeometry()); g.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -76,7 +77,7 @@ export class Reserves {
   // the places behind and the small ones those in front, turn about, so that next to a man in his
   // own row there is always room for another.
   dress(teams) {
-    const gen = ++this.gen, x = this.ctx, R = rng(909); x.clearRect(0, 0, this.canvas.width, this.canvas.height); this.men = []; this.lp = null; this.studio.clear(); this.turn = null; this.sent = 0;
+    const gen = ++this.gen, x = this.ctx, R = rng(909); x.clearRect(0, 0, this.canvas.width, this.canvas.height); this.men = []; this.lp = null; this.studio.clear(); this.turn = null; this.sent = 0; this.dry = 0; this.late = false;
     teams.forEach((t, ti) => {
       const first = t.starters ?? t.lineup ?? {}, ids = (t.roster ?? []).filter((id) => SPRITES[id]), unit = [OFF_SLOTS, DEF_SLOTS].map((S) => [...new Set(S.map((k) => first[k]))].filter((id) => ids.includes(id)));
       // (One who plays both ways stands there once.)
@@ -110,20 +111,23 @@ export class Reserves {
     this.at.needsUpdate = this.who.needsUpdate = this.up.needsUpdate = true;
   }
 
+  // Who is to be seen there: whoever is not in the play, once there is a picture of his model. The
+  // small ones are pixel art. From the air nobody can tell, but beside the field they stood like
+  // stickers among solid people, so there the benches fill up over the first plays instead.
+  due(m) { return m.here && (m.pic || m.none || this.small) ? 1 : 0; }
   // Whoever is in this play leaves the line, and so does anyone hurt.
   ready(lp) {
     if (lp === this.lp || !lp?.players) return; this.lp = lp;
     const on = [new Set(), new Set()]; for (const p of lp.players) on[p.ti]?.add(p.id);
-    for (const m of this.men) { m.here = !on[m.ti].has(m.id) && !lp.g?.teams?.[m.ti]?.out?.[m.id]; m.want = m.here ? 1 : 0; }
+    for (const m of this.men) { m.here = !on[m.ti].has(m.id) && !lp.g?.teams?.[m.ti]?.out?.[m.id]; m.want = this.due(m); }
     this.moving = true;
   }
   // The sheet of pictures is empty again (the graphics card lost it): the small ones do until they are
   // all taken once more.
-  again() { for (const m of this.men) m.pic = 0; this.turn = null; this.studio.drop(); this.write(); }
+  again() { for (const m of this.men) m.pic = 0; this.late = true; this.turn = null; this.studio.drop(); this.write(); }
   // The light has changed: new pictures of everybody. The old ones do until then.
   light(look) { if (this.studio.light(look)) for (const m of this.men) m.old = !!m.pic; }
-  // The next pictures. Until his own is taken a man stands there as his small one, so the benches are
-  // never empty. Whoever is there now comes first. It is done where a frame that takes a little longer
+  // The next pictures. Whoever is there now comes first. It is done where a frame that takes a little longer
   // is not seen: between two plays, and never under a shot from the air (quiet). The models of the
   // next few come in meanwhile, one more sent for at each step: unpacking one takes a moment, and
   // two in the same frame would show.
@@ -134,10 +138,13 @@ export class Reserves {
     const cold = next.filter((m) => !S.has(m.id)); if (cold.length) S.send(cold[this.sent++ % cold.length].id);
     const m = this.men[this.turn] ?? next.find((q) => S.has(q.id)); if (!m) return;
     this.turn = m.cell; const side = S.take(m.id, m.cell); if (side === false) return;
-    if (side) m.pic = side; else m.none = !m.pic; m.old = false; this.turn = null; this.write();
+    if (side) m.pic = side; else m.none = !m.pic; m.old = false; this.turn = null; this.dry = 0; m.want = this.due(m); this.moving = true; this.write();
   }
   update(dt) {
-    this.develop(dt); if (!this.moving) return; let busy = false;
+    this.develop(dt); if (!this.late && this.lp && (this.dry += dt) > LATE) this.late = this.men.some((m) => m.here && !m.pic && !m.none);
+    // (At either end of the shot from the air the picture is cut, so nobody is seen to come or go.)
+    const small = this.quiet || this.late; if (small !== this.small) { this.small = small; for (const m of this.men) { m.want = this.due(m); if (!this.late) m.show = m.want; } this.moving = true; }
+    if (!this.moving) return; let busy = false;
     this.men.forEach((m, i) => { if (m.show !== m.want) { const d = m.want - m.show, s = Math.min(Math.abs(d), dt * 3.2); m.show += Math.sign(d) * s; busy ||= m.show !== m.want; } this.up.setX(i, m.show * (2 - m.show)); });
     this.up.needsUpdate = true; this.moving = busy;
   }

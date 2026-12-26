@@ -4,6 +4,7 @@
 // Usage: node test/clock.mjs [games, default 300]
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import * as E from '../src/engine.js';
+import { createLivePlay, playSeconds, snap, step } from '../src/live.js';
 
 const GAMES = Number(process.argv[2] ?? 300);
 const t0 = Date.now();
@@ -42,6 +43,9 @@ const statsOf = (g) => JSON.stringify(g.teams.map((t) => [t.stats, t.team]));
   check(E.callTimeout(t, 1) && t.timeouts[1] === 2 && !t.clockRunning, 'a timeout stops the clock and costs one');
   E.snapClock(t, 'normal', 'slant');
   check(t.clock === 300, 'no runoff after a timeout');
+  // A second one at a clock that this side has just stopped would buy nothing: it is kept. (The other
+  // side may still call its own.)
+  check(!E.callTimeout(t, 1) && t.timeouts[1] === 2 && E.callTimeout(t, 0) && t.timeouts[0] === 2, `the clock is stopped already: the second timeout is kept (${t.timeouts})`);
   const none = situation(1, { timeouts: [0, 0] });
   check(!E.callTimeout(none, 0), 'no timeout with none left');
   // The two-minute warning stops the runoff at 2:00, once.
@@ -86,6 +90,69 @@ const statsOf = (g) => JSON.stringify(g.teams.map((t) => [t.stats, t.team]));
   check(k.final && k.winner === 0 && k.score.join() === '24,20', `kneeling runs out the clock (${k.score} final ${k.final})`);
   const nok = situation(5, { quarter: 4, clock: 200, running: false, timeouts: [3, 3], spot: 40, down: 1, score: [24, 20] });
   check(!E.canKneelOut(nok), 'too much time to kneel against three timeouts');
+  // After the knee on fourth down the ball goes over: no play clock runs off after it.
+  check(!E.canKneelOut(situation(5, { quarter: 4, clock: 45, running: true, timeouts: [3, 0], spot: 40, down: 4, score: [24, 20] })), 'no knee on fourth down with more time left than one play clock');
+  // Backed up at the end of the half: a knee, but on fourth down only one that ends it. With the clock
+  // stopped it would hand them the ball in front of the goal: then it is kicked away.
+  const back = (s) => E.clockLean(situation(9, { quarter: 2, clock: 28, running: false, timeouts: [3, 3], spot: 6, down: 2, score: [10, 7], ...s }));
+  check(back({}) === 'kneel' && back({ down: 4 }) === 'punt' && back({ down: 4, running: true }) === 'kneel' && back({ down: 4, clock: 2 }) === 'kneel', `a knee before the half on fourth down only where it ends it (${back({})}, ${back({ down: 4 })}, ${back({ down: 4, running: true })})`);
+  // Wherever it says yes, knees end the game, against a defense that spends every timeout it has.
+  let said = 0, lost = [];
+  for (let i = 0; i < 2400; i++) {
+    const s = { quarter: 4, clock: 2 + ((i * 7) % 150), running: i % 5 > 1, timeouts: [3, i % 4], spot: 12 + (i % 60), down: 1 + ((i >> 2) % 4), score: [24, 20] }, r = situation(600 + i, s);
+    if (s.clock <= 120) r.warned = { 4: true };
+    if (!E.canKneelOut(r)) continue;
+    said++;
+    for (let j = 0; j < 6 && !r.final && r.poss === 0; j++) { if (r.clockRunning) E.callTimeout(r, 1); if (E.snapClock(r, 'milk', 'kneel')) E.runPlay(r, 'kneel', 'base'); }
+    if (!r.final) lost.push(`${s.clock} s, down ${s.down}, ${s.timeouts[1]} timeouts, ${s.running ? 'running' : 'stopped'}`);
+  }
+  check(said > 300 && !lost.length, `where a side can kneel it out, the knees end the game (${lost.length} of ${said} did not: ${lost.slice(0, 3).join('; ')})`);
+}
+
+// ---------- a person's last snap of a half ----------
+{
+  const mine = (s) => situation(8, { quarter: 2, clock: 9, running: true, spot: 60, manual: [true, false], ...s });
+  // Called in time, but the runoff is longer than the clock: his side stops it with a timeout it still has.
+  const a = mine({ timeouts: [2, 3] });
+  check(E.snapClock(a, 'normal', 'post') && a.clock === 9 && a.quarter === 2 && a.timeouts.join() === '1,3', `a pass called with 0:09 left gets its snap for a timeout (${a.clock} s, Q${a.quarter}, ${a.timeouts})`);
+  // Nothing left to stop it with: the half is over.
+  const b = mine({ clock: 5, timeouts: [0, 3] });
+  check(!E.snapClock(b, 'hurry', 'post') && b.quarter === 3, 'without a timeout the half ends');
+  // Ahead late, or on a knee, nobody wants the clock stopped.
+  const c = mine({ quarter: 4, score: [24, 20] });
+  check(!E.snapClock(c, 'normal', 'post') && c.final && c.timeouts[0] === 3, 'a side that is ahead late lets it run out');
+  const k = mine({});
+  E.snapClock(k, 'milk', 'kneel');
+  check(k.quarter === 3 || k.timeouts[0] === 3, 'a knee takes no timeout');
+  // A spike is there to stop the clock, and with four seconds left it does: there is one more snap after it.
+  for (let i = 0; i < 40; i++) { const s = situation(20 + i, { quarter: 4, clock: 4 + (i % 4), running: true, spot: 60, score: [20, 24], timeouts: [0, 3], manual: [true, false] }); if (!E.snapClock(s, 'hurry', 'spike') || !E.runPlay(s, 'spike', 'base') || s.final || s.clock < 1) { check(false, `a spike with 0:0${4 + (i % 4)} left leaves a second for another snap (seed ${20 + i}, ${s.clock} s)`); break; } }
+  // One snap left and points worth having, too far for a kick: it goes deep, whatever the down says.
+  let deep = 0, kicks = 0;
+  for (let i = 0; i < 60; i++) { const s = situation(100 + i, { quarter: 2, clock: 5, spot: 45, down: 3, toGo: 2 }), near = situation(100 + i, { quarter: 2, clock: 5, spot: 80, down: 2, toGo: 8 }); check(E.lastSnap(s), 'five seconds and a stopped clock are one snap'); if (E.OFF_PLAYS[E.aiOffenseCall(s)].depth === 'deep') deep++; if (E.aiOffenseCall(near) === 'fg') kicks++; }
+  check(deep >= 54 && kicks >= 54, `the last snap of a half is a long throw (${deep} of 60) or a kick (${kicks} of 60)`);
+  // A kickoff return that takes the last seconds ends the half, or the game: no snap after it. (A touchdown has its try.)
+  let ran = 0, extra = 0;
+  for (let i = 0; i < 120; i++) for (const quarter of [2, 4]) {
+    const g = situation(300 + i, { quarter, clock: 5, score: [24, 20] }); Object.assign(g, { phase: 'kickoff', kick: { kicker: 0, free: false } });
+    E.runPlay(g, 'kick_deep', 'base');
+    if (g.clock > 0 && g.quarter === quarter) continue;
+    ran++; if (g.quarter === quarter && !g.final && g.phase === 'play') extra++;
+  }
+  check(ran > 40 && !extra, `a return that runs the clock out is the last play (${extra} of ${ran} left a snap at 0:00)`);
+  // The same kick played out on the field, the way the page and the server play it.
+  ran = extra = 0;
+  for (let i = 0; i < 30; i++) {
+    const g = situation(700 + i, { quarter: 2, clock: 3, spot: 35 }); Object.assign(g, { phase: 'kickoff', kick: { kicker: 0, free: false }, liveKicks: true });
+    const lp = createLivePlay(g, 'kick_deep', 'base', {});
+    for (let k = 0; k < 2000 && !lp.set; k++) step(lp, null);
+    snap(lp);
+    for (let k = 0; k < 4000 && lp.phase !== 'dead'; k++) step(lp, null);
+    E.runLivePlay(g, 'kick_deep', 'base', lp.result, playSeconds(lp));
+    if (g.clock > 0 && g.quarter === 2) continue; // (a touchback takes no time)
+    ran++; if (g.quarter === 2 && g.phase === 'play') extra++;
+  }
+  check(ran > 8 && !extra, `so is one played on the field (${extra} of ${ran} left a snap at 0:00)`);
+  check(!E.lastSnap(situation(9, { quarter: 1, clock: 5 })) && !E.lastSnap(situation(9, { quarter: 4, clock: 5, score: [24, 20] })), 'not at the end of the first quarter, nor with a lead late');
 }
 
 // ---------- the try ----------
@@ -148,6 +215,8 @@ for (let i = 0; i < GAMES; i++) {
   }
   check(g.final, `game ${i} finishes`);
   for (const ti of [0, 1]) check(g.qs[ti].reduce((a, b) => a + (b ?? 0), 0) === g.score[ti], `game ${i}: the quarter scores add up`);
+  // (A run that ends in a lost fumble counts for the team as it does for the runner.)
+  for (const T of g.teams) { const ry = Object.values(T.stats).reduce((a, s) => a + (s.ry ?? 0), 0); check(T.team.rushYds === ry && T.team.yds === T.team.rushYds + T.team.passYds, `game ${i}: the team's ${T.team.rushYds} rushing yards are its runners' ${ry}, and all of them add up (${T.team.yds})`); }
   const warns = g.log.filter((e) => e.head === 'Two-minute warning');
   check(warns.length <= 2 && new Set(warns.map((e) => e.q)).size === warns.length, `game ${i}: at most one two-minute warning a half`);
   for (const e of g.log) {

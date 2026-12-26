@@ -24,7 +24,7 @@ export function renderOffseason() {
   const others = L.teams.filter((t) => !t.user);
   return `<section class="offseason">
     ${pageHead({ kicker: `Season ${L.season} offseason`, title: 'Camp and cuts',
-    line: `Camp is over: whoever played the most came back better. Now choose ${need} to let go. They join the free agents, where every team bids for them, and the rookie draft fills the spots left over.`,
+    line: `Camp is over: whoever played the most came back better. Now choose ${need} to let go. They join the free agents, where every team bids for them, and the draft fills the spots left over.`,
     side: '<button class="btn" data-act="suggestcuts">Suggested cuts</button>',
     main: `<button class="btn primary" data-act="finishoffseason" ${left ? 'disabled' : ''}>${left > 0 ? `Choose ${left} more` : left < 0 ? `Keep ${-left} more` : `Confirm ${need} cuts`}</button>` })}
     <div class="season-grid">
@@ -35,7 +35,7 @@ export function renderOffseason() {
             return `<li><label class="check ${cuts.has(id) ? 'cut' : ''}"><input type="checkbox" data-cut="${id}" ${cuts.has(id) ? 'checked' : ''}>
               <span class="slot">${slotOf(id) ? posName(slotOf(id)) : 'BN'}</span>${sprite(id, 'xs')}<span class="cn"><span>${esc(P(id).name)}</span>${c ? `<small class="good" title="${esc(gainText(c.gains))}">${gainShort(c.gains)}</small>` : ''}</span>${ovr(P(id).ovr[k])}</label></li>`;
           }).join('')}</ul>
-          <p class="small muted">Tick who goes. Green is what they gained at camp: every ${LG.SNAPS_PER_POINT} snaps last season is worth +2 to a rating their position uses, up to +8 a season and +${LG.GROWTH_CAP} in a career. BN is the bench.</p></div>
+          <p class="small muted">Tick who goes. Green is what they gained at camp: every ${LG.SNAPS_PER_POINT} snaps last season is worth +2 to a rating their position uses, up to +8 a season and +${LG.GROWTH_CAP} in a career.${rows.some((id) => !slotOf(id)) ? ' BN is the bench.' : ''}</p></div>
       </div>
       <div class="col">
         ${hofClassHtml(L)}

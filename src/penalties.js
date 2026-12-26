@@ -6,15 +6,16 @@ import { chance, clamp, eff, nm } from './engine.js';
 
 // side: the side that commits it. pre: a dead-ball foul before the snap (no play). yards: the
 // distance; spot: enforced where it happened. auto: an automatic first down. Offensive fouls
-// replay the down.
+// replay the down. why: what he did, for somebody who has never heard the word (the result card,
+// the call sheet and the booth say it).
 export const PENALTIES = {
-  false_start: { name: 'False start', side: 'off', yards: 5, pre: true },
-  offside: { name: 'Offside', side: 'def', yards: 5, pre: true },
-  delay_of_game: { name: 'Delay of game', side: 'off', yards: 5, pre: true },
-  hold_off: { name: 'Holding', side: 'off', yards: 10 },
-  hold_def: { name: 'Defensive holding', side: 'def', yards: 5, auto: true },
-  dpi: { name: 'Pass interference', side: 'def', spot: true, auto: true },
-  opi: { name: 'Offensive pass interference', side: 'off', yards: 10 },
+  false_start: { name: 'False start', side: 'off', yards: 5, pre: true, why: 'He moved before the snap' },
+  offside: { name: 'Offside', side: 'def', yards: 5, pre: true, why: 'He was over the line at the snap' },
+  delay_of_game: { name: 'Delay of game', side: 'off', yards: 5, pre: true, why: 'They snapped the ball too late' },
+  hold_off: { name: 'Holding', side: 'off', yards: 10, why: 'He grabbed the man he was blocking' },
+  hold_def: { name: 'Defensive holding', side: 'def', yards: 5, auto: true, why: 'He held on to a receiver' },
+  dpi: { name: 'Pass interference', side: 'def', spot: true, auto: true, why: 'He hit the receiver before the ball got there' },
+  opi: { name: 'Offensive pass interference', side: 'off', yards: 10, why: 'He pushed his man away to get open' },
 };
 
 // How much more often than an average player a Pokémon commits a foul: 1 at 70 awareness,
@@ -73,7 +74,8 @@ export function simFouls(g, r) {
     if (id != null && chance(g, RATES.holdCover * sloppy(eff(g, d, id, 'awr')))) { out.push(foul('hold_def', d, id, 6, 0)); break; }
   }
   if (r.incomplete && r.cov != null && chance(g, RATES.dpi * sloppy(eff(g, d, r.cov, 'awr')))) out.push(foul('dpi', d, r.cov, Math.max(1, r.air ?? 8), 0));
-  else if (!r.incomplete && r.carrier != null && chance(g, RATES.opi * sloppy(eff(g, o, r.carrier, 'awr')))) out.push(foul('opi', o, r.carrier, r.air ?? 5, 0));
+  // (alone, on the live field: there was nobody he could have pushed away.)
+  else if (!r.incomplete && r.carrier != null && chance(g, RATES.opi * sloppy(eff(g, o, r.carrier, 'awr'))) && !r.alone) out.push(foul('opi', o, r.carrier, r.air ?? 5, 0));
   return out;
 }
 
@@ -118,6 +120,6 @@ export function announce(g, f, acc, before, accepted = true) {
   const yd = Math.abs(acc.moved);
   const ord = ['', '1st', '2nd', '3rd', '4th'];
   const what = !accepted ? 'The penalty is declined.' : P.side === 'off' ? `${yd}-yard penalty, repeat ${ord[before.down]} down.`
-    : `${P.spot ? (yd ? `Spot foul, ${yd} yard${yd === 1 ? '' : 's'}` : 'Spot foul, the ball stays at the 1') : `${yd}-yard penalty`}${acc.first ? ', automatic first down' : `, repeat ${ord[before.down]} down`}.`;
+    : `${P.spot ? (yd ? `Spot foul, ${yd} yard${yd === 1 ? '' : 's'}` : 'Spot foul, the ball stays at the 1') : `${yd}-yard penalty`}${acc.first ? (P.auto ? ', automatic first down' : ', first down') : `, repeat ${ord[before.down]} down`}.`;
   return `Flag: ${P.name}, ${side}, ${who}. ${what}`;
 }

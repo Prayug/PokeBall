@@ -16,10 +16,11 @@ import { MODEL_INDEX } from './models3d.js';
 import { bodyOf, fitModel, setMeasured } from './body.js';
 import { PLAYERS } from './ratings.js';
 import { FIX } from './modelfix.js';
-import { POSE } from './anim3d.js';
-import { legAt, runOf } from './gait.js';
+import { POSE, holdOut } from './anim3d.js';
+import { legAt, runOf, strideU } from './gait.js';
 import { autoRig, coilBody, unskin } from './autorig.js';
 import { prepareEyes, attachBlink } from './blink.js';
+import { lightBody } from './arena/light.js';
 
 export const hasModel = (id) => MODEL_INDEX[id] != null;
 
@@ -84,16 +85,31 @@ export function modelTemplate(id) {
   T.parsing = true;
   loader.parse(b64ToBuffer(b64), '', (gltf) => {
     delete bank.glb[id];
-    try { finish(T, gltf); } catch (e) { console.warn('model', id, e); T.failed = true; }
-    T.parsing = false;
+    jobs.push([T, finish(T, gltf)]); if (jobs.length === 1) setTimeout(work);
   }, (e) => { console.warn('model', id, e); T.failed = true; T.parsing = false; });
   return T;
 }
 
-function finish(T, gltf) {
+// A model is made ready in steps (finish stops at every yield), one model after the other, with pictures
+// drawn in between. All in one go it held the game up for a tenth of a second or two whenever somebody new
+// walked on, and for a good deal longer on a slow phone.
+const jobs = [];
+function work() {
+  const t0 = performance.now();
+  do {
+    const [T, steps] = jobs[0]; let over = true;
+    try { over = steps.next().done; } catch (e) { console.warn('model', T.id, e); T.failed = true; }
+    if (over) { T.parsing = false; jobs.shift(); }
+  } while (jobs.length && (document.hidden || performance.now() - t0 < 5));
+  if (jobs.length) setTimeout(work);
+}
+
+function* finish(T, gltf) {
   const scene = gltf.scene;
   cleanMeshes(scene, FIX[T.id]);
   if (FIX[T.id]?.bones === false) unskin(scene);
+  if (FIX[T.id]?.mould) mould(scene, FIX[T.id].mould);
+  if (FIX[T.id]?.pose) strike(scene, FIX[T.id].pose);
   if (FIX[T.id]?.rot) {
     const g = new THREE.Group();
     g.rotation.set(...FIX[T.id].rot);
@@ -101,12 +117,15 @@ function finish(T, gltf) {
     scene.add(g);
     scene.updateMatrixWorld(true);
   }
+  const lit = new Map();
   scene.traverse((o) => {
     if (o.isMesh) {
       o.castShadow = true; o.receiveShadow = false; o.frustumCulled = false;
+      giveLight(o, lit);
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       // (Vertex colors in one format, without the alpha nobody uses: three.js looks a material's
       // shader up again whenever it goes from a mesh with it to one without.)
+      if (FIX[T.id]?.corners === false) { o.geometry.deleteAttribute('color'); for (const m of mats) m.vertexColors = false; }
       const C = o.geometry.attributes.color;
       if (C?.itemSize === 4 && !mats.some((m) => m.transparent && /glass|aura|effect|fx/i.test(m.name))) {
         const rgb = new Float32Array(C.count * 3);
@@ -118,54 +137,196 @@ function finish(T, gltf) {
         // lights: no metal, soft roughness, textures in sRGB.
         if (m.metalness != null) m.metalness = 0;
         if (m.roughness != null) m.roughness = Math.max(0.55, m.roughness);
+        // (Nor real glass, the jelly of Reuniclus: for that three.js draws everything behind it a second
+        // time, in every picture. It is see-through as it is.)
+        if (m.transmission > 0) m.transmission = 0;
+        // (A skin exported as light, Pheromosa's, or lit by its own picture a second time, Ariados's,
+        // has no shadow side and is as bright at night as by day.)
+        if (m.emissiveMap && (!m.map || m.map.source === m.emissiveMap.source)) {
+          if (!m.map) { m.map = m.emissiveMap; m.color.set('#ffffff'); }
+          m.emissiveMap = null; m.emissive.set('#000000');
+        }
         if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
-        m.side = THREE.FrontSide;
+        if (FIX[T.id]?.tone && !m.userData.toned) { m.color.multiplyScalar(FIX[T.id].tone); m.userData.toned = true; }
+        m.side = FIX[T.id]?.both ? THREE.DoubleSide : THREE.FrontSide;
         // Some exports mark the whole body as alpha-blended (the texture's alpha holds a
         // shading mask, not transparency), which draws Corviknight and Quaquaval see-through
-        // and out of order. Bodies are drawn solid.
-        if (m.transparent && !/glass|aura|effect|fx/i.test(m.name)) { m.transparent = false; m.depthWrite = true; }
-        // Flames come as a dark texture whose alpha is the shape (the games color them in a
-        // shader): drawn glowing, orange or a ghost's violet, cut out by that alpha.
-        if (/fire|flame/i.test(m.name) && m.emissive) {
-          m.emissive.set(PLAYERS[T.id]?.types.includes('Ghost') ? '#7a63ff' : '#ff8a1e');
-          m.emissiveIntensity = 1.1;
-          if (m.map) m.alphaTest = 0.3;
+        // and out of order. Bodies are drawn solid; only a picture laid over the skin is not.
+        // (Nor is what the export makes thin by a number and not by its texture: the jelly around
+        // Reuniclus, the water Araquanid breathes, the mist of Spiritomb. The face is inside it.)
+        const flame = !!m.emissive && (FIX[T.id]?.glow?.[m.name] ?? /fire|flame/i.test(m.name));
+        if (flame) burn(m, typeof flame === 'string' ? flame : null, T.id);
+        else if (m.transparent && m.opacity > 0 && m.opacity < 0.97) m.depthWrite = false;
+        else if (FIX[T.id]?.cut?.test(m.name)) { m.transparent = false; m.depthWrite = true; m.alphaTest = 0.5; }
+        else if (m.transparent && !m.userData.laid && !/glass|aura|effect|fx/i.test(m.name)) {
+          if (!FIX[T.id]?.solid?.test(m.name) && isDecal(m)) layOver(m); else { m.transparent = false; m.depthWrite = true; }
         }
+        // (Light of his own for everything that is drawn solid, and for a face laid over it.)
+        if (!flame && m.isMeshStandardMaterial && (!m.transparent || m.userData.laid)) lightBody(m);
       }
+      if (mats.every((m) => m.userData.laid)) o.castShadow = false;
     }
   });
+  yield;
   // Bare meshes get a skeleton built for them (autorig.js).
   let bones = 0;
   scene.traverse((o) => { if (o.isBone) bones++; });
-  if (!bones) T.autoRig = autoRig(scene, !!PLAYERS[T.id]?.types.includes('Flying'), FIX[T.id]?.body === 'quad', FIX[T.id]?.legs, FIX[T.id]?.arms !== false);
+  if (!bones) T.autoRig = autoRig(scene, !!PLAYERS[T.id]?.types.includes('Flying') || !!FIX[T.id]?.wings, FIX[T.id]);
+  yield;
   const clips = {};
   if (FIX[T.id]?.clips !== false) for (const c of gltf.animations) clips[c.name] = c;
   if (FIX[T.id]?.gaits === false) { delete clips.walk; delete clips.run; }
+  if (FIX[T.id]?.idle === false) delete clips.idle;
   for (const k of ['idle', 'walk', 'run']) if (clips[k]) stripRootMotion(clips[k]);
-  dropBrokenClips(scene, clips);
+  const held = { still: clips.idle, run: clips.run }[FIX[T.id]?.idle]; if (held && held === clips.run) delete clips.glad;
+  const moment = (name, c) => new THREE.AnimationClip(name, 1, c.tracks.map((tr) => new tr.constructor(tr.name, [0], tr.values.slice(0, tr.values.length / tr.times.length))));
+  if (held) clips.idle = moment('idle', held);
+  else if (clips.idle && FIX[T.id]?.idle) turnClip(scene, clips.idle, FIX[T.id].idle);
+  yield* dropBrokenClips(scene, clips);
   // Long straight bodies are coiled (a clip would pose them itself).
-  if (!clips.idle) T.coiled = coilBody(scene, posedPoints(scene, null).pts);
+  if (!clips.idle && FIX[T.id]?.coil !== false) T.coiled = coilBody(scene, posedPoints(scene, null).pts);
+  // One that holds a moment of a clip has it in his bones from the start, since the rig takes its axes from
+  // how they stand. (Flareon's file has him the other way round: his legs ran backward, and lying on his belly
+  // his paws were on his back. Gholdengo's arms swung out to the sides.)
+  if (held && clips.idle) {
+    for (const tr of clips.idle.tracks) { const at = THREE.PropertyBinding.parseTrackName(tr.name), o = THREE.PropertyBinding.findNode(scene, at.nodeName); o?.[at.propertyName]?.fromArray?.(tr.values); }
+    delete clips.idle; scene.updateMatrixWorld(true);
+  }
+  // On the turf he holds the first moment of his own idle: how he lies is worked out from that one (restOf).
+  // (Glastrier went on rearing down there, and Cyclizar on doing press-ups.)
+  if (clips.idle) clips.still = moment('still', clips.idle);
+  yield;
   // Measure in the idle pose, from the posed vertices themselves (skinned ones follow the
   // bones): the feet, the height of the body without the last few percent of spikes and wing
   // tips, the core of the mass (the middle 80% of the vertices to the side and front to back)
   // and the tips of everything (but a stray vertex or two). The model is centered on its core,
   // so a long tail does not push the body off its spot.
-  const { xs, ys, zs } = posedPoints(scene, clips.idle);
-  const yMin = ys[0], yTop = q(ys, 0.97);
-  const cx = (q(xs, 0.1) + q(xs, 0.9)) / 2, cz = (q(zs, 0.1) + q(zs, 0.9)) / 2;
-  const core = { side: Math.max(cx - q(xs, 0.1), q(xs, 0.9) - cx), front: q(zs, 0.9) - cz, back: cz - q(zs, 0.1) };
-  const tips = { side: Math.max(cx - q(xs, 0.002), q(xs, 0.998) - cx), front: q(zs, 0.998) - cz, back: cz - q(zs, 0.002) };
+  const probe = cloneSkinned(scene), fig = { root: probe, rig: buildRig(probe, T.id), template: T, cur: null }, R = fig.rig;
+  if (clips.idle) { const mx = new THREE.AnimationMixer(probe); fig.cur = mx.clipAction(clips.idle).play(); mx.update(0.01); }
+  // (The feet, where he stands on two, and not the tail of one modelled in flight, that hangs down
+  // past them and is lifted out of the turf in a game, see raiseTail: Articuno was measured from
+  // the end of its train and came out half a yard tall.)
+  const upright = R?.legs >= 2 && !R.quad && FIX[T.id]?.body !== 'flyer', P = pointsOf(probe, upright ? R : null), yTop = q(P.ys, 0.97);
+  const yMin = P.feet - P.ys[0] > (yTop - P.ys[0]) * 0.08 ? P.feet : P.ys[0];
+  const rim = FIX[T.id]?.rim ?? 0.1, cx = (q(P.xs, 0.1) + q(P.xs, 0.9)) / 2, cz = (q(P.zs, rim) + q(P.zs, 1 - rim)) / 2;
+  const reach = ({ xs, zs }, f) => ({ side: Math.max(cx - q(xs, f), q(xs, 1 - f) - cx), front: q(zs, 1 - f) - cz, back: cz - q(zs, f) });
+  T.offset = new THREE.Vector3(-cx, -yMin, -cz); T.spread = (2 * reach(P, 0.002).side) / (yTop - yMin);
+  // And again as he stands in a game, his arms let down and his wings folded. That is the room he
+  // takes up, and nobody is drawn small for arms and wings he was only modelled holding out: the
+  // Machamp in his T-pose was a head shorter than the others of his class.
+  let S = P;
+  yield;
+  if (R && !R.quad && R.bones.some((e) => e.upper || (upright && e.tip))) { keepClip(fig); resetLimbs(fig); hangArms(fig, 0.9); if (upright) foldWings(fig, 0.85); S = pointsOf(probe); }
+  const tips = reach(S, 0.002), least = (f) => { const a = reach(P, f), b = reach(S, f); for (const k in a) a[k] = Math.min(a[k], b[k]); return a; }, core = least(0.1);
   const B = bodyOf(T.id);
-  prepareEyes(scene, yTop - yMin);
-  const s = fitModel(B, yTop - yMin, core, tips);
+  yield;
+  if (FIX[T.id]?.blink !== false) prepareEyes(scene, yTop - yMin);
+  const s = fitModel(B, yTop - yMin, core, { ...least(0.002), tail: tailLength(P) });
   // The footprint formations space this Pokémon by: what is actually drawn.
   const gw = T.coiled ? 1 : B.girth ?? 1; // a coiled serpent has its girth already
   setMeasured(T.id, tips.side * s * gw, tips.front * s * gw, tips.back * s * gw);
   Object.assign(T, {
     ready: true, scene, clips, scale: s, girth: gw,
-    offset: new THREE.Vector3(-cx, -yMin, -cz),
-    core: (core.front + core.back) * s * gw, height: (yTop - yMin) * s, fullHeight: (ys[ys.length - 1] - yMin) * s, width: tips.side * 2 * s * gw, depth: (tips.front + tips.back) * s * gw,
+    core: (core.front + core.back) * s * gw, height: (yTop - yMin) * s, fullHeight: (P.ys.at(-1) - yMin) * s, width: tips.side * 2 * s * gw, depth: (tips.front + tips.back) * s * gw,
   });
+}
+
+// Thirty-six exports are marked "unlit" and come without normals. The loader gives those a material
+// that no light reaches: a flat cut-out that glows at night and has no shaded side by day. They get
+// normals and the same kind of material as every other body. (made: one new material for each old
+// one, so that meshes which shared one still do.)
+function giveLight(o, made) {
+  const g = o.geometry, flat = (m) => m.isMeshBasicMaterial;
+  if (!g.attributes.normal) smoothNormals(g);
+  if (![].concat(o.material).some(flat)) return;
+  const light = (m) => {
+    if (!flat(m)) return m;
+    if (!made.has(m)) {
+      const n = new THREE.MeshStandardMaterial({ map: m.map, color: m.color, vertexColors: m.vertexColors, transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest, side: m.side, roughness: 0.7, metalness: 0 });
+      n.name = m.name; made.set(m, n);
+    }
+    return made.get(m);
+  };
+  o.material = Array.isArray(o.material) ? o.material.map(light) : light(o.material);
+}
+// Normals from the triangles. A vertex that was split along a seam of the texture shares its normal
+// with its twins, or the seam shows as a line across the body; across a real edge (over 60 degrees)
+// it does not, or the blocks of Garganacl go round.
+function smoothNormals(g) {
+  // (Not into the ones it came with: some exports pack them into whole numbers, too coarse to add up in.)
+  g.deleteAttribute('normal'); g.computeVertexNormals();
+  const P = g.attributes.position, N = g.attributes.normal, at = new Map(), src = N.array.slice(), v = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (let i = 0; i < P.count; i++) { const k = `${P.getX(i)},${P.getY(i)},${P.getZ(i)}`; if (at.has(k)) at.get(k).push(i); else at.set(k, [i]); }
+  for (const twins of at.values()) {
+    if (twins.length < 2) continue;
+    for (const i of twins) {
+      a.fromArray(src, i * 3); v.set(0, 0, 0);
+      for (const j of twins) if (a.dot(b.fromArray(src, j * 3)) > 0.5) v.add(b);
+      if (v.lengthSq() > 0) { v.normalize(); N.setXYZ(i, v.x, v.y, v.z); }
+    }
+  }
+}
+
+// Flames come as a dark texture whose alpha is the shape (the games color them in a shader): drawn
+// glowing, orange or a ghost's violet, cut out by that alpha. Those whose name says nothing of a
+// flame have their color in modelfix.js (glow) and their shape in white on black.
+function burn(m, color, id) {
+  if (m.map && !m.transparent && !m.alphaTest) m.alphaMap = m.map;
+  if (color) m.color.set(color);
+  m.transparent = false; m.depthWrite = true;
+  m.emissive.set(color ?? (PLAYERS[id]?.types.includes('Ghost') ? '#7a63ff' : '#ff8a1e'));
+  m.emissiveIntensity = 1.1;
+  if (m.map) m.alphaTest = 0.3;
+  // (In front of what it burns on: Incineroar's belt lies in the very same place, and which of the
+  // two was seen changed from one game to the next.)
+  m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -1;
+}
+
+// Move the points of a bare mesh, before anything is measured or rigged (modelfix.js, mould).
+function mould(scene, move) {
+  scene.updateMatrixWorld(true);
+  const v = new THREE.Vector3(), back = new THREE.Matrix4();
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const p = o.geometry.attributes.position, out = new Float32Array(p.count * 3); back.copy(o.matrixWorld).invert();
+    for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld); move(v); v.applyMatrix4(back).toArray(out, i * 3); }
+    o.geometry = o.geometry.clone(); o.geometry.setAttribute('position', new THREE.BufferAttribute(out, 3)); smoothNormals(o.geometry);
+  });
+}
+
+// Turn some of the bones a model came with (modelfix.js, pose: [which, [x, y, z], size, move], radians about
+// the model's own axes): each turn carries along what hangs from the bone, so the same one for every
+// link of a chain rolls it up. (size: how much longer or shorter it gets, along its own three axes; move:
+// how far it is put elsewhere, along the model's axes and in its own units.)
+function strike(scene, pose) {
+  scene.updateMatrixWorld(true);
+  const turns = [];
+  scene.traverse((b) => { if (b.isBone) for (const [which, by, size, move] of pose) if (which.test(b.name)) turns.push([b, b.parent.getWorldQuaternion(new THREE.Quaternion()), new THREE.Quaternion().setFromEuler(new THREE.Euler(...by)), size, move]); });
+  for (const [b, frame, turn, size, move] of turns) {
+    if (move) b.position.add(new THREE.Vector3(...move).applyQuaternion(frame.clone().invert()).divide(b.parent.getWorldScale(new THREE.Vector3())));
+    b.quaternion.premultiply(turn.multiply(frame).premultiply(frame.clone().invert())); if (size) b.scale.set(...size);
+  }
+}
+
+// A picture laid over the skin: an iris on the eyeball, a lid, a marking. Its texture is clear but
+// for that picture, where a body's texture is not. Drawn solid like a body, the clear part lies over
+// the face as a black mask: fifty species looked out of one.
+let small = null;
+function isDecal(m) {
+  const im = m.map?.image, N = 32;
+  if (!im || typeof document === 'undefined') return false;
+  if (!small) { const c = document.createElement('canvas'); c.width = c.height = N; small = c.getContext('2d', { willReadFrequently: true }); }
+  if (!small) return false;
+  small.clearRect(0, 0, N, N); small.drawImage(im, 0, 0, N, N);
+  const d = small.getImageData(0, 0, N, N).data; let clear = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 40) clear++;
+  return clear > 0.3 * N * N;
+}
+// Such a picture is mixed over what is under it, a hair in front so that the two do not flicker, and
+// throws no shadow of its own (finish()).
+function layOver(m) {
+  m.userData.laid = true; m.transparent = true; m.depthWrite = false;
+  m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -1;
 }
 
 const q = (a, f) => a[Math.min(a.length - 1, Math.max(0, Math.floor(f * (a.length - 1))))];
@@ -211,16 +372,25 @@ function dropLoose(scene, meshes, test) {
   }
 }
 
-function posedPoints(scene, clip, t = 0.01, perMesh = false) {
+function posedPoints(scene, clip, t = 0.01, perMesh = false, most = 9000) {
   const probe = cloneSkinned(scene);
   if (clip) { const mx = new THREE.AnimationMixer(probe); mx.clipAction(clip).play(); mx.update(t); }
-  probe.updateMatrixWorld(true);
-  const src = [], dst = [];
+  const src = [], P = pointsOf(probe, null, perMesh, most);
   scene.traverse((o) => { if (o.isMesh) src.push(o); });
+  for (const b of P.boxes) b.mesh = src[b.mesh];
+  return P;
+}
+const sorted = (a) => Float64Array.from(a).sort(); // (Numbers by themselves sort five times as fast.)
+// Where the skin of a posed model is (feet: the lowest of it that is not on a tail, given his rig), at
+// about so many points at most.
+function pointsOf(probe, rig = null, perMesh = false, most = 9000) {
+  probe.updateMatrixWorld(true);
+  const dst = [], tail = new Set(); let feet = Infinity;
+  for (const e of rig?.bones ?? []) if (e.part === 'tail' && e.depth === 0) e.bone.traverse((b) => tail.add(b));
   probe.traverse((o) => { if (o.isMesh) dst.push(o); });
   let total = 0;
   for (const o of dst) if (o.visible) total += o.geometry.attributes.position.count;
-  const stride = Math.max(1, Math.floor(total / 9000));
+  const stride = Math.max(1, Math.floor(total / most));
   const xs = [], ys = [], zs = [], pts = [], boxes = [];
   const v = new THREE.Vector3();
   dst.forEach((o, k) => {
@@ -233,22 +403,43 @@ function posedPoints(scene, clip, t = 0.01, perMesh = false) {
       v.applyMatrix4(o.matrixWorld);
       if (!Number.isFinite(v.x + v.y + v.z)) continue;
       if (box) box.expandByPoint(v);
-      else { xs.push(v.x); ys.push(v.y); zs.push(v.z); pts.push(v.x, v.y, v.z); }
+      else { xs.push(v.x); ys.push(v.y); zs.push(v.z); pts.push(v.x, v.y, v.z); if (tail.size && v.y < feet && !tail.has(boneOf(o, i))) feet = v.y; }
     }
-    if (box) boxes.push({ mesh: src[k], box, n: pos.count });
+    if (box) boxes.push({ mesh: k, box, n: pos.count });
   });
-  for (const a of [xs, ys, zs]) a.sort((m, n) => m - n);
-  return { xs, ys, zs, pts, boxes };
+  const X = sorted(xs), Y = sorted(ys), Z = sorted(zs);
+  return { xs: X, ys: Y, zs: Z, pts, boxes, feet: feet < Infinity ? feet : Y[0] };
+}
+// The bone a vertex hangs on most.
+function boneOf(o, i) {
+  const { skinIndex: si, skinWeight: sw } = o.geometry.attributes; if (!o.isSkinnedMesh || !si) return null;
+  let b = 0; for (let c = 1; c < 4; c++) if (sw.getComponent(i, c) > sw.getComponent(i, b)) b = c;
+  return o.skeleton.bones[si.getComponent(i, b)];
+}
+
+// How much of what reaches out behind him is only a tail (or ribbons, a vine): the length from its
+// tip to where he is a quarter as thick as at his thickest, in slices across him.
+function tailLength({ pts, zs }) {
+  const N = 40, z0 = q(zs, 0.002), dz = (q(zs, 0.998) - z0) / N || 1e-6, cut = Array.from({ length: N }, () => [Infinity, -Infinity, Infinity, -Infinity]);
+  for (let i = 0; i < pts.length; i += 3) {
+    const c = cut[Math.floor((pts[i + 2] - z0) / dz)]; if (!c) continue;
+    c[0] = Math.min(c[0], pts[i]); c[1] = Math.max(c[1], pts[i]); c[2] = Math.min(c[2], pts[i + 1]); c[3] = Math.max(c[3], pts[i + 1]);
+  }
+  // (Each with its neighbours: a body of few triangles has no vertex in some of them.)
+  const thick = cut.map((_, k) => { const n = cut.slice(Math.max(0, k - 2), k + 3), w = (a, b) => Math.max(...n.map((c) => c[b])) - Math.min(...n.map((c) => c[a])); return Math.max(0, w(0, 1)) * Math.max(0, w(2, 3)); });
+  const max = Math.max(...thick); return Math.max(0, thick.findIndex((a) => a > max * 0.25)) * dz;
 }
 
 // Some clips throw the body apart (Marshadow's idle flings its vertices twenty yards out):
-// a clip whose pose spreads the body to well over twice its bind-pose size is dropped.
-function dropBrokenClips(scene, clips) {
+// a clip whose pose spreads the body to well over twice its bind-pose size is dropped. (That shows
+// on some hundred points as well as on all of them.)
+function* dropBrokenClips(scene, clips) {
   const size = (P) => Math.max(q(P.xs, 0.98) - q(P.xs, 0.02), q(P.ys, 0.98) - q(P.ys, 0.02), q(P.zs, 0.98) - q(P.zs, 0.02));
-  const bind = size(posedPoints(scene, null));
+  const at = (clip, t) => size(posedPoints(scene, clip, t, false, 1200)), bind = at(null);
   for (const [k, c] of Object.entries(clips)) {
-    const worst = Math.max(...[0.25, 0.75].map((f) => size(posedPoints(scene, c, Math.max(0.01, c.duration * f)))));
+    const worst = Math.max(...[0.25, 0.75].map((f) => at(c, Math.max(0.01, c.duration * f))));
     if (!(worst < bind * 2.5)) delete clips[k];
+    yield;
   }
 }
 
@@ -312,6 +503,22 @@ function stripRootMotion(clip) {
   }
 }
 
+// His own idle turned round by so many radians (modelfix.js, idle): Chien-Pao stands about at a right
+// angle to the way he walks and runs. Turned are the bones the clip moves that hang from none it moves.
+function turnClip(scene, clip, by) {
+  scene.updateMatrixWorld(true);
+  const bone = (tr) => scene.getObjectByName(tr.name.slice(0, tr.name.lastIndexOf('.'))), moved = new Set(clip.tracks.map(bone)), q = new THREE.Quaternion(), v = new THREE.Vector3();
+  for (const tr of clip.tracks) {
+    const b = bone(tr), w = tr.values.length / tr.times.length;
+    let top = !!b;
+    b?.traverseAncestors((a) => { if (moved.has(a)) top = false; });
+    if (!top || tr.name.endsWith('.scale')) continue;
+    const frame = b.parent.getWorldQuaternion(new THREE.Quaternion()), turn = new THREE.Quaternion().setFromAxisAngle(v.set(0, 1, 0), by).multiply(frame).premultiply(frame.clone().invert());
+    tr.values = tr.values.slice(); // (Two clips may share their keys.)
+    for (let i = 0; i < tr.values.length; i += w) if (w === 4) q.fromArray(tr.values, i).premultiply(turn).toArray(tr.values, i); else v.fromArray(tr.values, i).applyQuaternion(turn).toArray(tr.values, i);
+  }
+}
+
 // One player's instance: group (yards) > pivot (whole-body lean, lift) > model (scaled).
 // What a skinned body's shadow is drawn with, kept apart from what everything else's is: with one
 // for both, three.js looks the shader up again every time it goes from the one kind to the other.
@@ -332,6 +539,7 @@ export function makeModelFigure(T) {
   for (const [k, c] of Object.entries(T.clips)) actions[k] = mixer.clipAction(c);
   const fig = { model: true, group, pivot, root: model, mixer, actions, cur: null, version: T.version, template: T, limbW: 0 };
   fig.rig = buildRig(model, T.id);
+  bendElbows(fig);
   attachBlink(fig);
   fig.hipH = fig.rig?.legs ? Math.max(0, (fig.rig.hipY + T.offset.y) * T.scale) : 0;
   contacts(fig);
@@ -339,9 +547,67 @@ export function makeModelFigure(T) {
   if (T.tailUp === undefined) {
     fig.mixer.update(0); keepClip(fig);
     T.tailUp = raiseTail(fig);
+    T.rest = restOf(fig);
+    if (T.rest.rolls) contacts(fig);
     if (fig.rig?.quad || !fig.rig?.hands?.R) holdPoint(fig);
+    T.hands = heldOut(fig);
   }
   return fig;
+}
+
+// The skeletons are bound with the arms straight out to the sides, and there the axis an elbow is to
+// bend about (across the body, for a forearm that comes up in front) runs along the arm. Kept from
+// there, a bend only twisted the forearm: three in four of those with arms threw, ran and carried the
+// ball on stiff ones. So the forearms and hands take their axes as they lie once the arm hangs at the
+// side, where hangArms puts it and where every pose starts from.
+function bendElbows(fig) {
+  const R = fig.rig, T = fig.template;
+  if (!R || R.quad) return;
+  if (FIX[T.id]?.elbows === false || !hangs(T)) return;
+  // (Or where modelfix.js has him hold it: Crabominable's fists are out in front of him.)
+  const [hx, hy, hz] = FIX[T.id]?.arms?.aim?.[0] ?? [0.3, -0.95, 0.17];
+  const q = new THREE.Quaternion(), d = new THREE.Vector3(), t = new THREE.Vector3(), seen = new Map();
+  for (const e of R.bones) {
+    if (e.part !== 'arm' || !(e.seg >= 1)) continue;
+    // (A hand goes by its forearm, which hangs along with the arm.)
+    const upper = R.bones.find((o) => o.upper && (o.bone === e.bone.parent || o.bone === e.bone.parent?.parent));
+    const own = R.bones.find((o) => o.seg === 1 && (o === e || o.bone === e.bone.parent));
+    if (!upper || !own || own.bone.position.lengthSq() < 1e-12) continue;
+    if (!seen.has(own)) {
+      const k = d.copy(own.bone.position).normalize();
+      d.set(k.dot(own.lat), k.dot(own.up), k.dot(own.fwd)).normalize();
+      seen.set(own, new THREE.Quaternion().setFromUnitVectors(d, t.set((upper.side || 1) * hx, hy, hz).normalize()).invert());
+    }
+    q.copy(seen.get(own));
+    const { lat, up, fwd } = e, turned = (x, y, z) => { d.set(x, y, z).applyQuaternion(q); return new THREE.Vector3().addScaledVector(lat, d.x).addScaledVector(up, d.y).addScaledVector(fwd, d.z).normalize(); };
+    Object.assign(e, { lat: turned(1, 0, 0), up: turned(0, 1, 0), fwd: turned(0, 0, 1) });
+  }
+}
+
+// Where his two hands are when he holds his arms out for a ball (holdOut), for one height of the arms after the
+// other: how high over his shoulders, and how far each arm has to turn in for the hands to meet round the ball
+// (Animator.catching). Measured on him, once per species: arms that hang wide of a broad body (Rillaboom,
+// Machamp, Hariyama) stayed a yard and a half apart, and the ball went through between them.
+function heldOut(fig) {
+  const R = fig.rig, T = fig.template, H = R && !R.quad ? R.hands : null, side = (s) => R.bones.find((e) => e.upper && e.side * s > 0), tops = H?.L && H?.R ? [[side(1), H.L, 1], [side(-1), H.R, -1]] : null;
+  if (!tops?.[0][0] || !tops[1][0]) return null;
+  const first = R.bones.find((e) => e.upper), sh = Math.max(T.height * 0.4, Math.min(T.height, (first.y + T.offset.y) * T.scale)), out = [], a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (let up = 0.3; up < 2.8; up += 0.3) {
+    resetLimbs(fig); hangArms(fig, 0.9); poseLimbs(fig, holdOut(up, 0, 0));
+    fig.group.updateMatrixWorld(true);
+    let y = 0, turn = 0;
+    for (const [e, hand, s] of tops) {
+      e.bone.getWorldPosition(a); hand.getWorldPosition(b);
+      const x = (b.x - a.x) * s, z = b.z - a.z, r = Math.hypot(x, z) || 1;
+      y += b.y / 2;
+      turn += Math.max(-0.2, Math.min(1.35, Math.acos(Math.max(-1, Math.min(1, (0.16 - a.x * s) / r))) - Math.atan2(z, x))) / 2;
+    }
+    // (No higher than they come: past the top they go down again behind his head.)
+    if (out.length > 1 && y - sh < out[out.length - 1][1]) break;
+    out.push([up, y - sh, turn]);
+  }
+  resetLimbs(fig);
+  return out;
 }
 
 // ---------- the ground ----------
@@ -352,6 +618,27 @@ export function makeModelFigure(T) {
 // animation wants it (on the turf, or in the air at the top of a stride, a jump, a hop),
 // instead of guessing from the crouch: a leg swung out or folded up no longer leaves the body
 // floating, and a leg swung through the turf no longer sinks it.
+// What he lies on: some hundred points spread evenly over his skin. (Every so-manieth vertex of it was, on
+// Xerneas, Wyrdeer and Primarina, one of the antlers or the hair, each modelled as finely as all the rest
+// of them: those lay on the turf, and the body was under it.)
+function skinPoints(T, meshes) {
+  const tris = [], out = [], [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], K = 96;
+  let n = 0, all = 0, sum = 0;
+  for (const { geometry: g } of meshes) n += (g.index ?? g.attributes.position).count / 3;
+  const step = Math.max(1, Math.round(n / 2400)) * 3;
+  meshes.forEach((o, mi) => {
+    if (FIX[T.id]?.trail?.test(o.name)) return;
+    const { index, attributes: { position: pos } } = o.geometry;
+    for (let k = 0; k + 2 < (index ?? pos).count; k += step) {
+      const t = [k, k + 1, k + 2].map((i) => (index ? index.getX(i) : i));
+      [a, b, c].forEach((v, j) => { v.fromBufferAttribute(pos, t[j]); if (o.isSkinnedMesh) o.applyBoneTransform(t[j], v); v.applyMatrix4(o.matrixWorld); });
+      const area = b.sub(a).cross(c.sub(a)).length();
+      if (area > 0) { all += area; tris.push([mi, t, area]); }
+    }
+  });
+  for (const [mi, t, area] of tris) for (sum += area; out.length < K && sum > ((out.length + 0.5) * all) / K;) out.push([mi, t[out.length % 3]]);
+  return out;
+}
 const FOOT_K = 6;
 // Legs, and a four-legged body's front legs (the top of each arm chain).
 const footRoots = (R) => (R?.bones ?? []).filter((e) => (e.part === 'leg' && e.depth === 0) || (R.quad && e.part === 'arm' && !R.bones.some((o) => o.part === 'arm' && o.bone === e.bone.parent)));
@@ -462,12 +749,14 @@ function contacts(fig) {
     };
     const legs = [shape(false), shape(true)];
     fig.root.updateMatrixWorld(true);
-    T.contact = { legs, slide, gain: own.map((s) => (ns && s > 1e-4 ? Math.max(0.5, Math.min(1.8, sweep / ns / s)) : 1)), feet: best.flat().map(([mi, i]) => [mi, i]), limbs: best.map((L) => L.length), front: roots.map((e) => e.part === 'arm'), floor, sweep: ns ? sweep / ns : 0, frontGain: ns && nf && fsw > 1e-4 ? Math.max(0.6, Math.min(1.8, (sweep / ns) / (fsw / nf))) : 1 };
+    T.contact = { legs, slide, gain: own.map((s) => (ns && s > 1e-4 ? Math.max(0.5, Math.min(1.8, sweep / ns / s)) : 1)), feet: best.flat().map(([mi, i]) => [mi, i]), limbs: best.map((L) => L.length), front: roots.map((e) => e.part === 'arm'), floor, skin: skinPoints(T, meshes), sweep: ns ? sweep / ns : 0, frontGain: ns && nf && fsw > 1e-4 ? Math.max(0.6, Math.min(1.8, (sweep / ns) / (fsw / nf))) : 1 };
   }
   const C = T.contact;
   fig.feet = C.feet.length ? C.feet.map(([mi, i]) => ({ o: meshes[mi], i })).filter((p) => p.o) : null;
   fig.footLimbs = C.limbs;
   fig.footFront = C.front;
+  // (The bone each of those legs is swung by, see layLegs.)
+  fig.legTops = R?.quad ? footRoots(R).map((e) => (e.part === 'arm' && R.bones.find((o) => { if (o.part !== 'arm' || o.seg !== 0) return false; let b = o.bone; while (b && b !== e.bone) b = b.parent; return !!b; })) || e) : null;
   fig.legs = C.legs;
   // Each leg swings as far as it needs to keep pace with the others, longer or shorter than it.
   footRoots(R).forEach((e, k) => { (R.ankles.find((a) => a.thigh === e || a.thigh.bone.parent === e.bone)?.thigh ?? e).gain = C.gain[k] ?? 1; if (C.slide[k]) { e.slide = { at: e.bone.position.clone(), ...C.slide[k] }; if (e.shin) e.shin.still = true; } });
@@ -477,9 +766,42 @@ function contacts(fig) {
   fig.frontGain = C.frontGain ?? 1;
   fig.legSweep = C.sweep || fig.hipH;
   fig.floor = C.floor.map(([mi, i]) => ({ o: meshes[mi], i })).filter((p) => p.o);
-  const loose = new Set();
-  for (const e of R?.bones ?? []) if (e.part === 'tail' || e.part === 'wing') e.bone.traverse((c) => loose.add(c));
-  fig.solid = fig.floor.filter(({ o, i }) => { if (!o.isSkinnedMesh) return true; const { skinIndex: si, skinWeight: sw } = o.geometry.attributes; let b = 0; for (let c = 1; c < 4; c++) if (sw.getComponent(i, c) > sw.getComponent(i, b)) b = c; return !loose.has(o.skeleton.bones[si.getComponent(i, b)]); });
+  const loose = new Set(), trails = new Set();
+  // (Nor do the arms hold up a body that runs on two legs: hands that swung below his feet carried
+  // Darmanitan across the field with nothing under him.)
+  for (const e of R?.bones ?? []) {
+    if (e.part === 'tail' || e.part === 'wing') e.bone.traverse((c) => trails.add(c));
+    if (trails.has(e.bone) || (e.part === 'arm' && !R.quad && R.legs >= 2 && !e.front)) e.bone.traverse((c) => loose.add(c));
+  }
+  // (Lying down it is the body that rests on the turf, not the arms, or a blade on the end of one
+  // would prop him up in the air: they lie in the grass beside him.)
+  // (Nor do his legs, on his belly: they go out before and behind him. Nor a bird's that goes down like a
+  // four-legged body, see restOf: Flamigo made its tackles standing up.)
+  const limp = new Set(loose);
+  for (const e of R?.bones ?? []) if (e.part === 'arm' || ((R.quad || T.rest?.rolls) && e.part === 'leg')) e.bone.traverse((c) => limp.add(c));
+  // (Nor what modelfix.js names: a hat with an arm of its own; or says where it is, on a rig with no bone for it.)
+  const give = FIX[T.id]?.limp, there = typeof give === 'function', named = new Set();
+  if (there) fig.group.updateMatrixWorld(true);
+  else if (give) for (const o of meshes) for (const b of o.skeleton?.bones ?? []) if (give.test(b.name)) b.traverse((c) => named.add(c));
+  const main = ({ o, i }) => { const { skinIndex: si, skinWeight: sw } = o.geometry.attributes; let b = 0; for (let c = 1; c < 4; c++) if (sw.getComponent(i, c) > sw.getComponent(i, b)) b = c; return o.skeleton.bones[si.getComponent(i, b)]; };
+  const skin = C.skin.map(([mi, i]) => ({ o: meshes[mi], i })).filter((p) => p.o);
+  const place = ({ o, i }) => { _v.fromBufferAttribute(o.geometry.attributes.position, i); if (o.isSkinnedMesh) o.applyBoneTransform(i, _v); return _v.applyMatrix4(o.matrixWorld).divideScalar(T.height); };
+  const bulk = (all) => {
+    const l = give ? all.filter((p) => (there ? !give(place(p)) : !p.o.isSkinnedMesh || !named.has(main(p)))) : all, t = l.filter((p) => !p.o.isSkinnedMesh || !limp.has(main(p)));
+    return t.length < Math.min(12, l.length) || t.length < l.length * 0.25 ? l : t;
+  };
+  fig.trunk = bulk(skin); fig.under = touchPoints(fig.trunk);
+  // (On four legs also his trunk by itself, without head and neck. Most of Farigiraf and Raging Bolt is neck and
+  // what is on top of it: brought down on their bellies they went into the turf, and the neck stood there alone.)
+  const above = new Set(); for (const e of R?.quad ? R.bones : []) if (e.part === 'neck' || e.part === 'head') e.bone.traverse((c) => above.add(c));
+  fig.torso = above.size ? fig.trunk.filter((p) => !p.o.isSkinnedMesh || !above.has(main(p))) : [];
+  if (fig.torso.length < 6) fig.torso = [];
+  if (!T.rest) fig.frame = bulk(fig.floor.map((p) => ({ ...p })));
+  // (Nor does what modelfix.js names hold up one without legs as he stands: Muk hung in the air on his two hands.)
+  if (!fig.feet && named.size) fig.floor = fig.floor.filter((p) => !p.o.isSkinnedMesh || !named.has(main(p)));
+  fig.solid = fig.floor.filter((p) => !p.o.isSkinnedMesh || !loose.has(main(p)));
+  fig.stiffs = fig.floor.filter((p) => !p.o.isSkinnedMesh || !trails.has(main(p)));
+  fig.whole = !!FIX[T.id]?.whole;
   fig.tail = tailPoints(fig, meshes, C);
   fig.touch = touchPoints([...(fig.feet ?? []), ...fig.floor, ...fig.tail]);
   C.pace ??= Object.fromEntries(['walk', 'run'].map((k) => [k, fig.feet && fig.actions[k] ? clipPace(fig, fig.actions[k]) : 0]));
@@ -542,33 +864,84 @@ function raiseTail(fig) {
   tails.forEach((e, k) => e.bone.quaternion.copy(at[k])); fig.group.updateMatrixWorld(true);
   return up;
 }
+// How far (radians) a body goes over, each way, until it lies: to where it is lowest over what it
+// rests on. One that stands upright lies when it is level; Typhlosion, Moltres and Swampert, who stand
+// bent forward, are level on their front half way there (a full quarter turn stood them on their heads,
+// the feet in the air) and on their back long after it (there it left them sitting up). Between two that
+// are as low he takes the usual one. level: lowest of all just as he stands, or long and wide and flat, like
+// Whiscash and Stunfisk: he only goes down on his belly. rolls: deep and narrow, and no legs (Sharpedo,
+// Luvdisc): he goes over on his side whichever way he is hit, like a long body, where on his front he stood
+// on his nose. (modelfix.js, falls, says it for a few with legs.) Found once per species, in the pose he
+// stands in, without arms, wings and tail (fig.trunk).
+function restOf(fig) {
+  const T = fig.template, H = T.height, long = T.depth > H * 1.5, tips = 1.5 * Math.max(0.74, Math.min(1, 1.32 - 0.45 * (T.core / H)));
+  fig.group.updateMatrixWorld(true); poseTouch(fig, fig.under); poseTouch(fig, touchPoints(fig.frame));
+  // (The middle of what two ways of looking at him say, by his skin and by the points he is made of: the
+  // one makes too much of a mane or a pair of wings, the other of whatever is modelled finely.)
+  const sets = [fig.trunk, fig.frame].map((l) => ({ P: l.map((p) => p.at), ys: new Float32Array(l.length), low: Math.floor(l.length * 0.16) }));
+  const height = (a, x, z) => {
+    const s = Math.sin(a), c = Math.cos(a);
+    let all = 0;
+    for (const { P, ys, low } of sets) {
+      P.forEach((p, i) => { ys[i] = p.y * c - (p.x * x + p.z * z) * s; });
+      ys.sort();
+      let sum = 0;
+      for (const y of ys) sum += Math.max(y, ys[low]) - ys[low];
+      all += sum / P.length / H / 2;
+    }
+    return all;
+  };
+  const way = (x, z, from, to, usual) => {
+    let best = Infinity, at = usual, least = 0;
+    for (let a = from; a <= to; a += 0.07) { const h = height(a, x, z), k = h + 0.032 * (a - usual) ** 2; if (k < best) { best = k; at = a; least = h; } }
+    return [at, least];
+  };
+  const [front, hf] = way(0, 1, 0.45, 1.85, tips), [back, hb] = way(0, -1, 1.1, 2.6, tips), [left, hl] = way(1, 0, 1, 2.1, long ? 1.35 : tips), [right, hr] = way(-1, 0, 1, 2.1, long ? 1.35 : tips), flat = Math.min(height(0, 0, 1), height(0.15, 0, 1), height(0.3, 0, 1));
+  const side = Math.max(hl, hr), least = Math.min(hf, hb), how = FIX[T.id]?.falls;
+  // (stands: how long, in heights, what he has on the turf is from front to back, for one without legs. The longer
+  // it is the less he can lean, or he stands on the front edge of it: Animator.body. tall: upright like a man, for all
+  // the length of him: Accelgor's scarf, Phione's feelers.)
+  let y0 = Infinity, on = 0, off = 0;
+  if (!fig.rig?.legs) for (const { P } of sets) for (const p of P) y0 = Math.min(y0, p.y);
+  if (y0 < Infinity) for (const { P } of sets) for (const p of P) if (p.y < y0 + H * 0.08) { on = Math.max(on, p.z); off = Math.min(off, p.z); }
+  return { front, back, left, right, level: how ? how === 'flat' : (flat < 0.8 * Math.min(hl, hr) && flat < 0.8 * hf) || (long && T.width > H * 1.6), rolls: !!how || (side < least - 0.06 && T.depth > T.width * 1.25 && !fig.rig?.legs), stands: (on - off) / H, tall: !fig.rig?.legs && flat > 2.6 * side };
+}
 // Where a body with no hand for the ball has it (T.flank): against its right side, on the skin as it
 // is just there as he stands. On four legs that is the shoulder, over the front legs: the widest part
 // of a Mamoswine are its tusks, and the ball hung in the air beside them. On any other it is where his
 // trunk is widest. Found once per species.
 function holdPoint(fig) {
-  const T = fig.template, R = fig.rig, H = T.height, F = T.flank, C = Math.max(0.3, T.core), four = !!R?.quad, sides = [], off = new Set();
-  fig.group.updateMatrixWorld(true);
-  for (const e of R?.bones ?? []) if (e.part === 'wing' || e.part === 'tail' || (e.part === 'arm' && !four)) e.bone.traverse((c) => off.add(c));
+  const T = fig.template, R = fig.rig, H = T.height, F = T.flank, C = Math.max(0.3, T.core), four = !!R?.quad, off = new Map(), swings = new Set();
+  for (const e of R?.bones ?? []) {
+    if (e.part === 'wing' || e.part === 'tail' || (e.part === 'arm' && !four)) e.bone.traverse((c) => off.set(c, e.part));
+    if (e.part === 'neck' || e.part === 'head' || e.part === 'tail' || (e.depth > 0 && (e.part === 'leg' || e.part === 'arm'))) e.bone.traverse((c) => swings.add(c));
+  }
   const meshes = []; let n = 0;
   fig.root.traverse((o) => { if (o.isMesh && o.visible && !FIX[T.id]?.trail?.test(o.name)) { meshes.push(o); n += o.geometry.attributes.position.count; } });
   _pi.copy(fig.pivot.matrixWorld).invert();
-  for (const o of meshes) {
-    const { position: pos, skinIndex: si, skinWeight: sw } = o.geometry.attributes;
-    for (let i = 0; i < pos.count; i += Math.max(1, Math.floor(n / 6000))) {
-      let b = 0, bw = -1;
-      if (o.isSkinnedMesh) { for (let c = 0; c < 4; c++) { const w = sw.getComponent(i, c); if (w > bw) { bw = w; b = si.getComponent(i, c); } } if (off.has(o.skeleton.bones[b])) continue; }
-      _v.fromBufferAttribute(pos, i); if (o.isSkinnedMesh) o.applyBoneTransform(i, _v); _v.applyMatrix4(o.matrixWorld);
-      if (_v.x < 0) sides.push([-_v.x, _v.y, _v.z, o, i]);
+  // The skin of his right half as he is now, and which part of him each point of it belongs to.
+  const skinOf = () => {
+    const l = [];
+    fig.group.updateMatrixWorld(true);
+    for (const o of meshes) {
+      const { position: pos, skinIndex: si, skinWeight: sw } = o.geometry.attributes;
+      for (let i = 0; i < pos.count; i += Math.max(1, Math.floor(n / 6000))) {
+        let b = 0, bw = -1;
+        if (o.isSkinnedMesh) for (let c = 0; c < 4; c++) { const w = sw.getComponent(i, c); if (w > bw) { bw = w; b = si.getComponent(i, c); } }
+        _v.fromBufferAttribute(pos, i); if (o.isSkinnedMesh) o.applyBoneTransform(i, _v); _v.applyMatrix4(o.matrixWorld);
+        if (_v.x < 0) l.push([-_v.x, _v.y, _v.z, o, i, o.isSkinnedMesh ? off.get(o.skeleton.bones[b]) : undefined, o.isSkinnedMesh && swings.has(o.skeleton.bones[b])]);
+      }
     }
-  }
+    return l;
+  };
+  let skin = skinOf(), sides = skin.filter((p) => !p[5]);
   // His side at a height and a length: the skin farthest out there that the ball really lies against.
   // (Farther out still there may be a knee, a fin or an ear, with nothing next to it.)
-  const side = (y, z) => {
+  const side = (y, z, near = sides) => {
     let l = [], best = { x: F.x, d: 9 };
     for (let k = 1; k < 5 && l.length < 6; k++) l = sides.filter((p) => Math.abs(p[1] - y) < H * 0.05 * k && Math.abs(p[2] - z) < C * 0.07 * k);
     for (const [x] of l.sort((a, b) => b[0] - a[0])) {
-      const d = sides.reduce((m, p) => Math.min(m, Math.hypot(p[0] - x - 0.08, p[1] - y, p[2] - z)), 9);
+      const d = near.reduce((m, p) => Math.min(m, Math.hypot(p[0] - x - 0.08, p[1] - y, p[2] - z)), 9);
       if (d < best.d - 0.02) best = { x, d };
       if (d < 0.11) break;
     }
@@ -588,9 +961,54 @@ function holdPoint(fig) {
   // (Where there is nothing of him to hold it against, a little farther along, or higher or lower.)
   let best = 9; const y0 = F.y;
   for (const y of [y0, H * 0.4, H * 0.64, H * 0.76]) for (const z of [...at, 0, C * 0.15, -C * 0.15, C * 0.3]) { if (best < 0.14) break; const s = side(y, z); if (s.d < best - 0.03) { best = s.d; F.x = s.x; F.y = y; F.z = z; } }
+  // And where the lens behind him sees it: in front of his own haunches, or under a wing half folded
+  // on the run, it was hidden on every run up the middle (Mamoswine never seemed to have a ball).
+  // There it rides farther back or higher up, no farther from its place than it needs.
+  const folds = !four && R?.legs >= 2 && R.bones.some((e) => e.part === 'wing');
+  if (folds) { foldWings(fig, 0.45); skin = skinOf(); }
+  // (A wing beats: half the time it is out of the way.)
+  const bare = folds ? skin.filter((p) => p[5] !== 'wing') : skin, view = (x, y, z) => (inView(skin, x, y, z) + (folds ? inView(bare, x, y, z) : 0)) / (folds ? 2 : 1);
+  let shows = view(F.x + 0.08, F.y, F.z);
+  if (shows < 0.6) {
+    const x0 = F.x, z0 = F.z, at0 = { ...F };
+    sides = skin.filter((p) => !p[5] || (folds && p[5] === 'wing'));
+    for (const y of [0.44, 0.52, 0.6, 0.68, 0.76]) for (const z of [0.3, 0.15, 0, -0.15, -0.3, -0.45, -0.6]) {
+      const far = 0.5 * Math.abs(y - y0 / H) + 0.12 * Math.abs(z - z0 / C), near = far < 0.95 - shows ? sides.filter((p) => Math.abs(p[1] - y * H) < 0.15 && Math.abs(p[2] - z * C) < 0.15) : [];
+      if (!near.length) continue;
+      const s = side(y * H, z * C, near);
+      // (Up to where it only just touches him, and no farther out.)
+      if (s.d < 0.15) for (const out of [0, 0.08]) {
+        const less = far + out + (0.8 / H) * Math.max(0, s.x - x0);
+        if (less > 0.95 - shows) break;
+        const v = view(s.x + out + 0.08, y * H, z * C) - less;
+        if (v > shows + 0.05) { shows = v; Object.assign(at0, { x: s.x + out, y: y * H, z: z * C }); }
+      }
+    }
+    Object.assign(F, at0);
+  }
   // The skin it rests against there. The ball goes where that goes, on a body that winds or bobs.
-  const on = sides.reduce((a, p) => { const d = Math.hypot(p[0] - F.x, p[1] - F.y, p[2] - F.z); return !a || d < a.d ? { d, p } : a; }, null)?.p;
+  // (Never a wing's: with that it went up over his head and down again at every beat. Nor a mane's, a neck's
+  // or a shin's, where his trunk is near enough: Zacian's flew two thirds of a yard from one frame to the next.)
+  const on = sides.filter((p) => p[5] !== 'wing').reduce((a, p) => { const d = Math.hypot(p[0] - F.x, p[1] - F.y, p[2] - F.z) + (p[6] ? 1.2 : 0); return !a || d < a.d ? { d, p } : a; }, null)?.p;
   if (on) { const all = []; fig.root.traverse((o) => { if (o.isMesh) all.push(o); }); F.pin = { mesh: all.indexOf(on[3]), i: on[4], at: new THREE.Vector3(-on[0], on[1], on[2]).applyMatrix4(_pi) }; }
+  if (folds) { foldWings(fig, 0); resetLimbs(fig); }
+}
+// How much of a ball held there the lens behind him sees past his own body, from none of it to all (1):
+// from straight behind him, and from a little to the left and right of that. (In strips, one above the
+// other: how far out his body comes behind each, on the line that rises to the lens. The points of the
+// skin lie a tenth of a yard apart and more, so each counts for the two strips over and under its own.)
+const _out = new Float32Array(8);
+function inView(skin, x, y, z) {
+  let seen = 0, all = 0;
+  for (const [aside, w] of [[0, 2], [-0.2, 1], [0.2, 1]]) {
+    _out.fill(-9);
+    for (const p of skin) {
+      const back = z - p[2], k = Math.floor((p[1] - 0.22 * back - y) / 0.0475 + 4), far = p[0] + aside * back;
+      if (back > 0.06) for (let j = Math.max(0, k - 2); j < 8 && j <= k + 2; j++) if (far > _out[j]) _out[j] = far;
+    }
+    for (let k = 0; k < 8; k++) { const r = 0.19 * Math.sqrt(1 - ((k - 3.5) / 4) ** 2); all += w * r; seen += w * r * Math.max(0, Math.min(1, (x + r - _out[k]) / (2 * r))); }
+  }
+  return seen / all;
 }
 // How far the skin the ball rests against has moved from where it is as he stands, in the frame of
 // his body (fig.pivot, whose matrices are up to date).
@@ -653,9 +1071,9 @@ function touchPoints(pts) {
   }
   return [...by.values()];
 }
-function poseTouch(fig) {
+function poseTouch(fig, sets = fig.touch) {
   _pi.copy(fig.pivot.matrixWorld).invert();
-  for (const { o, pts, bones, mats } of fig.touch) {
+  for (const { o, pts, bones, mats } of sets) {
     if (o.isSkinnedMesh) {
       const S = o.skeleton;
       _gi.multiplyMatrices(_pi, o.matrixWorld).multiply(o.bindMatrixInverse);
@@ -675,7 +1093,7 @@ function poseTouch(fig) {
 // (Lying down, a body rests on its bulk: a cape, a tail or a wing caught under it gives way, so
 // the lowest few points do not count, more of them the flatter he lies.)
 const _ys = [];
-function lowest(fig, pts, lie = 0) {
+function lowest(fig, pts, lie = 0, gives = 0.16) {
   _ys.length = 0;
   let y = Infinity;
   const e = fig.pivot.matrix.elements;
@@ -684,20 +1102,21 @@ function lowest(fig, pts, lie = 0) {
     if (h < y) y = h;
     if (lie > 0.01) _ys.push(h);
   }
-  if (lie > 0.01 && _ys.length > 8) { _ys.sort((a, b) => a - b); y += (_ys[Math.floor(_ys.length * 0.16)] - y) * lie; }
+  if (lie > 0.01 && _ys.length > 5) { _ys.sort((a, b) => a - b); y += (_ys[Math.floor(_ys.length * gives)] - y) * lie; }
   return y;
 }
 // air: how high the animation wants the lowest foot (yards); w: how much the feet decide the
 // body's height (0 while it hovers or lies on the turf). The whole skin is then kept above
 // the turf, so nothing, a tusk, a tail or a body lying down, goes through it.
 // lie: how much he is lying down (0..1), when it is the whole body, not the feet, that rests
-// on the turf.
+// on the turf. up: how far he has got up again.
 // Running, the hips keep their height from one step to the next (fig.step, from driveLimbs): only
 // a leg that is carrying him moves them, not the one on its way through under him. A clip of the
 // model's own already knows when both feet leave the turf (fig.step.own): there the turf is where
 // the feet come lowest in a stride, and the clip decides the rest.
-export function groundFeet(fig, air, w, lie = 0) {
+export function groundFeet(fig, air, w, lie = 0, up = 0) {
   if (!fig.floor?.length) return;
+  const y0 = fig.pivot.position.y;
   levelFeet(fig, w * (1 - (fig.rear ?? 0)));
   fig.group.updateMatrixWorld(true);
   poseTouch(fig);
@@ -712,13 +1131,13 @@ export function groundFeet(fig, air, w, lie = 0) {
       k0 += n;
       if (fig.footFront[l]) { fy = Math.min(fy, y); fz += z; nf++; } else { hy = Math.min(hy, y); hz += z; nh++; }
     });
-    const dz = fz / nf - hz / nh;
-    if (dz > 0.05 && Number.isFinite(fy + hy)) {
-      const want = Math.max(-0.25, Math.min(0.25, -(hy - fy) / dz)) * w * (1 - (fig.rear ?? 0));
-      fig.level = (fig.level ?? 0) * 0.6 + want * 0.4;
-      fig.pivot.rotation.x += fig.level;
-      fig.pivot.updateMatrix();
-    }
+    // (In a gallop the hind feet come forward past the front ones: for those moments there is nothing to
+    // go by, and he keeps the pitch he has. Without any he jerked up by the nose on every leap.)
+    const dz = fz / nf - hz / nh, had = fig.level ?? 0;
+    const want = dz > 0.05 && Number.isFinite(fy + hy) ? Math.max(-0.25, Math.min(0.25, -(hy - fy) / dz)) * w * (1 - (fig.rear ?? 0)) : had;
+    fig.level = had + (want - had) * (1 - Math.exp(-(fig.step?.dt ?? 1 / 60) * (30 - 25 * (fig.step?.run ?? 0))));
+    fig.pivot.rotation.x += fig.level;
+    fig.pivot.updateMatrix();
   }
   if (fig.feet && w > 0.01) {
     const y = lowest(fig, fig.feet);
@@ -730,20 +1149,70 @@ export function groundFeet(fig, air, w, lie = 0) {
       fig.pivot.updateMatrix();
     }
   }
-  let f = lowest(fig, fig.floor, lie);
+  let f = lowest(fig, fig.floor);
+  // (On his way down and up again a tail or a wing under him gives way: sitting up from his back he was
+  // pushed off the turf by it, and hung there with his feet in the air.)
+  // (On four legs no more than a third of his trunk goes into the turf, so that his paws lie on it before and
+  // behind him, not under it; but not so high that they hang in the air.)
+  if (lie > 0.01) {
+    poseTouch(fig, fig.under); f += (lowest(fig, fig.stiffs) - f) * Math.min(1, lie * 5);
+    let on = lowest(fig, fig.trunk, 1);
+    if (fig.torso.length) on = Math.min(on, Math.max(lowest(fig, fig.torso, 1, 0.3), fig.feet ? lowest(fig, fig.feet) : -Infinity));
+    f += (on - f) * lie;
+    if (up > 0 && fig.whole) f += (Math.min(f, lowest(fig, fig.floor)) - f) * Math.min(1, up * 4);
+  }
   // (On his feet, a tail or a wing tip that hangs lower than they do dips into the turf for the
   // moment: it does not hold him up in the air, reeling from a hit or cheering.)
-  if (fig.feet && lie < 0.5) f = Math.min(Math.max(f, -(0.05 + lie * 4) * fig.template.height), lowest(fig, fig.solid), lowest(fig, fig.feet));
+  // (It is let go of by and by as he goes over: he dropped by a third of a yard halfway down.)
+  if (fig.feet && lie < 0.6) {
+    const k = Math.max(0, (lie - 0.05) / 0.55), hold = 1 - k * k * (3 - 2 * k);
+    f += (Math.min(Math.max(f, -(0.05 + lie * 4) * fig.template.height), lowest(fig, fig.solid), lowest(fig, fig.feet)) - f) * hold;
+  }
   // (Up on his hind legs, the tail behind him may dip into the turf: it does not hold him up.)
   const was = fig.pivot.matrix.elements[13];
-  if (f < 0) P.y -= f * (1 - (fig.rear ?? 0)); else if (lie > 0.01 && Number.isFinite(f)) P.y -= (f - air) * lie;
+  // (air below zero: he is let down into the grass by that much, see Animator.sprawl.)
+  const base = Math.min(0, air);
+  if (f < base) P.y -= (f - base) * (1 - (fig.rear ?? 0)); else if (lie > 0.01 && Number.isFinite(f)) P.y -= (f - air) * lie;
+  // Whatever it is that touches down, he gets there by moving: where another part of him takes over from
+  // one frame to the next, he is a frame or three behind it. (Put on his feet for a new play, he is.)
+  // (The turf stops a body quicker than that: tipping over fast, Primarina went through it and came up again.)
+  const by = P.y - y0, most = 2.4 * fig.template.height * (fig.step?.dt ?? 1 / 60), had = fig.set;
+  if (had && Math.abs(lie - had.lie) < 0.35 && Number.isFinite(had.by)) P.y = y0 + Math.max(had.by - most, Math.min(had.by + most * (lie > 0.01 && lie >= had.lie ? 3 : 1), by));
+  (fig.set ??= {}).by = P.y - y0; fig.set.lie = lie;
   fig.floorY = f;
   // The tail is carried clear of the turf: raised as fast as it needs, let down again slowly, so it
   // does not beat with every step. (poseLimbs lifts it by this much on the next frame.)
   if (fig.tail?.length) {
-    const low = lowest(fig, fig.tail) + P.y - was, k = low / fig.tailLong, up = fig.tailUp ?? 0;
-    fig.tailUp = lie > 0.3 || !Number.isFinite(low) ? up * 0.9 : Math.max(0, Math.min(1.3, up + (low < 0.02 ? Math.min(0.12, (0.03 - low) / fig.tailLong * 0.5) : -Math.min(0.01, k * 0.04))));
+    // (n: how many sixtieths of a second have gone by, the same on every screen.)
+    const low = lowest(fig, fig.tail) + P.y - was, k = low / fig.tailLong, up = fig.tailUp ?? 0, n = (fig.step?.dt ?? 1 / 60) * 60;
+    fig.tailUp = lie > 0.3 || !Number.isFinite(low) ? up * 0.9 ** n : Math.max(0, Math.min(1.3, up + (low < 0.02 ? Math.min(0.12 * n, (0.03 - low) / fig.tailLong * (1 - 0.5 ** n)) : -Math.min(0.01, k * 0.04) * n)));
   }
+}
+
+// On four legs, flat on his belly (w, Animator.belly): the paws lie on the turf before him and behind him.
+// The legs are swung out to an angle that knows nothing of the turf, and mostly they went into it for
+// half their length and more. So each is turned at the shoulder or the hip until its paw is on the grass.
+export function layLegs(fig, w) {
+  if (!(w > 0.01) || !fig.legTops || !fig.feet) { fig.laid = null; return; }
+  fig.pivot.updateMatrix(); _pi.copy(fig.pivot.matrixWorld).invert();
+  const m = fig.pivot.matrix.elements, up = (v) => m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13], on = (v) => m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14];
+  // (By and by: a paw that lies right under him has two ways to go, and changed over in one picture.)
+  const laid = fig.laid ??= [], soft = 1 - Math.exp(-(fig.step?.dt ?? 1 / 60) * 20);
+  let k = 0;
+  fig.footLimbs.forEach((n, l) => {
+    const e = fig.legTops[l], to = k + n;
+    if (!n || !e || e.slide) { k = to; return; }
+    let low = Infinity, y = 0, z = 0;
+    for (; k < to; k++) { const at = fig.feet[k].at, h = up(at); low = Math.min(low, h); y += h / n; z += on(at) / n; }
+    // (How far his paw is ahead of the shoulder, or behind the hip, and how far over or under it.)
+    const out = e.part === 'arm' || e.front ? 1 : -1; _v.setFromMatrixPosition(e.bone.matrixWorld).applyMatrix4(_pi);
+    const far = (z - on(_v)) * out, over = y - up(_v), r = Math.hypot(far, over);
+    if (r < fig.template.height * 0.04) return;
+    let has = Math.atan2(over, far); if (has > Math.PI / 2) has -= Math.PI * 2;
+    const turn = Math.asin(Math.max(-1, Math.min(1, (over - low) / r))) - has;
+    laid[l] = (laid[l] ?? 0) + (Math.max(-0.3, Math.min(1.2, turn)) * w - (laid[l] ?? 0)) * soft;
+    turnBone(e, e.lat, -out * laid[l]);
+  });
 }
 
 // ---------- procedural limbs ----------
@@ -756,7 +1225,7 @@ export function groundFeet(fig, air, w, lie = 0) {
 // use (LThigh, left_leg_01, Bip001 L Thigh, thigh.L, HindLegL, ...), and left or right by name
 // or, failing that, by which side of the body they sit on.
 // Whole words only: "ear" must not catch a forearm, nor "ik" a spike, nor "ring" a spring.
-const SKIP = /feeler|feather|camtgt|skin(_|\d|$)|(^|_)loc(_|$)|finger|toe|hair|eyelid|eye|jaw|mouth|tongue|teeth|beak|horn|cloth|camera|light|nail|claw|thumb|index|middle|pinky|wide|(^|_)[lr]?ears?(_|\d|$)|(^|_)(left|right)_ear|(^|_)[lr]?ring(_|\d|$)|(^|_)(ik|pole|mch|lod\d*)(_|$)|^vis_|^eff|_eff|^end|end$|_end/;
+const SKIP = /wing_?close|feeler|feather|camtgt|skin(_|\d|$)|(^|_)loc(_|$)|finger|toe|hair|eyelid|eye|jaw|mouth|tongue|teeth|beak|horn|cloth|camera|light|nail|claw|thumb|index|middle|pinky|wide|(^|_)[lr]?ears?(_|\d|$)|(^|_)(left|right)_ear|(^|_)[lr]?ring(_|\d|$)|(^|_)(ik|pole|mch|lod\d*)(_|$)|^vis_|^eff|_eff|^end|end$|_end/;
 const PARTS = [
   ['leg', /thigh|upper_?leg|hind_?leg|leg|calf|shin|knee|foot/],
   ['arm', /shoulder|upper_?arm|fore_?arm|arm|front_?leg|hand|clavicle/],
@@ -783,9 +1252,9 @@ const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.
 // with the flight feathers hanging off them). Those chains are wings: they are not let down
 // to hang at the sides or pumped like a runner's arms, they beat. Told by wing bones further
 // down the chain, or by a flying species whose arm chain reaches well out from the shoulder
-// (over 60% of the skeleton's height; real arms reach 30 to 50%). Articuno, Zapdos and Noctowl
-// have short wing chains, so they are named.
-const WING_ARMS = new Set([144, 145, 164]);
+// (over 60% of the skeleton's height; real arms reach 30 to 50%). Articuno, Zapdos, Noctowl,
+// Noivern, Corviknight and Flamigo have short wing chains, so they are named.
+const WING_ARMS = new Set([144, 145, 164, 715, 823, 973]);
 function wingArms(bones, info, rootInv, id) {
   const P = PLAYERS[id], flying = !!P?.types.includes('Flying');
   const pos = (b) => _v.setFromMatrixPosition(b.matrixWorld).applyMatrix4(rootInv);
@@ -799,7 +1268,7 @@ function wingArms(bones, info, rootInv, id) {
     let reach = 0, wingBelow = false;
     b.traverse((c) => {
       if (!c.isBone) return;
-      if (/wing/i.test(c.name)) wingBelow = true;
+      if (/(^|[^s])wing/i.test(c.name)) wingBelow = true;
       reach = Math.max(reach, pos(c).distanceTo(p0));
       if (info.get(c)?.part === 'arm') chain.push(c);
     });
@@ -818,7 +1287,7 @@ function buildRig(model, id) {
     const n = normName(b.name);
     let part = null;
     if (!SKIP.test(n)) for (const [k, re] of PARTS) if (re.test(n)) { part = k; break; }
-    if (part === 'arm' && FIX[id]?.arms === false) part = null;
+    if (part && FIX[id]?.[{ arm: 'arms', leg: 'legs' }[part]] === false) part = null;
     info.set(b, { part, n });
   }
   // (A limb that carries the head is not one: the root of Armaldo's skeleton is called Armald, and
@@ -878,8 +1347,8 @@ function buildRig(model, id) {
     let run = null;
     if (coil && kid) { tmp2.setFromMatrixPosition(kid.matrixWorld).applyMatrix4(rootInv).sub(tmp); const l = Math.hypot(tmp2.y, tmp2.z) || 1; run = [tmp2.y / l, tmp2.z / l]; }
     out.push({
-      turn: 0, roll: 0, bone: b, n: I.n, part: coil ? 'coil' : I.part, run, depth, side, front: tmp.z > ctr.z, y: tmp.y, z: tmp.z,
-      rest, lat: axisIn(b.parent, X), up: axisIn(b.parent, Y), fwd: axisIn(b.parent, Z), kid: b.children.find((c) => c.isBone) ?? null,
+      turn: 0, roll: 0, bone: b, n: I.n, part: coil ? 'coil' : I.part, run, depth, side, front: tmp.z > ctr.z, x: tmp.x, y: tmp.y, z: tmp.z,
+      rest, size: b.scale.clone(), lat: axisIn(b.parent, X), up: axisIn(b.parent, Y), fwd: axisIn(b.parent, Z), kid: b.children.find((c) => c.isBone) ?? null,
     });
   }
   // (Two or three joints are a back, not a snake's, and so is one with no tail to speak of.)
@@ -920,13 +1389,20 @@ function buildRig(model, id) {
     let far = 0;
     e.bone.traverse((c) => { if (!c.isBone || c === e.bone) return; const d = tmp2.setFromMatrixPosition(c.matrixWorld).distanceTo(tmp); if (d > far) { far = d; e.tip = c; } });
   }
-  // Hands: the end of each arm chain, where the football sits.
-  const hands = {};
+  // Hands: the end of each arm chain, where the football sits. (Down the bone with the skin on it, where an
+  // arm forks: Zeraora has a second, bare pair of hands for its animators, crossed in front of its knees.)
+  const hands = {}, worn = new Set();
+  model.traverse((o) => {
+    if (!o.isSkinnedMesh) return;
+    const { skinIndex: si, skinWeight: sw } = o.geometry.attributes;
+    for (let i = 0; i < si.count; i += Math.max(1, Math.floor(si.count / 1500))) for (let c = 0; c < 4; c++) if (sw.getComponent(i, c) > 0.3) worn.add(o.skeleton.bones[si.getComponent(i, c)]);
+  });
+  const dressed = (b) => { let on = false; b.traverse((c) => { on ||= worn.has(c); }); return on; };
   for (const b of bones) {
     if (info.get(b).part !== 'arm' || info.get(b.parent)?.part === 'arm') continue;
     let end = b, depth = 0;
     for (;;) {
-      const kid = end.children.find((c) => c.isBone && info.get(c)?.part === 'arm');
+      const kids = end.children.filter((c) => c.isBone && info.get(c)?.part === 'arm'), kid = kids.length > 1 ? kids.find(dressed) ?? kids[0] : kids[0];
       if (!kid || depth > 5) break;
       end = kid; depth++;
     }
@@ -1056,13 +1532,17 @@ export function poseLimbs(fig, q) {
           break;
         }
         if (e.seg === 0) {
-          let a = -q.armsFwd * 1.25 - q.reach * 2.5 + (right ? q.aR : q.aL);
-          if (right) a += -q.down * 0.9 - q.carry * 0.7 + q.throwArm;
+          let a = -q.armsFwd * 1.05 - q.reach * 2.5 + (right ? q.aR : q.aL);
+          // (The ball is tucked: the elbow back and a little out, the forearm along the ribs.)
+          if (right) a += -q.down * 0.9 + q.carry * 0.3 + q.throwArm;
           rot(e, e.lat, a);
-          rot(e, e.fwd, sd * ((right ? q.sR + q.carry * 0.5 : q.sL) - q.droop * 0.04));
+          rot(e, e.fwd, sd * ((right ? q.sR + q.carry * 0.28 : q.sL) - q.droop * 0.04));
+          rot(e, e.up, -sd * (right ? q.cR : q.cL));
         } else {
-          rot(e, e.lat, -(q.armsFwd * 0.35 + (right ? q.eR + q.carry * 1.1 + Math.max(0, -q.throwArm) * 0.4 : q.eL)));
-          rot(e, e.fwd, sd * (right ? q.fR : q.fL));
+          // (Up in front of him and across him at once, about the one axis between the two: turned about
+          // one and then the other, a forearm that was up already could not come in across the chest.)
+          const up = q.armsFwd * 0.45 + (right ? q.eR + q.carry * 1.5 + Math.max(0, -q.throwArm) * 0.4 : q.eL), over = sd * ((right ? q.fR : q.fL) - (right ? q.carry * 0.35 : 0)), a = Math.hypot(up, over);
+          if (a > 1e-4) rot(e, _d.copy(e.lat).multiplyScalar(-up / a).addScaledVector(e.fwd, over / a), a);
         }
         break;
       }
@@ -1079,46 +1559,61 @@ export function poseLimbs(fig, q) {
 // weight w, toward pointing down and a little out and forward; the football poses then work
 // from there. Two-legged rigs only.
 const _m = new THREE.Quaternion(), _d = new THREE.Vector3(), _t = new THREE.Vector3(), _id = new THREE.Quaternion();
+// Arms that are most of the body (Regieleki's, Tangrowth's vines: spread more than twice
+// as wide as the body is tall) stay as modelled.
+const hangs = (T) => !(T?.spread > 2.2 && FIX[T.id]?.arms !== 'hang' && !FIX[T.id]?.arms?.aim);
 export function hangArms(fig, w) {
   const R = fig.rig;
   if (!R || R.quad || w < 0.01) return;
-  // Arms that are most of the body (Regieleki's, Tangrowth's vines: spread more than twice
-  // as wide as the body is tall) stay as modelled.
-  const T = fig.template;
-  if (T && T.width > T.height * 2.2 && FIX[T.id]?.arms !== 'hang') return;
-  const model = fig.root ?? null;
+  const T = fig.template, held = FIX[T?.id]?.arms?.aim;
+  if (!hangs(T)) return;
   for (const e of R.bones) {
     if (!e.upper) continue;
-    const b = e.bone, par = b.parent;
-    if (e.kid.position.lengthSq() < 1e-10) continue;
-    par.updateWorldMatrix(true, false);
-    // Parent frame -> model frame rotation.
-    par.getWorldQuaternion(_m);
-    if (model) { model.getWorldQuaternion(_q2); _m.premultiply(_q2.invert()); }
-    _d.copy(e.kid.position).applyQuaternion(b.quaternion).normalize();
     // Down and a little out, or further out for arms longer than the shoulder is high
     // (Hypno's hands would reach the turf).
-    const hgt = e.y + (T?.offset.y ?? 0); if (hgt > 0) fig.armLong = Math.max(fig.armLong ?? 0, e.reach / hgt);
+    const hgt = e.y + (T?.offset.y ?? 0); if (hgt > 0 && !held) fig.armLong = Math.max(fig.armLong ?? 0, e.reach / hgt);
     const dy = e.reach > 0 && hgt > 0 ? Math.min(0.95, Math.max(0.3, hgt / e.reach)) : 0.95;
     const out = Math.sqrt(1 - dy * dy);
-    _t.set(e.side * Math.max(0.3, out * 0.92), -dy, Math.max(0.17, out * 0.4)).normalize().applyQuaternion(_q2.copy(_m).invert());
-    _q.setFromUnitVectors(_d, _t);
-    _id.identity().slerp(_q, Math.min(1, w));
-    b.quaternion.premultiply(_id);
+    if (!held) { aimBone(fig, e.bone, e.kid, e.side * Math.max(0.3, out * 0.92), -dy, Math.max(0.17, out * 0.4), w); continue; }
+    // (Held as modelfix.js says: Crabominable's fists, as big as he is, fit nowhere at his sides.)
+    const [[ux, uy, uz], [fx, fy, fz]] = held, hand = e.kid.children.find((c) => c.isBone);
+    aimBone(fig, e.bone, e.kid, e.side * ux, uy, uz, w);
+    if (hand) aimBone(fig, e.kid, hand, e.side * fx, fy, fz, w);
   }
+}
+// Turn a bone, by weight w, until the line to the next one points along x, y, z in the model's frame.
+function aimBone(fig, b, kid, x, y, z, w) {
+  if (kid.position.lengthSq() < 1e-10) return;
+  b.parent.updateWorldMatrix(true, false);
+  // Parent frame -> model frame rotation.
+  b.parent.getWorldQuaternion(_m);
+  if (fig.root) { fig.root.getWorldQuaternion(_q2); _m.premultiply(_q2.invert()); }
+  _d.copy(kid.position).applyQuaternion(b.quaternion).normalize();
+  _t.set(x, y, z).normalize().applyQuaternion(_q2.copy(_m).invert());
+  _q.setFromUnitVectors(_d, _t);
+  b.quaternion.premultiply(_id.identity().slerp(_q, Math.min(1, w)));
 }
 
 // Fold a standing bird's wings back along its body. Rigs are exported with the wings spread
 // (Ho-Oh's reach out past its beak seen from the side), which on the ground reads as a bird
 // in the middle of a crash. Each wing's root is turned, by weight w, so the line from the
-// shoulder to the wing tip runs back, a little out and down; the beats work from there.
+// shoulder to the wing tip runs back, a little out and down, and the wing lies over his back like
+// a roof, its rear edge to the middle; the beats work from there. A wing folds up shorter than it
+// is spread, and these have no joint that could be bent that far without tearing the feathers:
+// they are drawn smaller instead, by up to a third.
 export function foldWings(fig, w) {
   const R = fig.rig;
-  if (!R || R.legs < 2 || w < 0.01) return;
+  if (!R) return;
+  w = Math.min(1, w / 0.85); // (0.85 is as far as anybody asks for: standing about)
+  // (One without legs is never on its feet: it folds them only lying on a side, where the upper one, still
+  // spread, stood straight up in the air.)
+  if (R.legs < 2) { if (!fig.template.rest?.rolls || !R.bones.some((e) => e.part === 'wing')) return; w *= fig.lie ?? 0; }
   const model = fig.root ?? null;
   for (const e of R.bones) {
     if (e.part !== 'wing' || e.depth !== 0 || !e.tip || !e.side) continue;
     const b = e.bone, par = b.parent;
+    b.scale.copy(e.size).multiplyScalar(1 - 0.32 * w);
+    if (w < 0.01) continue;
     e.tip.updateWorldMatrix(true, false);
     // Parent frame -> model frame rotation, and the shoulder-to-tip line in the model frame.
     par.getWorldQuaternion(_m);
@@ -1127,19 +1622,20 @@ export function foldWings(fig, w) {
     if (model) _d.applyQuaternion(_q2);
     if (_d.lengthSq() < 1e-12) continue;
     _d.normalize();
-    _t.set(e.side * 0.42, -0.3, -1).normalize();
-    // Swing it round the body's up axis first (a wing spread forward goes back the way a
-    // wing folds, not over the top), then tilt it the rest of the way.
-    const turn = Math.atan2(_t.x, _t.z) - Math.atan2(_d.x, _d.z);
-    _q.setFromAxisAngle(_v.set(0, 1, 0), Math.atan2(Math.sin(turn), Math.cos(turn)));
-    _d.applyQuaternion(_q);
-    _q.premultiply(_q2.setFromUnitVectors(_d, _t));
+    _t.set(e.side * 0.2, -0.22, -1).normalize();
+    // The rear edge of a wing that is spread points back. (On one modelled as good as folded it is
+    // anybody's guess: that one is only brought in.)
+    if (Math.abs(_d.z) < 0.85) _q.setFromRotationMatrix(edges(_t, _v.set(-e.side * 0.85, 0.53, 0), _w1).multiply(edges(_d, _v.set(0, 0, -1), _w2).transpose()));
+    else _q.setFromUnitVectors(_d, _t);
     // Into the parent's frame: m^-1 * q * m.
     _q.premultiply(_q2.copy(_m).invert()).multiply(_m);
-    _id.identity().slerp(_q, Math.min(1, w));
-    b.quaternion.premultiply(_id);
+    b.quaternion.premultiply(_id.identity().slerp(_q, w));
   }
 }
+// A wing's own axes as a matrix: along it, toward its rear edge (as near to rear as is square to
+// that) and out of its flat.
+const _w1 = new THREE.Matrix4(), _w2 = new THREE.Matrix4(), _r = new THREE.Vector3(), _n = new THREE.Vector3();
+const edges = (along, rear, out) => out.makeBasis(along, _r.copy(rear).addScaledVector(along, -rear.dot(along)).normalize(), _n.crossVectors(along, _r));
 
 // Add the procedural motion on top of whatever the clip set this frame.
 // g: { phase (gait radians), run (0..1 stride amount), t (seconds), flap (0..1), weight (0..1),
@@ -1170,6 +1666,13 @@ export function driveLimbs(fig, g) {
   if (!R) return;
   const w = g.weight, A = g.run, ph = g.phase, t = g.t, calm = (g.calm ?? 0) * w, look = g.look ?? 0, gal = g.gallop ?? 0, du = g.duty ?? 0.5;
   const rot = turnBone, reach = g.reach ?? 0, wide = (e) => Math.asin(Math.min(0.9, Math.sin(reach) * (e?.gain ?? 1))), front = Math.asin(Math.min(0.9, Math.sin(reach) * (fig.frontGain ?? 1))), ahead = g.ahead ?? 1, aside = g.aside ?? 0, going = Math.min(1, reach / 0.2) * w;
+  // Turning on the spot, each foot stays where it was put down while he comes round over it, and is then
+  // put down again ahead of where he faces. (round: how far he turns while a foot is down, to his left.)
+  const round = (g.round ?? 0) * w, about = (e, p) => {
+    if (Math.abs(round) < 0.01 || !(fig.hipH > 0)) return;
+    const u = strideU(p, du), k = u < 1 ? u - 0.5 : 0.5 - (u - 1) ** 2 * (5 - 2 * u), a = k * round, T = fig.template, far = T.scale / fig.hipH;
+    rot(e, e.up, -a); rot(e, e.lat, -Math.max(-0.7, Math.min(0.7, (e.x + T.offset.x) * far)) * a); rot(e, e.fwd, -Math.max(-0.9, Math.min(0.9, (e.z + T.offset.z) * far)) * a);
+  };
   const S = fig.step ?? (fig.step = { run: 0, plant: 0, dt: 0, own: 0 });
   S.run = runOf(du) * going; S.plant = 0; S.dt = g.dt ?? 1 / 60; S.own = g.own ?? 0;
   // Swung toward where he is going, and lifted in front for the bend of the knee (behind him, when
@@ -1186,6 +1689,8 @@ export function driveLimbs(fig, g) {
   // The beat of the wings and the sway of the tail quicken with the run. They are clocks that run
   // on, not the time multiplied by a pace: that would throw them about whenever the pace changed.
   const dt = g.dt ?? 1 / 60, flap = g.flap ?? 0;
+  // (The arm with the ball under it swings a third as far as the other, and its elbow stays as it is.)
+  const tuck = 1 - (g.carry ?? 0);
   const beat = fig.wingT = (fig.wingT ?? (g.seed ?? 0) * 20) + dt * (flap > 0.05 ? 9 + 6 * A : 2 + 8 * A), sway = fig.tailT = (fig.tailT ?? (g.seed ?? 0) * 20) + dt * (1.6 + 5 * A);
   const heads = R.heads ?? (R.heads = R.bones.filter((e) => e.part === 'neck' || e.part === 'head').length);
   let bendUp = 0, bendFwd = 0;
@@ -1212,12 +1717,12 @@ export function driveLimbs(fig, g) {
           const l = legAt(p, du, reach, 0), u = e.slide.unit * e.slide.yards * w, far = Math.sin(l.hip) * u;
           e.bone.position.copy(e.slide.at).addScaledVector(e.fwd, far * ahead).addScaledVector(e.lat, far * aside).addScaledVector(e.up, (l.knee - l.give) * 0.3 * u);
           S.plant = Math.max(S.plant, l.plant);
-        } else if (e.depth === 0) { swing(e, p, wide(e)); rot(e, e.lat, -shift * 0.6); }
+        } else if (e.depth === 0) { about(e, p); swing(e, p, wide(e)); rot(e, e.lat, -shift * 0.6); }
         else if (!e.ankle && !e.still) rot(e, e.lat, legAt(p, du, reach, hind).knee * w + shift);
         break;
       }
       case 'arm': {
-        const quad = R.quad || (R.legs >= 2 && R.arms >= 2 && e.front);
+        const quad = R.quad;
         const p = ph + (left ? Math.PI : quad ? Math.PI * 0.8 * gal : 0);
         const mine = G && (G.side === sd);
         if (e.seg === -1) {
@@ -1227,8 +1732,8 @@ export function driveLimbs(fig, g) {
           // Upper arm: swings against the legs; at rest it drifts and breathes out from the side.
           const drift = (Math.sin(t * 1.3 + sd * 1.7) * 0.07 + breath * 0.03) * calm;
           // (A front leg goes with the hind ones; its elbow bends the other way from a knee.)
-          let a = drift - (R.quad ? 0 : quad ? Math.sin(p) * 0.56 : Math.sin(p) * 0.5) * A * w;
-          if (R.quad) { swing(e, p, front, true); a += (0.3 + 0.4 * A + 0.06 * Math.sin(t * 2.3 + sd)) * flap * w; }
+          let a = drift - (R.quad ? 0 : quad ? Math.sin(p) * 0.56 : Math.sin(p) * 0.55 * (left ? 1 : 0.35 + 0.65 * tuck) - 0.12) * A * w;
+          if (R.quad) { about(e, p); swing(e, p, front, true); a += (0.3 + 0.4 * A + 0.06 * Math.sin(t * 2.3 + sd)) * flap * w; }
           if (!quad && mine && gk === 'wave') a -= ge * 0.35;
           if (!quad && gk === 'shrug') a -= ge * 0.12;
           rot(e, e.lat, a);
@@ -1239,7 +1744,7 @@ export function driveLimbs(fig, g) {
           if (quad) rot(e, e.lat, legAt(p, du, R.quad ? front : 0.5 * A, fores).knee * elbow * w);
           // (Arms longer than the shoulders are high are carried bent on the run: Darmanitan's hands
           // went into the turf on every swing and lifted the whole body off its feet.)
-          else rot(e, e.lat, -(0.5 * A + 0.3 * A * Math.max(0, Math.sin(p)) + 1.5 * Math.min(1, A) * Math.max(0, Math.min(0.7, (fig.armLong ?? 0) - 0.85))) * w - 0.22 * calm - (mine && gk === 'wave' ? ge * (0.7 + 0.35 * Math.sin(t * 11)) : 0) - Math.max(0, Math.sin(t * 1.1 + sd)) * 0.1 * calm);
+          else rot(e, e.lat, -(0.95 * A + 0.35 * A * Math.sin(p) + 0.6 * Math.min(1, A) * Math.max(0, Math.min(0.7, (fig.armLong ?? 0) - 0.85))) * w * (left ? 1 : tuck) - 0.22 * calm - (mine && gk === 'wave' ? ge * (0.7 + 0.35 * Math.sin(t * 11)) : 0) - Math.max(0, Math.sin(t * 1.1 + sd)) * 0.1 * calm);
         } else if (e.seg === 2) {
           // Hands and wrists swing loose; a paw folds back on its way through.
           rot(e, e.lat, R.quad ? legAt(p, du, front, 0).knee * 0.8 * w : Math.sin(t * 1.6 + sd) * 0.08 * calm - 0.12 * A * w);
@@ -1289,7 +1794,7 @@ export function driveLimbs(fig, g) {
 
 // Cross-fade to a role's clip ('idle', 'run', 'walk', 'attack', 'damage', 'down', 'glad');
 // roles the model has no clip for fall back to the nearest one it has.
-const FALLBACK = { run: ['run', 'walk', 'idle'], walk: ['walk', 'run', 'idle'], attack: ['attack', 'idle'], damage: ['damage', 'idle'], down: ['down', 'damage', 'idle'], glad: ['glad', 'idle'], idle: ['idle'] };
+const FALLBACK = { still: ['still', 'idle'], run: ['run', 'walk', 'idle'], walk: ['walk', 'run', 'idle'], attack: ['attack', 'idle'], damage: ['damage', 'idle'], down: ['down', 'damage', 'idle'], glad: ['glad', 'idle'], idle: ['idle'] };
 export function playClip(fig, role, fade = 0.2, speed = 1) {
   const pick = (FALLBACK[role] ?? [role]).find((r) => fig.actions[r]);
   if (!pick) return null;

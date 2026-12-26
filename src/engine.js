@@ -16,7 +16,7 @@ import { cleanKit, venueFor } from './kits.js';
 // when the fast simulator resolves it as itself. The live field runs every play for real (routes
 // and run schemes in live.js).
 export const OFF_PLAYS = {
-  inside_run: { name: 'Inside Zone', kind: 'run', dir: 'inside', blurb: 'Straight up the middle: safe, a few yards' },
+  inside_run: { name: 'Inside Zone', kind: 'run', dir: 'inside', blurb: 'Behind the big men: usually a few yards' },
   outside_run: { name: 'Outside Zone', kind: 'run', dir: 'outside', blurb: 'Around the end: needs a fast runner' },
   power: { name: 'Power O', kind: 'run', dir: 'power', like: 'inside_run', blurb: 'A lineman leads the way just outside: good for a short gain' },
   counter: { name: 'Counter', kind: 'run', dir: 'counter', like: 'inside_run', blurb: 'Starts one way, then runs the other' },
@@ -197,14 +197,12 @@ export function createGame({ home, away, seed = Date.now(), playoff = false, wea
   return g;
 }
 
+// The weathers that starters bring with them, in the order of the lineups given.
+export const broughtWeather = (lineups) => lineups.flatMap((l) => Object.values(l).map((id) => ABILITIES[PLAYERS[id].ability]?.weather).filter(Boolean));
+
 function pickWeather(g) {
   // A weather-setting ability on either team's starters usually brings its weather (home side first).
-  for (const t of g.teams) {
-    for (const id of Object.values(t.starters)) {
-      const w = ABILITIES[PLAYERS[id].ability]?.weather;
-      if (w && chance(g, 0.6)) return w;
-    }
-  }
+  for (const w of broughtWeather(g.teams.map((t) => t.starters))) if (chance(g, 0.6)) return w;
   // Under a dome the sky's weather stays outside (the roll is still made, so the game's random
   // stream is the same in any stadium).
   const w = pickWeighted(g, { clear: 70, rain: 12, sun: 8, sand: 5, hail: 5 });
@@ -292,6 +290,10 @@ export function rep(aId, aVal, dId, dVal) {
 
 export const has = (id, special) => id != null && ABILITIES[PLAYERS[id].ability]?.special === special;
 export const nm = (id) => (id == null ? 'nobody' : PLAYERS[id].name);
+// How far, as every line of the record says it: "no gain", "1 yard", "a loss of 4".
+const yardsText = (y) => (y === 0 ? 'no gain' : y > 0 ? `${y} yard${y === 1 ? '' : 's'}` : `a loss of ${-y}`);
+// A kick run back: "returns it 12 yards", "returns it for no gain".
+const returnText = (y) => `returns it ${y > 0 ? '' : 'for '}${yardsText(y)}`;
 
 // ---------- helpers on game state ----------
 export function addLog(g, e) {
@@ -548,11 +550,11 @@ function liveKickoff(g, kicker, freeKick, live, seconds) {
   } else {
     g.poss = rec; g.spot = clamp(100 - (from + (live.endX ?? 65)), 1, 99);
     const ret = live.ret ?? 0;
-    text = `${knm} kicks off. ${rnm} returns it ${ret} yard${ret === 1 ? '' : 's'} to the ${spotText(g)}${live.tackler != null ? `, tackled by ${nm(live.tackler)}` : live.how === 'out' ? ', out of bounds' : ''}.`;
+    text = `${knm} kicks off. ${rnm} ${returnText(ret)} to the ${spotText(g)}${live.tackler != null ? `, tackled by ${nm(live.tackler)}` : live.how === 'out' ? ', out of bounds' : ''}.`;
     if (ret >= 35) highlight = 'big';
   }
   g.toGo = Math.min(10, 100 - g.spot);
-  const e = addLog(g, { kind: 'kick', text, head, highlight, ball: absSpot(g.poss, g.spot) });
+  const e = addLog(g, { kind: 'kick', text, head, highlight, ball: absSpot(g.poss, g.spot), ...(highlight === 'td' ? { returner: live.returner ?? null } : {}) });
   if (g.spot >= 100) { scoreTD(g, rec, live.returner); return e; }
   startDrive(g);
   return e;
@@ -604,7 +606,7 @@ function convert(g, offCall, defCall, live = null, kickLive = null) {
     good = !r.turnover && g.spot + (r.yards ?? 0) >= 100;
     pts = 2;
     base.carrier = r.carrier; base.yards = r.yards ?? 0;
-    text = `Two-point try: ${r.text.replace(/ (Tackled by [^.]*\.|TOUCHDOWN!)/, '')} ${good ? 'The conversion is GOOD!' : 'No good.'}`;
+    text = `Two-point try: ${r.text.replace(/ (Tackled by (?:Mr\.|Jr\.|[^.])*\.|TOUCHDOWN!)/, '')} ${good ? 'The conversion is GOOD!' : 'No good.'}`;
   }
   if (g.patStats) {
     g.patStats.forEach((p, i) => { g.teams[i].stats = p.stats; g.teams[i].team = p.team; });
@@ -712,6 +714,17 @@ export function snapClock(g, tempo = null, call = null) {
     addLog(g, { kind: 'info', head: 'Two-minute warning', text: 'Two-minute warning.' });
     return true;
   }
+  const o = g.poss, kind = OFF_PLAYS[call]?.kind;
+  // (A spike is there to stop the clock: with four seconds left it does, and it takes one itself.)
+  if (kind === 'spike' && g.clock >= 4) run = Math.min(run, g.clock - 2);
+  // The half or the game would run out before a person's call got its snap: his team stops the clock
+  // with a timeout it still has, as the computer's sides do for themselves (see aiTimeouts). Not for a
+  // side that is ahead late or takes a knee: it wants the clock to run.
+  if (run >= g.clock && lateHalf(g) && g.manual[o] && g.timeouts[o] > 0 && t !== 'milk' && kind !== 'kneel' && (t === 'hurry' || kind === 'pass' || kind === 'fg')
+    && !(q >= 4 && g.score[o] > g.score[1 - o])) {
+    g.clockRunning = true; g.ranIntoSnap = false;
+    return callTimeout(g, o);
+  }
   if (run >= g.clock) {
     g.teams[g.poss].team.top += g.clock;
     g.clock = 0;
@@ -723,10 +736,17 @@ export function snapClock(g, tempo = null, call = null) {
   return true;
 }
 
+// This side has just stopped the clock with a timeout, and nothing has happened since: a second one
+// would buy nothing.
+export function justStopped(g, ti) {
+  if (g.clockRunning) return false;
+  for (let i = g.log.length - 1; i >= 0; i--) if (g.log[i].kind !== 'sub') return g.log[i].kind === 'timeout' && g.log[i].team === ti;
+  return false;
+}
 // A timeout: stops the clock before the next snap and gives everyone a short breather.
 export function callTimeout(g, ti) {
   clockFields(g);
-  if (g.final || g.phase !== 'play' || g.timeouts[ti] <= 0) return false;
+  if (g.final || g.phase !== 'play' || g.timeouts[ti] <= 0 || justStopped(g, ti)) return false;
   g.timeouts[ti]--;
   const saved = g.clockRunning;
   g.clockRunning = false;
@@ -737,19 +757,20 @@ export function callTimeout(g, ti) {
   return true;
 }
 
-// The AI's clock management before a snap, for each side it coaches: the offense stops a
-// running clock when it needs points before the half or the game ends; a defense that is
-// behind late stops it to get the ball back with time left.
-export function aiTimeouts(g) {
+// The AI's clock management before a snap, for each side it coaches (`both`: nobody plays, and it
+// coaches the side that is a person's in other games too): the offense stops a running clock when it
+// needs points before the half or the game ends; a defense that is behind late stops it to get the
+// ball back with time left. Nobody does it for a game that is out of reach.
+export function aiTimeouts(g, both = false) {
   clockFields(g);
   if (g.final || g.phase !== 'play' || !g.clockRunning) return null;
   const o = g.poss, d = 1 - o;
   const lead = g.score[o] - g.score[d];
   const want = (ti) => {
-    if (g.manual[ti] || g.timeouts[ti] <= 0) return false;
+    if ((g.manual[ti] && !both) || g.timeouts[ti] <= 0) return false;
     if (ti === o) {
       if (g.quarter === 2) return g.clock <= (g.spot >= 50 ? 90 : 45) && g.spot >= 30;
-      if (g.quarter >= 4) return lead <= 0 && g.clock <= 150;
+      if (g.quarter >= 4) return lead <= 0 && lead >= -16 && g.clock <= 150;
       return false;
     }
     // A defense down by up to two scores, with the offense running clock.
@@ -759,16 +780,30 @@ export function aiTimeouts(g) {
   return null;
 }
 
-// Can the offense run out the clock by kneeling? Each kneel takes a couple of seconds and then
-// the full play clock, unless the defense stops it with a timeout.
+// Can the offense run out the clock by kneeling, whatever the defense does about it? Knee by knee:
+// each takes two seconds, and before the next one the play clock runs off, unless a timeout or the
+// two-minute warning stops it. After a knee on fourth down nothing runs off: the ball goes over.
 export function canKneelOut(g) {
   const o = g.poss, lead = g.score[o] - g.score[1 - o];
-  if (lead <= 0 || g.spot <= 3 || g.phase !== 'play') return false;
-  const downs = 5 - g.down;
-  const stops = Math.min(downs, g.timeouts?.[1 - o] ?? 0);
-  const burn = downs * 2 + (downs - stops) * 38 + (g.clockRunning ? 36 : 0);
-  return g.quarter >= 4 && g.clock <= burn;
+  if (lead <= 0 || g.spot <= 3 || g.phase !== 'play' || g.quarter < 4) return false;
+  let left = g.clock, runs = g.clockRunning, stops = g.timeouts?.[1 - o] ?? 0, warned = g.quarter > 4 || !!g.warned?.[4];
+  for (let down = g.down; down <= 4; down++) {
+    if (runs && stops > 0) { stops--; runs = false; }
+    if (runs) {
+      const warn = !warned && left > 120 && left - 38 <= 120;
+      left = warn ? 120 : left - 38; warned ||= warn;
+    }
+    const was = left;
+    if ((left -= 2) <= 0) return true;
+    runs = warned || was <= 120 || left > 120;
+    warned ||= !runs;
+  }
+  return false;
 }
+
+// (A return that took the last seconds ends the quarter like any other play: afterPlay never sees
+// a kickoff. A touchdown on it has its try first.)
+function timeUp(g, e) { if (g.clock <= 0 && g.phase === 'play' && !g.final) endQuarter(g); return e; }
 
 // ---------- the play ----------
 export function runPlay(g, offCall, defCall) {
@@ -778,7 +813,7 @@ export function runPlay(g, offCall, defCall) {
   if (g.phase === 'kickoff') {
     const k = g.kick ?? { kicker: g.poss, free: false };
     g.playNo++;
-    return doKickoff(g, k.kicker, k.free, !!OFF_PLAYS[offCall]?.onside);
+    return timeUp(g, doKickoff(g, k.kicker, k.free, !!OFF_PLAYS[offCall]?.onside));
   }
   if (g.phase === 'penalty') return decidePenalty(g, offCall === 'accept' || (offCall !== 'decline' && !!g.pending?.aiAccept));
   if (g.clockRunning && !snapClock(g, null, offCall)) return null;
@@ -849,7 +884,7 @@ export function runLivePlay(g, offCall, defCall, r, seconds) {
   }
   if (g.phase === 'kickoff') {
     const k = g.kick ?? { kicker: g.poss, free: false };
-    return doKickoff(g, k.kicker, k.free, !!OFF_PLAYS[offCall]?.onside, r, seconds);
+    return timeUp(g, doKickoff(g, k.kicker, k.free, !!OFF_PLAYS[offCall]?.onside, r, seconds));
   }
   if (r.liveKick) {
     // A punt or field goal played on the field: the kick's own outcome, then the usual bookkeeping.
@@ -881,7 +916,7 @@ function finishPlay(g, r, base, offCall, defCall, playSecs) {
 
   // Runs and passes count toward the players' powers (see afterPlay).
   if (!r.noPlay && !r.special && (play?.kind === 'run' || play?.kind === 'pass') && g.phase === 'play') {
-    ctx.counts = { o, kind: r.kind === 'run' ? 'run' : 'pass', down: before.down,
+    ctx.counts = { o, kind: r.kind === 'run' ? 'run' : 'pass', down: before.down, yards: r.yards ?? 0,
       first: (r.yards ?? 0) >= before.toGo || before.spot + (r.yards ?? 0) >= 100,
       sack: r.kind === 'sack', int: r.turnover === 'int', comp: r.kind === 'pass' && r.qb != null && r.carrier !== r.qb && r.turnover !== 'int' };
   }
@@ -952,6 +987,8 @@ function flagged(g, r, before, ctx) {
   const P = { foul: f, r, before, ctx, acc, offended, aiAccept,
     acceptText: `${g.teams[o].abbr} ${ord[acc.down]} & ${acc.spot + acc.toGo >= 100 ? 'Goal' : acc.toGo} at ${spotText(g, acc.spot, o)}`,
     declineText: outcomeText(g, dg, before) };
+  // (Nobody is asked whether he would rather have his touchdown or the yards.)
+  if (dg.score[offended] - g.score[offended] >= 6) return applyPenalty(g, P, false);
   if (g.manual?.[offended]) {
     g.phase = 'penalty'; g.pending = P;
     const e = addLog(g, { kind: 'penalty', head: `Flag: ${PENALTIES[f.type].name}`, highlight: 'flag', team: o, down: before.down, toGo: before.toGo, spotBefore: before.spot,
@@ -1015,17 +1052,36 @@ function restoreStats(g, snap) {
   snap.forEach((p, i) => { g.teams[i].stats = p.stats; g.teams[i].team = { ...p.team, top: g.teams[i].team.top }; });
 }
 
+// What a play was, whatever had been called: a quarterback who ran with a pass called made a run, an option that was thrown is a catch.
+function wayOf(r, call) {
+  const kind = OFF_PLAYS[call]?.kind;
+  if (kind === 'kneel' || kind === 'spike') return kind;
+  if (r.kind === 'sack') return 'sack';
+  if (r.turnover === 'int') return 'int';
+  if (r.kind === 'run') return / scrambles/.test(r.text) ? 'scramble' : 'run';
+  return r.incomplete || r.carrier == null || r.carrier === (r.qb ?? r.carrier) ? 'inc' : 'catch';
+}
+
 function resolve(g, r, before, offCall, defCall) {
   const o = before.poss, d = 1 - o;
   const T = g.teams[o].team;
+  // (way, qb, turnover and returner: the play as it came out and who had a hand in it, for the booth, the cards and the stands.)
   const base = { kind: 'play', off: offCall, def: defCall, down: before.down, toGo: before.toGo, spotBefore: before.spot,
-    from: absSpot(o, before.spot), carrier: r.carrier, team: o, highlight: r.highlight ?? null, yards: r.yards ?? 0, se: r.se ?? false, ...(r.head ? { head: r.head } : {}) };
+    from: absSpot(o, before.spot), carrier: r.carrier, team: o, highlight: r.highlight ?? null, yards: Math.min(r.yards ?? 0, 100 - before.spot), se: r.se ?? false, ...(r.head ? { head: r.head } : {}),
+    way: wayOf(r, offCall), ...(r.qb != null && r.qb !== r.carrier ? { qb: r.qb } : {}), ...(r.turnover ? { turnover: r.turnover, returner: r.returner ?? null } : {}) };
   if (r.special) return r.entry;
   if (g.drive) { g.drive.plays++; }
   T.plays++;
   let text = r.text;
   const newSpot = before.spot + r.yards;
   if (before.down === 3) T.third[0]++;
+  // (A run or a catch that ends in a lost fumble was gained all the same, as it is in the runner's own line.
+  // And what a loose ball rolled on, or back, before his own side fell on it, nobody ran.)
+  const ran = Math.min(r.ran ?? base.yards, 100 - before.spot);
+  if (r.turnover !== 'int') { T.yds += ran; if (g.drive) g.drive.yards += base.yards; }
+  // (The team's passing is what is left of it after sacks, so passing and rushing add up to the total.)
+  if (r.turnover !== 'int' && (r.kind === 'pass' || r.kind === 'sack')) T.passYds += ran;
+  if (r.kind === 'run') T.rushYds += ran;
 
   if (r.turnover) {
     T.to++;
@@ -1044,10 +1100,6 @@ function resolve(g, r, before, offCall, defCall) {
     startDrive(g);
     return e;
   }
-  if (r.yards) { T.yds += Math.min(r.yards, 100 - before.spot); if (g.drive) g.drive.yards += r.yards; }
-  // (The team's passing is what is left of it after sacks, so passing and rushing add up to the total.)
-  if (r.kind === 'pass' || r.kind === 'sack') T.passYds += Math.min(r.yards, 100 - before.spot);
-  if (r.kind === 'run') T.rushYds += Math.min(r.yards, 100 - before.spot);
 
   if (newSpot >= 100) {
     if (r.scorer != null) {
@@ -1074,7 +1126,8 @@ function resolve(g, r, before, offCall, defCall) {
   } else if (before.down === 4) {
     endDrive(g, 'Downs');
     g.poss = d; g.spot = 100 - newSpot; g.down = 1; g.toGo = Math.min(10, 100 - g.spot);
-    const e = addLog(g, { ...base, text: text + ' Turnover on downs.', to: absSpot(o, newSpot), kind: 'turnover' });
+    // (A ball that came loose and was theirs again is gone all the same: nobody keeps it.)
+    const e = addLog(g, { ...base, text: text.replace(/ [^.!]* keep it\.$/, '') + ' Turnover on downs.', to: absSpot(o, newSpot), kind: 'turnover' });
     startDrive(g);
     return e;
   } else {
@@ -1137,7 +1190,7 @@ function doPunt(g, base, live = null) {
       highlight = 'turnover';
     } else {
       if (P != null) { const s = st(g, o, P); s.punts = (s.punts ?? 0) + 1; s.puntYds = (s.puntYds ?? 0) + net - (100 - land); }
-      const entry = addLog(g, { ...base, kind: 'score', highlight: 'td', text: `${pnm} punts ${net} yards. ${nm(ret)} returns it ${100 - land} yards for a TOUCHDOWN!`, to: absSpot(d, 100) });
+      const entry = addLog(g, { ...base, kind: 'score', highlight: 'td', text: `${pnm} punts ${net} yards. ${nm(ret)} returns it ${100 - land} yards for a TOUCHDOWN!`, to: absSpot(d, 100), returner: ret });
       g.spot = 100;
       scoreTD(g, d, ret);
       return { special: true, entry, clockStop: true };
@@ -1169,7 +1222,8 @@ function doFieldGoal(g, base, live = null) {
     return { special: true, entry, clockStop: true };
   }
   endDrive(g, 'Missed FG');
-  g.poss = d; g.spot = Math.max(20, 100 - (base.spotBefore - 7)); g.down = 1; g.toGo = 10;
+  // (Where it was kicked from; tried from his own end zone, on the 1.)
+  g.poss = d; g.spot = clamp(100 - (base.spotBefore - 7), 20, 99); g.down = 1; g.toGo = Math.min(10, 100 - g.spot);
   const blocked = live?.how === 'blocked';
   const entry = addLog(g, { ...base, highlight: 'miss', text: `${K != null ? `${knm}'s ` : ''}${dist}-yard field goal ${blocked ? `is BLOCKED${live.blocker != null ? ` by ${nm(live.blocker)}` : ''}` : 'is NO GOOD'}.`, to: absSpot(o, 100) });
   startDrive(g);
@@ -1199,20 +1253,21 @@ function livePunt(g, base, live, pnm) {
     highlight = 'turnover'; net = 0;
   } else if (live.how === 'td') {
     const ret = live.ret ?? 0;
-    const entry = addLog(g, { ...base, kind: 'score', highlight: 'td', text: `${pnm} punts ${gross} yards. ${rnm} returns it ${ret} yards for a TOUCHDOWN!`, to: absSpot(d, 100) });
+    const entry = addLog(g, { ...base, kind: 'score', highlight: 'td', text: `${pnm} punts ${gross} yards. ${rnm} returns it ${ret} yard${ret === 1 ? '' : 's'} for a TOUCHDOWN!`, to: absSpot(d, 100), returner: live.returner ?? null });
     if (P != null) { const s = st(g, o, P); s.punts = (s.punts ?? 0) + 1; s.puntYds = (s.puntYds ?? 0) + gross - ret; }
     g.spot = 100;
     scoreTD(g, d, live.returner);
     return { special: true, entry, clockStop: true };
   } else if (live.how === 'touchback') {
     g.spot = 20; net = gross - 20;
-    text = `${pnm} punts ${gross} yards into the end zone. Touchback.`;
+    // (It came down in the end zone, or short of it and rolled in.)
+    text = `${pnm} punts ${gross} yards${gross >= 100 - base.spotBefore ? '' : ', and it rolls'} into the end zone. Touchback.`;
   } else {
     const endX = live.endX ?? gross;
     net = Math.min(endX, 100 - base.spotBefore);
     g.spot = clamp(100 - (base.spotBefore + endX), 1, 99);
     const what = { fair: `fair catch by ${rnm}`, downed: 'downed by the coverage', out: 'out of bounds' }[live.how]
-      ?? `${rnm} returns it ${live.ret ?? 0} yard${live.ret === 1 ? '' : 's'}${live.tackler != null ? `, tackled by ${nm(live.tackler)}` : ''}`;
+      ?? `${rnm} ${returnText(live.ret ?? 0)}${live.tackler != null ? `, tackled by ${nm(live.tackler)}` : ''}`;
     text = `${pnm} punts ${gross} yards, ${what}. ${g.teams[d].name} take over at the ${spotText(g)}.`;
     if ((live.ret ?? 0) >= 20) highlight = 'big';
   }
@@ -1233,17 +1288,22 @@ function fakeKick(g, base, kicker, kind) {
   if (kind === 'punt') {
     carrier = kicker ?? L.RB;
     const sp = eff(g, o, carrier, 'spd');
-    yards = Math.round((surprise ? 5 + (sp - 60) * 0.08 : -1) + 4 * randn(g));
+    yards = Math.min(Math.round((surprise ? 5 + (sp - 60) * 0.08 : -1) + 4 * randn(g)), 100 - g.spot);
     text = `Fake punt! ${nm(carrier)} takes off ${yards > 0 ? `for ${yards} yard${yards === 1 ? '' : 's'}` : yards === 0 ? 'and is stopped for no gain' : `and is dropped for a loss of ${-yards}`}.`;
   } else {
     carrier = L.TE ?? L.WR1;
     const hit = surprise ? chance(g, 0.7) : chance(g, 0.25);
-    yards = hit ? Math.round(clamp(8 + 5 * randn(g), 2, 30)) : 0;
+    yards = hit ? Math.min(Math.round(clamp(8 + 5 * randn(g), 2, 30)), 100 - g.spot) : 0;
     base.qb = kicker ?? L.QB;
-    text = hit ? `Fake field goal! ${nm(kicker ?? L.QB)} pops up and finds ${nm(carrier)} for ${yards} yards.` : `Fake field goal! ${nm(kicker ?? L.QB)}'s pass falls incomplete.`;
+    text = hit ? `Fake field goal! ${nm(kicker ?? L.QB)} pops up and finds ${nm(carrier)} for ${yardsText(yards)}.` : `Fake field goal! ${nm(kicker ?? L.QB)}'s pass falls incomplete.`;
   }
-  yards = Math.min(yards, 100 - g.spot);
-  return { kind: kind === 'punt' ? 'run' : 'pass', yards, carrier, scorer: carrier, qb: base.qb ?? carrier, text, clockStop: true, highlight: yards >= base.toGo ? 'big' : null };
+  // (It goes into the books like any run or pass: the team had the yards, and nobody had made them.)
+  const s = st(g, o, carrier);
+  if (kind === 'punt') { s.ra++; s.ry += yards; s.rlong = Math.max(s.rlong, yards); } else {
+    const q = st(g, o, base.qb); q.pa++; s.tg++;
+    if (yards) { q.pc++; q.py += yards; s.rc++; s.rcy += yards; s.rclong = Math.max(s.rclong, yards); }
+  }
+  return { kind: kind === 'punt' ? 'run' : 'pass', yards, carrier, scorer: carrier, qb: base.qb ?? carrier, text, clockStop: true, incomplete: kind !== 'punt' && !yards, highlight: yards >= base.toGo ? 'big' : null };
 }
 
 function pickTackler(g, d, weights) {
@@ -1356,12 +1416,14 @@ function doRun(g, call, defCall, qbRun = false, mods = {}) {
     extras.push(`phases right through ${nm(tackler)}`);
   }
   const s = st(g, o, carrier);
-  s.ra++; s.ry += Math.min(yards, 100 - g.spot); s.rlong = Math.max(s.rlong, yards);
+  // (What he is given, and what the line says, ends at the goal line, however far the dice had him going.)
+  const far = Math.min(yards, 100 - g.spot);
+  s.ra++; s.ry += far; s.rlong = Math.max(s.rlong, far);
   const where = mods.where ?? { inside: 'up the middle', outside: chance(g, 0.5) ? 'around the left end' : 'around the right end', draw: 'on the draw', sneak: 'on the sneak', power: 'off tackle', counter: 'on the counter', dive: 'on the dive', trap: 'on the trap' }[dir];
-  const gain = yards > 0 ? `for ${yards} yard${yards === 1 ? '' : 's'}` : yards === 0 ? 'for no gain' : `for a loss of ${-yards}`;
-  let text = extras.length ? `${nm(carrier)} runs ${where}, ${extras.join(' and ')}. Gain of ${yards}.` : `${nm(carrier)} runs ${where} ${gain}.`;
+  let text = extras.length ? `${nm(carrier)} runs ${where}, ${extras.join(' and ')}. Gain of ${far}.` : `${nm(carrier)} runs ${where} for ${yardsText(far)}.`;
   const se = keyRep && Math.abs(keyRep.diff) > 12 && (keyRep.diff > 0 ? keyRep.aSE : keyRep.dSE);
-  if (se) text += keyRep.diff > 0 ? ` ${nm(keyRep.b)} clears the way.${seNote(true)}` : ` ${nm(keyRep.r)} blows up the play.${seNote(true)}`;
+  // (In words that fit how far it went all the same: nobody blows up a play that gains seven.)
+  if (se) text += (keyRep.diff > 0 ? ` ${nm(keyRep.b)} ${far > 1 ? 'clears the way' : 'wins his block'}.` : ` ${nm(keyRep.r)} ${far < 2 ? 'blows up the play' : 'gets off his block'}.`) + seNote(true);
   const td = g.spot + yards >= 100;
   if (!td) {
     st(g, d, tackler).tk++;
@@ -1379,7 +1441,7 @@ function doRun(g, call, defCall, qbRun = false, mods = {}) {
   const bigPlay = yards >= 20 ? 'big' : yards < 0 ? 'loss' : null;
   // An outside run ends out of bounds now and then; more often when the runner is trying to save clock.
   const out = !td && dir === 'outside' && chance(g, aiTempo(g) === 'hurry' ? 0.4 : 0.2);
-  if (out) text = text.replace(/ Tackled by [^.]*\./, ' Pushed out of bounds.');
+  if (out) text = text.replace(/ Tackled by (?:Mr\.|Jr\.|[^.])*\./, ' Pushed out of bounds.');
   return { kind: 'run', yards, carrier, scorer: carrier, text, oob: out, clockStop: out, highlight: bigPlay, se,
     hit: td ? null : { carrier, tackler } };
 }
@@ -1417,7 +1479,8 @@ function doPass(g, call, defCall, mods = {}) {
       const bv = eff(g, o, bid, 'blk') * 0.75 + eff(g, o, bid, 'str') * 0.25;
       const rv = eff(g, d, rid, 'rush');
       const R = rep(rid, rv, bid, bv);
-      p = sigmoid(R.diff / 8 - 3.15 + timing);
+      // (Whoever has got home already gets more help sent against him, or one man ends a game with nine.)
+      p = sigmoid(R.diff / 8 - 3.05 - 0.45 * (g.teams[d].stats?.[rid]?.dsk ?? 0) + timing);
       se = R.aSE;
     }
     if (chance(g, p)) {
@@ -1448,10 +1511,10 @@ function doPass(g, call, defCall, mods = {}) {
     }
     if (chance(g, clamp((qbSpd - 55) / 220, 0, 0.25))) {
       const yards = Math.max(-2, Math.round(4 + (qbSpd - 65) * 0.06 + 3.5 * randn(g)));
-      const s = qs; s.ra++; s.ry += Math.min(yards, 100 - g.spot); s.rlong = Math.max(s.rlong, yards);
+      const s = qs, far = Math.min(yards, 100 - g.spot); s.ra++; s.ry += far; s.rlong = Math.max(s.rlong, far);
       const tk = pickTackler(g, d, { MLB: 2, OLB: 2, SS: 1, LE: 1, DE: 1 });
       if (g.spot + yards < 100) st(g, d, tk).tk++;
-      return { kind: 'run', yards, carrier: qb, scorer: qb, text: `Under pressure, ${nm(qb)} scrambles for ${yards} yard${yards === 1 ? '' : 's'}.` };
+      return { kind: 'run', yards, carrier: qb, scorer: qb, text: `Under pressure, ${nm(qb)} scrambles for ${yardsText(far)}.` };
     }
     if (chance(g, 0.1)) {
       qs.pa++;
@@ -1555,8 +1618,8 @@ function doPass(g, call, defCall, mods = {}) {
     const yards = air + yac;
 
     const counted = Math.min(yards, 100 - g.spot);
-    qs.pc++; qs.py += counted; rs.rc++; rs.rcy += counted; rs.rclong = Math.max(rs.rclong, yards);
-    let text = `${nm(qb)} finds ${nm(tgt)} ${route}${extra} for ${yards === 0 ? 'no gain' : `${yards} yard${Math.abs(yards) === 1 ? '' : 's'}`}.`;
+    qs.pc++; qs.py += counted; rs.rc++; rs.rcy += counted; rs.rclong = Math.max(rs.rclong, counted);
+    let text = `${nm(qb)} finds ${nm(tgt)} ${route}${extra} for ${yardsText(counted)}.`;
     if (best.se && best.sep > 10) text += ` ${nm(tgt)} is wide open.${seNote(true)}`;
     const td = g.spot + yards >= 100;
     if (!td) {
@@ -1571,7 +1634,7 @@ function doPass(g, call, defCall, mods = {}) {
     }
     // Sideline routes often end out of bounds; in the two-minute drill receivers get there on purpose.
     const out = !td && chance(g, (play.sideline ? 0.5 : 0.04) + (aiTempo(g) === 'hurry' ? 0.25 : 0));
-    if (out) text = text.replace(/ Tackled by [^.]*\./, ' Out of bounds.');
+    if (out) text = text.replace(/ Tackled by (?:Mr\.|Jr\.|[^.])*\./, ' Out of bounds.');
     return { kind: 'pass', yards, carrier: tgt, scorer: tgt, qb, text, oob: out, clockStop: out, air, highlight: yards >= 20 ? 'big' : null, se: best.se,
       hit: td ? null : { carrier: tgt, tackler: finalTackler } };
   }
@@ -1672,13 +1735,20 @@ function injure(g, ti, id, weeks, by) {
     subs.push(`${nm(sub)} takes over at ${slot}${bench.includes(sub) ? '' : ', playing both ways'}`);
   }
   addLog(g, { kind: 'injury', team: ti, who: id,
-    text: `Injury: ${nm(id)} is hurt on the hit from ${nm(by)} and won't return. Expected to miss ${weeks} weeks.${subs.length ? ` ${subs.join('; ')}.` : ''}` });
+    text: `Injury: ${nm(id)} is hurt on the hit from ${nm(by)} and won't return. Expected to miss ${weeks} week${weeks === 1 ? '' : 's'}.${subs.length ? ` ${subs.join('; ')}.` : ''}` });
 }
 
 // ---------- AI coach ----------
 // The AI's leanings are split from its dice so the play caller can show which call fits the
 // down without consuming g.rng: offenseLean gives a kick call or a pass rate, the weight tables
 // below rank the calls within each kind.
+// Time for one more snap in the half, and points are worth having: a stopped clock with less than a
+// play's worth on it and one to spare, or a running one that nobody can stop.
+export function lastSnap(g) {
+  const o = g.poss, lead = g.score[o] - g.score[1 - o];
+  return g.phase === 'play' && lateHalf(g) && !(g.quarter >= 4 && lead > 0) && g.clock <= (g.clockRunning && !(g.timeouts?.[o] > 0) ? 18 : 8);
+}
+
 export function offenseLean(g) {
   const o = g.poss, d = 1 - o;
   const t = g.teams[o];
@@ -1689,6 +1759,8 @@ export function offenseLean(g) {
   // field goal unit only with a few seconds to spare).
   const endOfHalf = (g.quarter === 2 || late) && g.clock <= (g.clockRunning ? 22 : 14);
   if (endOfHalf && dist <= 57 && (g.quarter === 2 || (lead <= 0 && lead >= -3))) return 'fg';
+  // (Too far for a kick, or a kick is not enough: the last one is a throw, whatever the down.)
+  if (lastSnap(g)) return 1;
   if (g.down === 4) {
     const desperate = late && lead < 0 && (g.clock < 150 || (lead < -8 && g.clock < 420));
     const needTD = late && lead < -3 && g.clock < 150;
@@ -1718,10 +1790,12 @@ export function clockLean(g) {
   if (g.phase !== 'play') return null;
   const o = g.poss, lead = g.score[o] - g.score[1 - o];
   if (canKneelOut(g)) return 'kneel';
-  if (g.quarter === 2 && g.clock <= 30 && g.spot <= 30 && lead >= -3) return 'kneel';
+  // (On fourth down only if the half is over with it: or it hands them the ball in front of the goal.
+  // Kicked away, there is no time left for them to do much with it.)
+  if (g.quarter === 2 && g.clock <= 30 && g.spot <= 30 && lead >= -3) return g.down < 4 || g.clock - (g.clockRunning ? 38 : 0) <= 2 ? 'kneel' : 'punt';
   if (!g.clockRunning || (g.timeouts?.[o] ?? 0) > 0 || g.down === 4) return null;
   const needPts = g.quarter === 2 ? g.spot >= 45 : g.quarter >= 4 && lead <= 0;
-  if (!needPts || g.clock > 45 || g.clock < 6) return null;
+  if (!needPts || g.clock > 45 || g.clock < 4) return null;
   const inRange = fgDistance(g) <= 52;
   if (g.down <= 2 || (g.down === 3 && inRange && g.clock <= 20)) return 'spike';
   return null;
@@ -1768,6 +1842,8 @@ export function passWeights(g) {
   w.hb_pass = T * 0.6 * (A(o, L.RB, 'arm') >= 60 ? 1.4 : 0.6);
   // The Philly Special is a goal-line call.
   w.philly = g.spot >= 88 ? 0.25 : T * 0.25;
+  // The last snap of a half goes for the end zone: from far out only the long throws can get there.
+  if (lastSnap(g)) for (const k in w) if (g.spot < 80 ? OFF_PLAYS[k].depth !== 'deep' : OFF_PLAYS[k].depth === 'screen') w[k] *= 0.002;
   return w;
 }
 

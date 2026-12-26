@@ -5,7 +5,7 @@
 
 export const STADIUMS = {
   classic: { name: 'Open bowl', suffix: 'Bowl', blurb: 'The open-air bowl under four light towers. Weather blows straight in.' },
-  dome: { name: 'Dome', suffix: 'Dome', blurb: 'A roof overhead and a ring of lights. No rain, hail or sandstorm, unless a Pokémon brings its own.', roof: true },
+  dome: { name: 'Dome', suffix: 'Dome', blurb: 'A roof overhead and a ring of lights. No rain, snow or sandstorm, unless a Pokémon brings its own.', roof: true },
   mountain: { name: 'Mountain', suffix: 'Summit Field', blurb: 'Snow-capped peaks and pine forest around the bowl, cold blue air.' },
   seaside: { name: 'Seaside', suffix: 'Shoreline Park', blurb: 'Open water past the stands, a lighthouse, and boats out in the bay.' },
   haunted: { name: 'Haunted', suffix: 'Hollow', blurb: 'Gravestones and dead trees outside, will-o’-wisps over the stands, and every game kicks off at dusk or later.' },
@@ -56,7 +56,7 @@ const DEFAULT_KITS = {
   PAL: { stadium: 'classic', chant: 'letsgo', style: 'block' },
 };
 
-const HEX = /^#[0-9a-f]{6}$/i;
+export const HEX = /^#[0-9a-f]{6}$/i;
 const hash = (s) => { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
 
 // A darker shade of a color, for the second color when a team has not picked one.
@@ -113,16 +113,16 @@ function apart(a, b) {
   return Math.hypot((p[0] - q[0]) / 2, p[1] - q[1], p[2] - q[2]);
 }
 // The two sides of a game as they are shown to everyone in the ground. When the clubs' colors run
-// into each other (two reds, two greens), the visitors come in their change kit: white, trimmed in
-// their own color, on the shirts in the stands, the boards, the end zone and the marks on the grass
-// alike. (own: the club as it is, for its crest.)
-export const CHANGE = '#f2f5f7';
-export function sidesOf(teams) {
+// into each other (two reds, two greens, a red and an orange), the visitors come in their change kit:
+// white, trimmed in their own color, on the shirts in the stands, the boards, the end zone and the
+// marks on the grass alike. (own: the club as it is, for its crest.)
+export const CHANGE = '#f2f5f7', DARK = '#1b2430';
+export function sidesOf(teams, snow = false) {
   const [home, away] = teams;
-  if (!home || !away || home.abbr === away.abbr || apart(kitOf(home).color, kitOf(away).color) >= 0.105) return teams;
-  // (Against a club that plays in white itself they come in dark.)
+  if (!home || !away || home.abbr === away.abbr || apart(kitOf(home).color, kitOf(away).color) >= 0.121) return teams;
+  // (Against a club that plays in white itself they come in dark, and on snow, where white marks are lost.)
   const own = kitOf(away);
-  return [home, { ...away, color: luma(kitOf(home).color) < 0.6 ? CHANGE : '#1b2430', kit: { ...own, color2: own.color }, own: away }];
+  return [home, { ...away, color: snow || luma(kitOf(home).color) >= 0.6 ? DARK : CHANGE, kit: { ...own, color2: own.color }, own: away }];
 }
 // What goes in the end zone: the wordmark, or the team's name.
 export function wordmarkOf(team) {
@@ -148,6 +148,33 @@ export function venueFor(home, { seed = 0, playoff = false, neutral = false } = 
   else if (!neutral && kit.kickoff === 'night') time = 'night';
   if (stadium === 'haunted' && time === 'day') time = r < 0.5 ? 'dusk' : 'night';
   return { stadium, time, roof: !!STADIUMS[stadium].roof, name: neutral ? 'Neutral site' : venueName(home, stadium) };
+}
+// A quick game gets its ground and its sky dealt, both from the seed alone (so a seed still replays).
+// Two teams drafted from everybody always start Pokémon that bring a sandstorm, and they always had
+// the same ground, so left to themselves nine quick games in ten were the same brown night in the
+// same bowl. Each ground has its share of a hundred games, and the skies that belong over it; a
+// starter who brings weather gets his way in one game out of five. (A league game still gets the
+// weather its teams bring, in its home team's own stadium.)
+const GROUND_ODDS = { classic: 35, seaside: 20, mountain: 15, haunted: 15, dome: 15 }, BROUGHT = 20;
+const SKY_ODDS = {
+  classic: { clear: 67, rain: 15, hail: 8, sand: 5, sun: 5 },
+  seaside: { clear: 66, rain: 15, sand: 4, sun: 15 },
+  mountain: { clear: 56, rain: 14, hail: 22, sun: 8 },
+  haunted: { clear: 64, rain: 24, hail: 8, sand: 4 },
+  dome: { clear: 100 },
+};
+function deal(odds, at) {
+  let r = hash(at) % 100;
+  for (const [k, n] of Object.entries(odds)) if ((r -= n) < 0) return k;
+  return 'clear';
+}
+// The kit the home team plays in (one the player dressed keeps the stadium picked for it) and the
+// weather. There is no harsh sun at night. brought: the weathers its starters bring (broughtWeather
+// in engine.js); nobody's gets in under a roof.
+export function quickVenue(home, seed, brought = []) {
+  const kit = cleanKit(home.kit ?? { stadium: deal(GROUND_ODDS, `${seed}:ground`) }, home), v = venueFor({ ...home, kit }, { seed });
+  const sky = brought.length && !v.roof && hash(`${seed}:brought`) % 100 < BROUGHT ? brought[0] : deal(SKY_ODDS[v.stadium], `${seed}:sky`);
+  return { kit, weather: sky === 'sun' && v.time === 'night' ? 'clear' : sky };
 }
 // The venue of a game; games saved before kits get one now.
 export function venueOf(g) {

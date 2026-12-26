@@ -9,6 +9,14 @@ export function quietShaders(renderer) {
   renderer.debug.checkShaderErrors = /[?&]shaders\b/.test(location.search);
 }
 
+// Call this after a picture is drawn: what was built once stays. (three throws a shader away with the
+// last thing that is drawn with it. As a highlight begins every figure is put up anew, and in between
+// nobody was using the shaders of their eyes: they were built again on the spot, and the picture stood
+// still for up to half a second.)
+export function keepShaders(renderer) {
+  for (const p of renderer.info.programs ?? []) if (!p.kept) { p.kept = true; p.usedTimes++; }
+}
+
 // Resolves when everything group is drawn with is ready, lit as it will be in the scene. (Like
 // three's own compileAsync, but a material thrown away in the meantime does not hold it up, and
 // nothing waits longer than five seconds.)

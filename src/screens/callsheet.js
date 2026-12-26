@@ -1,18 +1,19 @@
 // The play-call sheet: which calls are on it, their keys and tabs, the formation and front
 // picks, and the AI's own formation choices.
-import { DEF_PLAYS, OFF_PLAYS, SCHEME, TEMPOS, clockLean, clockText, convertLean, defenseWeights, downText, fgDistance, fgOdds, nm, offenseLean, onsideLean, passWeights, runWeights, xpOdds } from '../engine.js';
+import { DEF_PLAYS, OFF_PLAYS, SCHEME, TEMPOS, clockLean, clockText, convertLean, defenseWeights, downText, fgDistance, fgOdds, justStopped, lastSnap, nm, offenseLean, onsideLean, passWeights, runWeights, xpOdds } from '../engine.js';
 import { CALL_FRONT, DEF_FORMATIONS, FORMATIONS, PLAY_FORMATION } from '../live.js';
 import { formationsFor } from '../formations.js';
-import { diagram, runSideName } from '../playbook.js';
+import { ART_COLORS, diagram, firstLook, runSideName } from '../playbook.js';
 import { render } from '../app.js';
-import { S, netGame } from '../state.js';
+import { S, netGame, savePrefs } from '../state.js';
 import { edgeRow, esc, powersRow } from '../ui.js';
 import { SCHEMES, schemePlay } from '../coach.js';
-import { twoPlayer, userSide } from './game.js';
+import { tempoFor, twoPlayer, userSide } from './game.js';
+import { tutorialKeys, tutorialOn } from './tutorial.js';
 import { tendencyFit, tendencyLines, typeEdges } from '../scout.js';
 import { HOT_ROUTES, audibles, canFlip, hotCandidates, motionCandidates } from '../live/presnap.js';
 import { RECEIVERS } from '../live.js';
-import { keyFor, keycap } from '../controls.js';
+import { BIND, keyFor, keycap } from '../controls.js';
 import { flagText } from '../broadcast.js';
 
 // Play families for the call sheet: a short label and a colored edge per group.
@@ -74,7 +75,8 @@ export function callSheet(g) {
     if (cl) fit = cl;
     else if (typeof lean === 'string') fit = shown.includes(lean) ? lean : null;
     else fit = lean >= 0.5 ? heaviest(passWeights(g), groups[1][2]) : heaviest(runWeights(g), groups[0][2]);
-    settled = !!fit && (!!cl || typeof lean === 'string');
+    // (Nor is the last throw of a half or the game the place for an old favorite: see lastSnap.)
+    settled = !!fit && (!!cl || typeof lean === 'string' || lastSnap(g));
   } else {
     groups = DEF_GROUPS;
     fit = heaviest(defenseWeights(g), Object.keys(DEF_PLAYS));
@@ -82,9 +84,12 @@ export function callSheet(g) {
   const shown = new Set(groups.flatMap(([, , ks]) => ks));
   // (An extra point, a punt on fourth and long or a kneel to end it is not outvoted by the
   // coverage they like on early downs.)
-  const tf = settled ? null : tendencyFit(g, userSide());
-  const why = tf && shown.has(tf.call) && lately(g).filter((c) => c === tf.call).length < 2 ? tf.why : null;
-  if (why) fit = tf.call;
+  // (Nor is what they like to throw on it a reason on the fourth down they kick on.)
+  const lean = !onOff && g.phase === 'play' && g.down === 4 ? offenseLean(g) : null, kick = typeof lean === 'string';
+  const tf = settled || kick ? null : tendencyFit(g, userSide());
+  const seen = tf && shown.has(tf.call) && lately(g).filter((c) => c === tf.call).length < 2;
+  if (seen) fit = tf.call;
+  const why = kick ? `They will most likely ${lean === 'fg' ? 'try the field goal' : 'punt'}` : seen ? tf.why : null;
   let n = 0;
   const keyed = groups.filter(([, , ks]) => ks.length).map(([fam, label, ks]) => [fam, label, ks.map((k) => {
     const key = KICK_KEYS[k] && onOff ? KICK_KEYS[k] : CALL_KEYS[n++];
@@ -110,8 +115,8 @@ export function clockShortcuts(g) {
   if (g.spot <= 5) out.push({ call: 'qb_sneak', label: 'QB Sneak', title: 'Backed up: a sneak behind the center rarely loses ground' });
   // (Late in the game nobody who is behind runs the clock out, and nobody ahead stops it.)
   const late = lateInHalf(g), lead = g.quarter >= 4 ? g.score[g.poss] - g.score[1 - g.poss] : 0;
-  if (g.spot <= 5 || (late && lead >= 0)) out.push({ call: 'kneel', label: 'Kneel', key: 'K', title: 'Take a knee: a yard at most, never a safety, and the clock runs' });
-  if (late && lead <= 0 && g.clockRunning && g.down < 4) out.push({ call: 'spike', label: 'Spike', title: 'Stop the clock (it costs the down)' });
+  if (g.spot <= 5 || (late && lead >= 0)) out.push({ call: 'kneel', label: 'Run the clock (Kneel)', key: 'K', title: 'Take a knee: a yard at most, never a safety, and the clock runs' });
+  if (late && lead <= 0 && g.clockRunning && g.down < 4) out.push({ call: 'spike', label: 'Stop the clock (Spike)', title: 'It costs the down' });
   return out;
 }
 // The last two minutes of a half, when the clock is part of the call.
@@ -153,14 +158,14 @@ export function cycleForm(onOff) {
 }
 
 // The 3D game's play-call panel, in three steps like a console football game:
-//   0. the first view: three suggested plays, the best of them in gold (Enter calls it)
-//   1. the playbook: a category (Recommended, Run, Short pass, ... Special teams, Recent), only
-//      the ones this down can use
+//   0. the first view: three suggested plays, the best of them in gold (Enter calls it), and the
+//      one door to all the others
+//   1. the playbook: a category (Run, Short pass, ... Special teams, Recent), only the ones this
+//      down can use, and every play in one list (X, from any step)
 //   2. a play: four cards of that category at a time, each with its diagram, formation and what
 //      it beats; the arrows turn the page and move on to the next category, Esc goes back
 //   3. the play lined up at the line (adjustHtml, and the strip in game.js)
-// X lists every play at once. Every call keeps a key: number keys pick a card or a category,
-// P and F punt and kick on any step.
+// Every call keeps a key: number keys pick a card or a category, P and F punt and kick on any step.
 export const CS_PAGE = 4;
 const CS_TABS_OFF = [['run', 'Run', ['inside_run', 'outside_run', 'power', 'counter', 'trap', 'toss', 'sweep', 'jet_sweep', 'dive', 'draw']],
   ['qbrun', 'QB run', ['read_option', 'rpo_bubble', 'qb_power', 'qb_draw', 'qb_sneak']],
@@ -171,9 +176,9 @@ const CS_TABS_OFF = [['run', 'Run', ['inside_run', 'outside_run', 'power', 'coun
   ['penalty', 'Flag', ['accept', 'decline']], ['kick', 'Special teams', ['punt', 'coffin_punt', 'fake_punt', 'fg', 'fake_fg', 'xp', 'kick_deep', 'onside']]];
 const CS_TABS_DEF = [['front', 'Man coverage', DEF_GROUPS[0][2]], ['cover', 'Zone coverage', DEF_GROUPS[1][2]], ['blitz', 'Pressure', DEF_GROUPS[2][2]]];
 // What each category is for, on its tile.
-const CAT_HINT = { rec: 'Picked for this down', recent: 'Your last calls', run: 'Hand it off', qbrun: 'The quarterback keeps it', short: 'Quick throws, 0 to 9 yards',
-  mid: 'Throws of 10 to 18 yards', deep: 'Shots downfield', trick: 'Flea flickers, reverses, a back who throws', clock: 'Spike or kneel', penalty: 'Take it or leave it', kick: 'Punt, field goal and fakes',
-  front: 'Lock onto receivers', cover: 'Defend areas of the field', blitz: 'Send extra rushers' };
+const CAT_HINT = { run: 'Hand it off', qbrun: 'The quarterback keeps it', short: 'Quick throws, 0 to 9 yards',
+  mid: 'Throws of 10 to 18 yards', deep: 'Long throws, all or nothing', trick: 'Fakes and surprises', clock: 'Stop it or let it run', penalty: 'Take it or leave it', kick: 'Punt, field goal and fakes',
+  front: 'Each guards one receiver', cover: 'Each guards an area', blitz: 'Extra men at the quarterback', all: 'All of them in one list' };
 const recentKey = (onOff) => `${userSide()}:${onOff ? 'off' : 'def'}`;
 // Remember a call for the Recent category (most recent first, four at most).
 export function noteRecent(call, onOff) {
@@ -182,6 +187,7 @@ export function noteRecent(call, onOff) {
   if (i >= 0) list.splice(i, 1);
   list.unshift(call);
   list.length = Math.min(list.length, 4);
+  if (onOff && !twoPlayer() && !tutorialOn() && (S.lessons.tries ?? 0) < TRIES) { S.lessons.tries = (S.lessons.tries ?? 0) + 1; savePrefs(); }
 }
 
 // What a play is good and bad against, from the engine's own coverage table (SCHEME): the
@@ -206,8 +212,8 @@ export function playGuide(call, onOff) {
   return { good: '', bad: gives.length ? `Gives up ${gives.join(' and ')}` : '' };
 }
 
-// The Recommended category: the call that fits the down first, then the best of the others by
-// the AI's own weights for this situation, and your scheme's plays; each with why.
+// The calls to suggest: the one that fits the down first, then the best of the others by the AI's
+// own weights for this situation, and your scheme's plays; each with why.
 function recommended(g, onOff, byCall, fit, why) {
   const out = [], seen = new Set();
   const add = (call, reason) => { if (call && byCall.has(call) && !seen.has(call) && out.length < CS_PAGE) { seen.add(call); out.push({ ...byCall.get(call), reason }); } };
@@ -248,10 +254,10 @@ export function csTabs(g) {
   for (const c of byCall.values()) if (!placed.has(c.call)) tabs[tabs.length - 1][2].push(c);
   // The clock calls only get a tile late in a half or backed up (they stay in the full grid).
   if (!S.csAll && !lateInHalf(g) && g.spot > 5) { const i = tabs.findIndex(([k]) => k === 'clock'); if (i >= 0 && tabs.length > 1) tabs.splice(i, 1); }
-  // Recommended leads and Recent ends the list, when there is more than one category to choose from.
-  if (tabs.length > 1 || (tabs[0]?.[2].length ?? 0) > CS_PAGE) {
-    const rec = recommended(g, onOff, byCall, fit, why);
-    if (rec.length > 1) tabs.unshift(['rec', 'Recommended', rec]);
+  // Recent ends the list, when there is more than one category to choose from.
+  let rec = [];
+  if (tabs.length > 1) {
+    rec = recommended(g, onOff, byCall, fit, why);
     const recent = (S.recentCalls?.[recentKey(onOff)] ?? []).filter((c) => byCall.has(c)).map((c) => byCall.get(c));
     if (g.phase === 'play' && recent.length) tabs.push(['recent', 'Recent', recent]);
   }
@@ -259,7 +265,7 @@ export function csTabs(g) {
   const cur = single ? tabs[0][0] : tabs.some(([k]) => k === S.csTab) ? S.csTab : null;
   // The first view: three suggested plays and the way into the full playbook (level 0). It is
   // skipped when there is only one category (a kickoff, a try, a flag) or nothing to suggest.
-  const quick = quickPicks(tabs);
+  const quick = quickPicks(rec);
   const level = S.csScout && g.phase === 'play' ? 'scout' : S.csAll ? 'all' : cur ? 2 : quick.length >= 2 && !S.csBook ? 0 : 1;
   const calls = cur ? tabs.find(([k]) => k === cur)[2] : [];
   const pages = Math.max(1, Math.ceil(calls.length / CS_PAGE));
@@ -270,11 +276,10 @@ export function csTabs(g) {
   const kicks = onOff ? [...byCall.values()].filter((c) => KICK_KEYS[c.call]).map((c) => ({ ...c, code: KICK_KEYS[c.call][0], label: KICK_KEYS[c.call][1] })) : [];
   return { onOff, tabs, fit, why, cur, level, single, page, pages, pageCalls, catKeys, kicks, hasQuick: quick.length >= 2 };
 }
-// The suggested plays: the Recommended category's top three, each a different kind of call
-// where it can be (a run, a pass, and the best of the rest), so the three are a real choice.
+// The first view's three: the best of the suggestions, each a different kind of call where it can
+// be (a run, a pass, and the best of the rest), so the three are a real choice.
 const QUICK_N = 3;
-function quickPicks(tabs) {
-  const rec = tabs.find(([k]) => k === 'rec')?.[2] ?? [];
+function quickPicks(rec) {
   const out = [], kinds = new Set();
   const kindOf = (c) => (OFF_PLAYS[c.call]?.kind ?? defFam(c.call));
   for (const c of rec) if (out.length < QUICK_N && !kinds.has(kindOf(c))) { out.push(c); kinds.add(kindOf(c)); }
@@ -292,23 +297,27 @@ export function csKey(g, code) {
   return null;
 }
 export function csOpen(tab) { S.csTab = tab; S.csPage = 0; S.csAll = false; S.csFold = false; render(); }
-// The full playbook from the suggested plays (its category tiles), and back.
-export function csBook(on = true) { S.csBook = on; S.csTab = null; S.csPage = 0; S.csAll = false; S.csFold = false; render(); }
+// The full playbook from the suggested plays (its category tiles), and back; and every play in one
+// list. (A page opens without the options of the page before.)
+export function csBook(on = true) { S.csBook = on; S.csTab = null; S.csPage = 0; S.csAll = S.csMore = S.csFold = false; render(); }
+export function csEvery() { S.csAll = !S.csAll; S.csMore = S.csFold = false; render(); }
+// A new down starts on the first view: whatever was open for the last call is put away.
+export function csReset() { S.csTab = null; S.csPage = 0; S.csBook = S.csAll = S.csMore = S.csScout = false; }
 // Back to the categories from a category's cards (Esc, Backspace, B on a gamepad).
 export function csBack() {
   const g = S.game;
   if (!g) return false;
   const T = csTabs(g);
   if (T.level === 'scout') { S.csScout = false; render(); return true; }
-  if (T.level === 'all') { S.csAll = false; render(); return true; }
+  if (T.level === 'all') { csEvery(); return true; }
   if (T.level === 1 && T.hasQuick) { S.csBook = false; render(); return true; }
   if (T.level !== 2 || T.single) return false;
-  S.csTab = null; S.csPage = 0; render();
+  S.csTab = null; S.csPage = 0; S.csMore = false; render();
   return true;
 }
 
 const CAT_ICON = {
-  rec: '<path d="M12 2l3 6.5 7 .8-5.2 4.8 1.4 7L12 17.6 5.8 21.1l1.4-7L2 9.3l7-.8z"/>',
+  all: '<path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke-width="2.6"/>',
   recent: '<path d="M12 4a8 8 0 1 1-7.4 5" fill="none" stroke-width="2.4"/><path d="M3 4v6h6" fill="none" stroke-width="2.4"/><path d="M12 8v5l3 2" fill="none" stroke-width="2.4"/>',
   run: '<path d="M4 20 C8 14 10 10 12 4" fill="none" stroke-width="3"/><path d="M8 5l4-2 3 4" fill="none" stroke-width="3"/>',
   qbrun: '<circle cx="12" cy="17" r="3"/><path d="M12 14V4M8 8l4-4 4 4" fill="none" stroke-width="2.6"/>',
@@ -330,7 +339,7 @@ const CAT_ICON = {
 const PASS_KIND = { screen: 'Screen pass', short: 'Short pass', mid: 'Medium pass', deep: 'Deep pass' };
 const OFF_KIND = { punt: '', fg: 'Three points', xp: 'One point', kickoff: '', spike: 'Clock', kneel: 'Clock', penalty: '' }; // (a kick's name already says what it is)
 const DEF_KIND = { front: 'Man coverage', cover: 'Zone coverage', blitz: 'Blitz' };
-const RISK = ['', 'safe', 'balanced', 'aggressive'];
+const RISK = ['', ', safe', '', ', aggressive']; // (in between goes without saying)
 export function callSheetHtml(g, { fresh = false } = {}) {
   const T = csTabs(g);
   const { onOff, tabs, fit, why, cur, level } = T;
@@ -345,8 +354,7 @@ export function callSheetHtml(g, { fresh = false } = {}) {
     const kind = onOff ? p.kind : DEF_KIND[fam] ? fam : defFam(call);
     const flip = onOff && kind === 'run' && !!S.runFlip;
     const way = onOff && kind === 'run' ? runSideName(g, call, form(call), flip).toLowerCase() : '';
-    const what = call === 'fg' ? `${fgDistance(g)} yards, good ${Math.round(fgOdds(g) * 100)}% of the time` : call === 'xp' ? `A 33-yard kick, good ${Math.round(xpOdds(g) * 100)}% of the time`
-      : call === 'accept' ? g.pending?.acceptText ?? p.blurb : call === 'decline' ? g.pending?.declineText ?? p.blurb : p.blurb;
+    const what = callSays(g, p, call);
     const best = call === fit;
     const art = `<span class="pc-art">${diagram(g, call, onOff ? 'off' : 'def', form(call), flip)}</span>`;
     const head = `<button class="pcard k-${kind} ${best ? 'fit' : ''}${line ? ' line' : ''}" data-act="call" data-call="${call}" aria-label="${esc(p.name)}: ${esc(what)}${best ? '. The best call here' : ''}${key ? `. Key ${key}` : ''}">`;
@@ -356,7 +364,7 @@ export function callSheetHtml(g, { fresh = false } = {}) {
     const book = level === 2, weak = book && !onOff ? playGuide(call, false)?.bad : '';
     if (g.phase === 'pat' && kind !== 'xp') type += ' for two points';
     else if (book && onOff && type && FORMATIONS[form(call)]) type += ` from ${FORMATIONS[form(call)].short}`;
-    else if (play && riskOf(call, onOff)) type += `, ${RISK[riskOf(call, onOff)]}`;
+    else if (play) type += RISK[riskOf(call, onOff)];
     // The best call says why when the other team has shown a habit; the others say what they do, and
     // a defense in the full playbook what it gives up for it.
     const because = best && reason?.includes(': ') ? reason.slice(reason.indexOf(': ') + 2) : '';
@@ -367,7 +375,7 @@ export function callSheetHtml(g, { fresh = false } = {}) {
   // Whose call it is, and what is being asked.
   const them = esc(g.teams[g.poss].abbr);
   const who = twoPlayer() ? `Player ${us + 1}, ${esc(g.teams[us].abbr)} ${onOff ? 'offense' : 'defense'}: ${pen ? 'take it or leave it' : onOff ? 'pick a play' : 'pick a defense (their call is in)'}`
-    : pen ? 'Take it or leave it' : g.phase === 'pat' ? 'One point or two?' : g.phase === 'kickoff' ? (g.kick?.free ? 'After a safety you kick the ball to them, too' : 'Pick a kick') : onOff ? 'Pick a play' : `${them} ball. Pick a defense`;
+    : pen ? 'Take it or leave it' : g.phase === 'pat' ? 'One point or two?' : g.phase === 'kickoff' ? (g.kick?.free ? 'After a safety you kick the ball to them, too' : 'Pick a kick') : onOff ? tryText(g) ?? 'Pick a play' : `${them} ball. Pick a defense`;
   const down = `<b class="cs-down">${downText(g)}</b>`;
   const back = (act, label, key) => `<button class="btn cs-back" data-act="${act}"><span aria-hidden="true">‹</span> ${label} ${keycap(key, 'B')}</button>`;
   const pager = level === 2 && T.pages > 1 ? `<span class="cs-pager"><button class="btn" data-act="cspage" data-d="-1" aria-label="Previous plays">‹</button><span>${T.page + 1} of ${T.pages}</span><button class="btn" data-act="cspage" data-d="1" aria-label="More plays">›</button></span>` : '';
@@ -380,27 +388,34 @@ export function callSheetHtml(g, { fresh = false } = {}) {
   const left = g.timeouts?.[us] ?? 0, late = play && lateInHalf(g);
   // Late in a half (or backed up) the clock calls are one press away, right on the header.
   const quick = S.csFold || level === 'scout' ? '' : (onOff ? clockShortcuts(g).filter((c) => c.call !== fit) : []).map((c) => `<button class="btn" data-act="call" data-call="${c.call}" title="${esc(c.title)}">${esc(c.label)}${c.key ? ` <kbd>${c.key}</kbd>` : ''}</button>`).join('')
-    + (late && left > 0 ? `<button class="btn" data-act="timeout">Timeout <kbd>T</kbd></button>` : '');
-  const clk = late ? `<span class="clk ${g.clockRunning ? 'run' : ''}">${g.clockRunning ? 'The clock is running' : 'Clock stopped'}</span>` : '';
+    + (late && left > 0 && !justStopped(g, us) ? `<button class="btn" data-act="timeout">Timeout <kbd>T</kbd></button>` : '');
+  // (With no timeout left a few seconds are not enough for a play: under four of them nothing is, see
+  // snapClock in engine.js.)
+  const gone = onOff && left < 1 && g.clock <= 7 && (g.clock >= 4 && g.down < 4 ? 'Time for a spike, not for a play' : 'No time for another snap');
+  const clk = late ? `<span class="clk ${g.clockRunning ? 'run' : ''}">${g.clockRunning ? gone || 'The clock is running' : 'Clock stopped'}</span>` : '';
+  // (The options dress a play, so they stand where there are plays to pick.)
+  const dress = play && level !== 1 && level !== 'scout';
   const head = `<div class="cs-head">${lead}${level === 0 || T.single ? clk : ''}<span class="cs-sp"></span>${quick ? `<span class="cs-quick">${quick}</span>` : ''}<span class="cs-acts"></span>
-      ${play && !S.csFold ? `<button class="btn ${S.csMore ? 'on' : ''}" data-act="csmore" aria-expanded="${!!S.csMore}">Options</button>` : ''}
-      ${level !== 'all' && level !== 'scout' && !T.single && !S.csFold ? '<button class="btn" data-act="csall">Every play <kbd>X</kbd></button>' : ''}
-      <button class="btn cs-fold" data-act="csfold" aria-expanded="${!S.csFold}">${S.csFold ? 'Show plays' : 'Hide'} <kbd>H</kbd></button></div>`;
+      ${dress && !S.csFold ? `<button class="btn ${S.csMore ? 'on' : ''}" data-act="csmore" aria-expanded="${!!S.csMore}">Options</button>` : ''}
+      <button class="btn cs-fold" data-act="csfold" aria-expanded="${!S.csFold}" ${S.csFold ? '' : 'aria-label="Hide the plays" title="Hide the plays"'}>${S.csFold ? 'Show plays' : '<svg viewBox="0 0 14 9" aria-hidden="true"><path d="M1.5 1.5L7 7l5.5-5.5"/></svg>'} <kbd>H</kbd></button></div>`;
 
   const book = `<button class="csq-book" data-act="csbook" aria-label="Open the full playbook"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v14H4zM13 5h7v14h-7z" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Playbook</b><span>Every ${onOff ? 'run and pass' : 'defense'}</span>${keycap(CALL_KEYS[T.pageCalls.length]?.[1] ?? '', 'A')}</button>`;
-  const body = level === 'scout' ? scoutPanel(g) : level === 'all' ? `<div class="cs-list">${tabs.filter(([k]) => k !== 'rec' && k !== 'recent').map(([, label, cs]) => `<section><h4>${esc(label)}</h4>${cs.map((c) => card({ ...c, label: onOff ? KICK_KEYS[c.call]?.[1] : null }, true)).join('')}</section>`).join('')}</div>`
-    : level === 1 ? `<div class="cs-cats">${tabs.map(([k, label, cs], i) => `<button class="cs-cat c-${k}" data-act="cstab" data-tab="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${CAT_ICON[k] ?? ''}</svg>
-        <span class="cc-txt"><b>${esc(label)}</b><span>${esc(k === 'recent' ? `Last: ${plays[cs[0].call].name}` : CAT_HINT[k] ?? '')}</span></span>${T.catKeys[i]?.label ? keycap(T.catKeys[i].label, 'A') : ''}</button>`).join('')}</div>`
+  const cat = (act, k, label, hint, key) => `<button class="cs-cat c-${k}" data-act="${act}" data-tab="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${CAT_ICON[k] ?? ''}</svg>
+        <span class="cc-txt"><b>${esc(label)}</b><span>${esc(hint ?? '')}</span></span>${key ? keycap(key, 'A') : ''}</button>`;
+  // (One row of tiles up to five, two even ones above that.)
+  const n = tabs.length + 1, wide = n > 5 ? Math.ceil(n / 2) : n;
+  const body = level === 'scout' ? scoutPanel(g) : level === 'all' ? `<div class="cs-list">${tabs.filter(([k]) => k !== 'recent').map(([, label, cs]) => `<section><h4>${esc(label)}</h4>${cs.map((c) => card({ ...c, label: onOff ? KICK_KEYS[c.call]?.[1] : null }, true)).join('')}</section>`).join('')}</div>`
+    : level === 1 ? `<div class="cs-cats" style="--n:${wide}">${tabs.map(([k, label, cs], i) => cat('cstab', k, label, k === 'recent' ? `Last: ${plays[cs[0].call].name}` : CAT_HINT[k], T.catKeys[i]?.label)).join('')}${cat('csall', 'all', 'Every play', CAT_HINT.all, 'X')}</div>`
     : `<div class="cs-cards ${level === 0 ? 'quick' : ''}">${T.pageCalls.map((c) => card(c)).join('')}${level === 0 ? book : ''}</div>`;
   const few = level === 2 && T.pageCalls.length <= 2 && T.single;
-  return `<div class="callsheet lvl-${level}${fresh ? ' fresh' : ''}${few ? ' few' : ''}${S.csFold ? ' folded' : ''}" role="dialog" aria-label="Pick a play">${head}${S.csFold ? '' : `${pen ? `<p class="cs-note flag">${esc(flagText(g.pending?.text ?? 'Flag on the play'))}</p>` : ''}
-    ${S.csMore && play ? optionsHtml(g, onOff) : ''}<div class="cs-body">${body}</div>`}</div>`;
+  return `<div class="callsheet lvl-${level}${fresh ? ' fresh' : ''}${few ? ' few' : ''}${S.csFold ? ' folded' : ''}" role="dialog" aria-label="Pick a play">${head}${S.csFold ? '' : `${pen ? `<p class="cs-note flag">${esc(flagText(g.pending?.text ?? 'Flag on the play', g.pending?.foul))}</p>` : ''}
+    ${S.csMore && dress ? optionsHtml(g, onOff) : ''}<div class="cs-body">${body}</div>`}</div>`;
 }
 // What a call can be dressed with, behind Options: a timeout, your last call again, the tempo and
 // the formation (or the front), the runs flipped, the type matchups on the field, and the powers.
 function optionsHtml(g, onOff) {
   const us = userSide(), left = g.timeouts?.[us] ?? 0, { fit, again } = quickCalls(g), one = !twoPlayer();
-  return `<div class="cs-opts"><button class="btn" data-act="timeout" ${left > 0 ? '' : 'disabled'}>Timeout, ${left} left <kbd>T</kbd></button>
+  return `<div class="cs-opts"><button class="btn" data-act="timeout" ${left > 0 && !justStopped(g, us) ? '' : 'disabled'}>Timeout, ${left} left <kbd>T</kbd></button>
     ${again && again !== fit ? `<button class="btn" data-act="call" data-call="${again}">Again: ${esc((onOff ? OFF_PLAYS : DEF_PLAYS)[again]?.name ?? '')}${one ? ' <kbd>R</kbd>' : ''}</button>` : ''}
     ${onOff ? tempoSelect() : ''}${formSelect(onOff)}
     ${onOff ? `<button class="btn ${S.runFlip ? 'on' : ''}" data-act="csflip" aria-pressed="${!!S.runFlip}" title="Run to the other side">Flip runs <kbd>B</kbd></button>` : ''}${edgesChip(g)}${powersRow(g, us)}</div>`;
@@ -418,13 +433,13 @@ function riskOf(call, onOff) {
   const f = defFam(call);
   return f === 'blitz' ? 3 : f === 'front' ? 2 : 1;
 }
-// The family a defensive call sits in, for its card color on Recommended and Recent.
+// The family a defensive call sits in, for the color of its card where families mix.
 const defFam = (call) => DEF_GROUPS.find(([, , ks]) => ks.includes(call))?.[0] ?? 'front';
 
 // The clock between plays: running or stopped, your timeouts with the button to call one, and
 // (on offense) the tempo to the next snap. Shared by the 3D call sheet and the 2D play cards.
 export function clockRow(g, onOff, extra = '') {
-  if (g.phase === 'penalty') return `<div class="cs-clock cs-flag"><span class="flagtxt">${esc(flagText(g.pending?.text ?? 'Flag on the play'))}</span>${extra}</div>`;
+  if (g.phase === 'penalty') return `<div class="cs-clock cs-flag"><span class="flagtxt">${esc(flagText(g.pending?.text ?? 'Flag on the play', g.pending?.foul))}</span>${extra}</div>`;
   if (g.phase !== 'play') {
     const what = g.phase === 'pat' ? 'Kick the extra point, or run or pass from the 2 for two points' : 'Kick it deep, or onside to try to get the ball back';
     return `<div class="cs-clock"><span class="muted">${what}</span>${extra}</div>`;
@@ -432,9 +447,9 @@ export function clockRow(g, onOff, extra = '') {
   const us = userSide(), left = g.timeouts?.[us] ?? 0;
   const state = g.clockRunning ? `<span class="clk run" title="The clock runs until the snap">Clock running · ${clockText(g.clock)}</span>` : '<span class="clk">Clock stopped</span>';
   return `<div class="cs-clock">${state}<span class="tos" aria-label="${left} timeouts left">${[0, 1, 2].map((i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</span>
-    <button class="btn tiny" data-act="timeout" ${left > 0 ? '' : 'disabled'}>Timeout <kbd>T</kbd></button>${onOff ? tempoSelect() : ''}${extra}</div>`;
+    <button class="btn tiny" data-act="timeout" ${left > 0 && !justStopped(g, us) ? '' : 'disabled'}>Timeout <kbd>T</kbd></button>${onOff ? tempoSelect() : ''}${extra}</div>`;
 }
-const tempoSelect = () => `<label class="cs-formsel cs-tempo"><span>Tempo</span><select id="cs-tempo" aria-label="Tempo">${TEMPOS.map(([k, l]) => `<option value="${k}" ${(S.tempo ?? 'auto') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+const tempoSelect = () => `<label class="cs-formsel cs-tempo"><span>Tempo</span><select id="cs-tempo" aria-label="Tempo">${TEMPOS.map(([k, l]) => `<option value="${k}" ${tempoFor() === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
 // The formation (offense) or front (defense) for the call, as one compact control.
 function formSelect(onOff) {
   const opts = onOff ? Object.entries(FORMATIONS).map(([k, f]) => [k, f.short]) : Object.entries(DEF_FORMATIONS).map(([k, f]) => [k, f.short]);
@@ -451,8 +466,7 @@ export function csMove(d) {
   const T = csTabs(g);
   if (T.level === 'all' || T.level === 'scout') return;
   const i = T.tabs.findIndex(([k]) => k === T.cur);
-  if (T.level === 0) { csOpen(T.tabs[d > 0 ? 1 : T.tabs.length - 1][0]); return; }
-  if (T.level === 1) { csOpen(T.tabs[d > 0 ? 0 : T.tabs.length - 1][0]); return; }
+  if (T.level === 0 || T.level === 1) { csOpen(T.tabs[d > 0 ? 0 : T.tabs.length - 1][0]); return; }
   const p = T.page + d;
   if (p >= 0 && p < T.pages) { S.csPage = p; render(); return; }
   if (T.single) return;
@@ -509,6 +523,48 @@ function routeLabel(p) {
   if (p.role === 'stalk') return 'Stalk';
   return HOT_ROUTES.find(([k]) => k === p.routeName)?.[1] ?? (p.routeName ?? '').replace(/^\w/, (c) => c.toUpperCase());
 }
+// What a call does, in one sentence: on its card, and at the line after a kick was called.
+export function callSays(g, p, call) {
+  return call === 'fg' ? `${fgDistance(g)} yards, good ${Math.round(fgOdds(g) * 100)}% of the time` : call === 'xp' ? `A 33-yard kick, good ${Math.round(xpOdds(g) * 100)}% of the time`
+    : call === 'accept' ? g.pending?.acceptText ?? p.blurb : call === 'decline' ? g.pending?.declineText ?? p.blurb : p.blurb;
+}
+// '1st & 10' in words, on the first calls somebody ever makes with the ball.
+const TRIES = 4;
+function tryText(g) {
+  if (g.down > 3 || tutorialOn() || (S.lessons.tries ?? 0) >= TRIES) return null;
+  const goal = g.spot + g.toGo >= 100, n = goal ? 100 - g.spot : g.toGo;
+  return `${['First', 'Second', 'Third'][g.down - 1]} try, ${n} yard${n === 1 ? '' : 's'} ${goal ? 'to the end zone' : 'to go'}`;
+}
+
+// What there is to do with the play you have called, for the strip at the line, in terms of what the
+// field shows there: the number and the route of the man to look for first, the arrow of a run, the
+// job of the defender in your hands. ('' when the sentence of the card says it better: a trick, a
+// play with a choice in it, a play somebody else is at the controls of.)
+const ROUTE_SAYS = { go: 'straight and deep', fade: 'deep along the sideline', seam: 'straight up the middle', post: 'deep, then to the middle', corner: 'deep, then to the sideline', wheel: 'deep along the sideline',
+  slant: 'cutting inside fast', in5: 'cutting inside, 5 yards out', dig: 'cutting inside, 12 yards out', angle: 'out, then back inside', drag: 'short, across the middle', shallow: 'short, across the middle', cross: 'all the way across', over: 'deep, all the way across',
+  out: 'out to the sideline', sail: 'deep, out to the sideline', flat: 'short, out to the side', bubble: 'out wide right away', screen: 'behind his blockers', check: 'short, after he has blocked',
+  curl: 'turning back to you', comeback: 'turning back to you', hitch: 'stopping 5 yards out', stick: 'stopping 6 yards out', snag: 'stopping 6 yards out' };
+export function todoHtml(lp) {
+  if (!lp || lp.user == null || lp.p2 || S.coachDown) return '';
+  const man = (p, then = '') => `<span class="ls-man">${esc(nm(p.id))}${then}</span>`;
+  if (lp.kick) return lp.control ? `You are ${man(lp.control, ':')} the kick comes to you` : '';
+  if (lp.autoQB) return '';
+  if (lp.user === lp.d) return lp.control ? `You are ${man(lp.control, ':')} ${jobText(lp.control)}` : '';
+  if (lp.trick || lp.play.rpo || lp.play.dir === 'read') return '';
+  if (lp.kind === 'run') return lp.carrier ? `${man(lp.carrier)} ${lp.carrier === lp.off.QB ? 'keeps' : 'gets'} the ball: follow the arrow` : '';
+  const k = firstLook(lp), p = lp.off[k], i = RECEIVERS.indexOf(k), says = ROUTE_SAYS[p?.routeName];
+  if (!says) return '';
+  const badge = (t, cls = '') => `<i class="ls-n${cls}" style="--rt:${ART_COLORS[i]}">${t}</i>`, all = badge(i + 1) + badge(BIND.throw.pad.split(' ')[i], ' pd');
+  // (A screen is thrown to one man, and to nobody else.)
+  return `${Object.keys(lp.play.targets).length > 1 ? `Try ${all} first:` : `Throw to ${all}:`} ${man(p, ',')} ${says}`;
+}
+function jobText(p) {
+  if (p.man) return `stay with ${esc(nm(p.man.id))}`;
+  if (p.role === 'rush') return 'go get the quarterback';
+  if (!p.zone) return p.home.x > 9 ? 'stay deep, behind everyone' : 'free to go after the ball';
+  const deep = p.zone.x >= 15, mid = Math.abs(p.zone.y) <= 6;
+  return deep ? (mid ? 'guard the deep middle' : 'guard deep on your side') : mid ? 'guard the short middle' : 'guard the short throws on your side';
+}
 // The strip's buttons: what can still be changed at the line, and, over them, the choices of the
 // picker that is open. Returns { bar, pick }. They say what they do, not what a coach calls it (an
 // audible, a hot route, a shaded coverage).
@@ -526,7 +582,7 @@ export function adjustHtml(lp) {
       + b('open', lp.motion ? 'On the move' : 'Move a man', 'N', { arg: 'motion', on: P?.kind === 'motion', off: !!lp.motion });
   } else {
     // (Online the server hands over control, and only once the play is on.)
-    row = (netGame() ? '' : `<button class="btn" data-act="psswitch" title="Take over another defender (or click one on the field)">Switch player ${keycap(keyFor('switch'), 'Y')}</button>`)
+    row = (netGame() ? '' : `<button class="btn${tutorialKeys().includes('switch') ? ' hl' : ''}" data-act="psswitch" title="Take over another defender (or click one on the field)">Switch player ${keycap(keyFor('switch'), 'Y')}</button>`)
       + b('shade', `Guard: ${GUARD[lp.shade] ?? 'evenly'}`, 'V', { on: !!lp.shade })
       + b('show', 'Fake a blitz', 'B', { on: lp.disguise === 'show' })
       + (lp.blitz.length ? b('back', 'Hide the blitz', 'N', { on: lp.disguise === 'back' }) : '');

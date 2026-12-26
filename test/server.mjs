@@ -3,11 +3,14 @@
 //   - bad input never takes the server down: a broken URL, junk frames, a bad draft pick
 //   - a dropped player pauses the game, comes back with their token on a new socket, and the
 //     game goes on; a stale socket closing late does not drop the seat again
+//   - an online draft: when a coach's clock runs out he gets the Pokémon his page showed, at the
+//     spot it showed
 //   - a league: two pairs play their games in the same week at once without touching each
 //     other's game, the week advances when both are in, and the playoffs advance too
 //   - a restart: the league and who owns which team come back from disk, tokens included
 //   - the film: every play's recording, sent to both pages, runs to the same end as the play (trick
 //     plays too), and the returner's fair catch key reaches the play
+//   - the offense's tempo decides how much of the play clock runs off before its snap
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,11 +222,20 @@ try {
   host.send({ t: 'startdraft' });
   await host.wait((m) => m.t === 'state' && m.phase === 'draft');
   friend.send({ t: 'autodraft', on: true });
-  const { currentPick } = await import('../src/league.js');
+  const { available, blockReason, currentPick } = await import('../src/league.js');
   for (let i = 0; i < 400 && currentPick(L)?.team !== 0; i++) await sleep(5);
   host.send({ t: 'pick', id: -5 });
   await host.wait((m) => m.t === 'err');
   check(!!rooms.get(lh.code), 'a bad pick is refused, not a crash');
+  // His page says whom it puts forward and at which spot (here with the kicker's spot picked out), so
+  // that is who a coach gets, and where, when his time runs out.
+  const kicker = available(L).find((id) => PLAYERS[id].best[1] === 'K' && !blockReason(L, L.teams[0], id));
+  host.send({ t: 'aim', id: kicker, slot: 'K' });
+  await sleep(100);
+  const at = L.pickIndex;
+  room.draftDeadline = 0;
+  for (let i = 0; i < 200 && L.pickIndex === at; i++) await sleep(5);
+  check(L.picks[at].player === kicker && L.teams[0].slots.K === kicker, `the clock takes the one the page shows, at the spot it shows (${PLAYERS[kicker].name} at ${L.picks[at].slot})`);
   // Both coaches on auto-draft; the server makes every pick.
   host.send({ t: 'autodraft', on: true });
   const deadline = Date.now() + 60000;
@@ -485,6 +497,30 @@ try {
   Date.now = real;
   check(plays >= 20 && !bad.length, `the film of ${plays} online plays ends as each play did${bad.length ? `: ${bad.slice(0, 3).join('; ')}` : ''}`);
   check(asked > 0 && fair >= asked - 1, `the fair catch key reaches the play (${fair} of ${asked})`);
+} catch (err) { failed++; console.log('FAIL', err?.stack || err); }
+// The offense's tempo decides how much of the play clock runs off before its snap, online as well.
+try {
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  const ran = {};
+  for (const tempo of ['hurry', 'milk', 'nonsense']) {
+    const room = createQuick('tempo'), seats = [addClient(room, 'a'), addClient(room, 'b')];
+    for (const c of seats) { c.send = () => {}; onMessage(room, c, { t: 'ready' }); }
+    for (let i = 0; i < 60 * 120 && !(room.g.phase === 'play' && room.phase === 'between' && !room.lp); i++) {
+      now += 1000 / 60;
+      const g = room.g, { need } = publicState(room, seats[0]);
+      if (!room.lp && room.phase === 'between') for (const n of [0, 1]) if (need.includes(n) && !room.calls[n]) onMessage(room, seats[n], { t: 'call', call: g.phase === 'pat' ? 'xp' : 'kick_deep' });
+      if (room.lp?.phase === 'pre' && room.lp.set) onMessage(room, seats[room.lp.o], { t: 'snap' });
+      tick(room, now);
+    }
+    Object.assign(room.g, { quarter: 1, clock: 600, clockRunning: true });
+    for (const n of [0, 1]) onMessage(room, seats[n], { t: 'call', call: n === room.g.poss ? 'slant' : 'cover3', tempo: n === room.g.poss ? tempo : 'hurry' });
+    for (let i = 0; i < 60 * 20 && !room.lp; i++) { now += 1000 / 60; tick(room, now); }
+    ran[tempo] = room.lp ? 600 - room.g.clock : null;
+  }
+  Date.now = real;
+  check(ran.hurry >= 7 && ran.hurry <= 13 && ran.milk >= 38 && ran.milk <= 40 && ran.nonsense >= 32 && ran.nonsense <= 40, `the offense's tempo runs the clock online (${JSON.stringify(ran)})`);
 } catch (err) { failed++; console.log('FAIL', err?.stack || err); }
 fs.rmSync(dir, { recursive: true, force: true });
 if (failed) { console.log(failed + ' failed'); process.exit(1); }

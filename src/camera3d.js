@@ -52,7 +52,7 @@ export const cameraDefaults = () => JSON.parse(JSON.stringify(CAMERA_DEFAULTS));
 const BOUND_X0 = -40, BOUND_X1 = 140, BOUND_Z = 54;
 // How far behind either end line the gameplay camera may stand before it steepens instead:
 // a few yards in front of the end walls, so they never fill the bottom of the screen.
-const END_X0 = -19, END_X1 = 119;
+const END_X0 = -19, END_X1 = 119, PRESS = 5.6;
 export function bowl(pos) {
   pos.x = Math.min(BOUND_X1, Math.max(BOUND_X0, pos.x));
   pos.z = Math.min(BOUND_Z, Math.max(-BOUND_Z, pos.z));
@@ -68,8 +68,17 @@ export function bowl(pos) {
 const SHOT_MIN = { RUN: 10, TACKLE: 9.6, POST_PLAY: 10.6, CATCH: 10.4, PASS_FLIGHT: 12 };
 // Where in the height of the picture (-1 bottom, 1 top) the men of a shot are centered, when that is
 // not halfway. A ball carrier runs low in the frame: what matters is ahead of him, and grass behind
-// him is wasted.
-const SHOT_MID = { RUN: -0.42, CATCH: -0.36, TACKLE: -0.32 };
+// him is wasted. The same goes for the passer, who drops back toward the lens, and for a man
+// waiting for the ball.
+const SHOT_MID = { DROPBACK: -0.56, PASS_FLIGHT: -0.3, RUN: -0.38, CATCH: -0.34, TACKLE: -0.26 };
+// How much of the way out to the sideline the lens goes with a shot. Behind a runner it stays a
+// little nearer the middle of the field, so it does not swing from hash to sideline with every cut;
+// a pass has one place to come down, and a pile stays where it is.
+const SHOT_SIDE = { PASS_FLIGHT: 0.95, CATCH: 0.9, POST_PLAY: 1 };
+// How quickly the lens is where it should be (the springs in update), and how quickly it closes in.
+// (A shot may ask for a pace of its own: f.pace, f.close, and f.out for how quickly it backs off; and
+// for a place of its own across the field: f.side.)
+const SHOT_PACE = { PASS_FLIGHT: 4.3, CATCH: 4 }, SHOT_CLOSE = { PASS_FLIGHT: 4, CATCH: 3, RUN: 2 };
 // How far up a sight line may lift the lens (degrees above the turf from the man it is on).
 const SIGHT_MAX = { TACKLE: 30, POST_PLAY: 28 }, SIGHT_LIVE = 27;
 
@@ -160,29 +169,37 @@ export class CameraRig {
       return !E.behind && E.x0 >= -safe.x - slack && E.x1 <= safe.x + slack && E.y0 >= safe.y0 - slack && E.y1 <= safe.y1 + slack;
     };
     let d = dMax;
-    for (let round = 0; round < 3; round++) {
+    // (How far the picture moves up or down when the aim goes a yard along the heading: the flatter
+    // the lens looks, the less.)
+    const reach = Math.tan((fov * D2R) / 2) / Math.max(0.2, sp);
+    for (let round = 0; ; round++) {
       // Binary search for the least distance that fits.
       let lo = dMin, hi = dMax;
       if (!fits(hi)) { d = hi; } else {
         for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; if (fits(m)) hi = m; else lo = m; }
         d = hi;
       }
-      // Recenter vertically: slide the aim along the heading toward the empty side.
+      if (round === 4) break;
+      // Recenter vertically: slide the aim along the heading toward the empty side. (Never the last
+      // step: the distance is fitted again after it. It used not to be, so a shot from low down was
+      // called one that does not fit, and nearly every line-up was tipped down for nothing.)
       extents(place(d), aim, fov, aspect, pts, E);
-      // (safe.mid: a shot may want its men lower in the picture than halfway, with the field they
-      // are running into over them, as far as that leaves room for the nearest one's feet.)
-      const mid = (E.y0 + E.y1) / 2, even = (safe.y0 + safe.y1) / 2;
-      const want = safe.mid == null ? even : Math.min(even, Math.max(safe.mid, safe.y0 + (E.y1 - E.y0) / 2 + 0.03));
-      const off = mid - want;
+      const off = (E.y0 + E.y1) / 2 - (safe.y0 + safe.y1) / 2;
       // Nothing in front of the lens to center on (every point behind it): leave the aim.
       if (!Number.isFinite(off) || Math.abs(off) < 0.03) break;
-      const slide = off * d * 0.45;
+      const slide = off * d * reach * 0.6;
       aim.x += hx * slide; aim.z += hz * slide;
     }
     // (The last slide of the aim can leave a point a hair past the edge it was fitted to: that
     // still counts as a fit, or the view would be tilted down for nothing.)
     const ok = fits(d, 0.07);
-    return { aim, dist: d, pos: place(d).clone(), ok };
+    // (safe.mid: a shot may want its men lower in the picture than halfway, with the field they are
+    // running into and the stands over them. The lens stays where it is and tilts up for that, as far
+    // as leaves room for the nearest one's feet: up is by how much, in radians.)
+    extents(place(d), aim, fov, aspect, pts, E);
+    const t = Math.tan((fov * D2R) / 2), at = (y) => Math.atan(y * t);
+    const up = safe.mid == null || !Number.isFinite(E.y0) || !Number.isFinite(E.y1) ? 0 : Math.max(0, Math.min(at((E.y0 + E.y1) / 2) - at(safe.mid), at(E.y0) - at(safe.y0)));
+    return { aim, dist: d, pos: pos.clone(), ok, up };
   }
 
   // f: framing for this frame (see Stage.framing): fwd (+1 or -1, the way the offense attacks),
@@ -213,9 +230,19 @@ export class CameraRig {
         // it looks across and slightly down the field at a moderate diagonal. Before the snap it
         // frames the box tightly; during the play it pans with the ball and backs off as the
         // action spreads (a deep throw), then tracks the ball carrier.
-        const hx = s * 0.42, hz = -1, hl = Math.hypot(hx, hz);
-        const R = this.fit(box, hx / hl, hz / hl, C.pitch, fov, aspect, { x: f.focus.x, z: f.focus.z * 0.6 }, lift({ x: 0.86, y0: -0.7, y1: 0.5 }), 18, 80);
+        // (The length of a play does not fit across an upright phone: there it stands more behind it and
+        // higher, and it looks at the middle of the men. Aimed past them, for the sake of the one at the
+        // edge it stood at the back of the stands and they were specks over an empty field.)
+        const hx = s * (narrow ? 1 : 0.42), hz = narrow ? -0.7 : -1, hl = Math.hypot(hx, hz), at = { x: f.focus.x, z: f.focus.z * 0.6 };
+        if (narrow && box.length) {
+          let lo = Infinity, hi = -Infinity;
+          for (const p of box) { const a = ((p.z - f.focus.z) * hx - (p.x - f.focus.x) * hz) / hl; lo = Math.min(lo, a); hi = Math.max(hi, a); }
+          const m = (lo + hi) / 2 / hl;
+          at.x -= hz * m; at.z = f.focus.z + hx * m;
+        }
+        const R = this.fit(box, hx / hl, hz / hl, C.pitch + (narrow ? 6 : 0), fov, aspect, at, lift({ x: 0.86, y0: -0.7, y1: 0.5 }), 18, 80);
         this.place(R, f, C.zoom);
+        if (narrow && f.ball) this.hold(f.ball, f.ball, fov, aspect);
         break;
       }
       case 'player': {
@@ -224,8 +251,11 @@ export class CameraRig {
         const dir = f.controlDir ?? s;
         const pitch = C.pitch, back = 12 * C.zoom;
         this.applyDist(back, f);
-        this.wantLook.set(a.x + dir * 9, 0, a.z * 0.92);
         const h = Math.max(4.2, (back + 9) * Math.tan(pitch * D2R));
+        // (With a tray over the bottom of the picture, the film room's, it looks down by as much as
+        // it takes to have him above it.)
+        const down = Math.atan(h / (back + 9)) + (f.inset > 0.01 ? Math.atan(f.inset * 1.25 * Math.tan((fov * D2R) / 2)) : 0);
+        this.wantLook.set(a.x + dir * (h / Math.tan(down) - back), 0, a.z * 0.92);
         this.wantPos.set(a.x - dir * back, h, a.z * 0.97);
         break;
       }
@@ -238,13 +268,15 @@ export class CameraRig {
         // Tactical: high over the line of scrimmage, everyone in view, labels on.
         const tac = this.mode === 'tactical';
         const pts = tac ? f.pts : box;
-        const safe = tac ? { x: 0.92, y0: -0.84, y1: 0.7 } : f.pre ? { x: 0.94, y0: -0.8, y1: 0.42 } : { x: f.state === 'DROPBACK' ? 0.96 : f.state === 'RUN' ? 0.92 : 0.86, y0: -0.8, y1: 0.45, mid: SHOT_MID[f.state] };
+        const safe = tac ? { x: 0.92, y0: -0.84, y1: 0.7 } : f.pre ? { x: 0.94, y0: -0.8, y1: 0.42 } : { x: f.state === 'DROPBACK' ? 0.96 : f.state === 'RUN' ? 0.92 : 0.86, y0: Math.max(f.state === 'RUN' || f.state === 'TACKLE' ? -0.7 : -0.8, (f.floor ?? 0) * 2 - 0.96), y1: 0.45, mid: SHOT_MID[f.state] };
         // The pitch eases between shots like everything else, so a change of shot never cuts.
         // From behind your own defense the lens sits a little higher, to see over your line
         // to the quarterback and the routes.
         // A shot may ask for more (f.tilt: the return camera under a kick).
-        // An upright phone has height to spare and no width: it looks down more.
-        const pw = C.pitch + (tac ? 0 : (f.defView ? 4 : 0) + (f.tilt ?? 0) + (narrow ? 13 * Math.min(1, (1.1 - aspect) / 0.6) : 0));
+        // An upright phone has height to spare and no width: it looks down more, and more again from
+        // behind your own defense as it closes in on the ball (f.over).
+        // (More down is a higher lens; more up is the same lens tilted, see place.)
+        const pw = C.pitch + (tac ? 0 : (f.defView ? 4 : 0) + Math.max(0, f.tilt ?? 0) + (narrow ? (f.over ? 18 : 11) * Math.min(1, (1.1 - aspect) / 0.6) : 0));
         // The heading: straight up the field, swung round to one side of a pile once the play is
         // over (f.yaw), and back again before the next snap.
         const yw = tac ? 0 : f.yaw ?? 0;
@@ -253,9 +285,9 @@ export class CameraRig {
         // Near either goal line the shot from behind would stand back in the seats looking at
         // the end-zone wall: it looks down more steeply instead, so it stays over the end zone.
         let steep = 0;
-        // (Swung round a pile, the lens is on it; from straight behind it stays nearer the middle
-        // of the field, so it does not swing from hash to sideline with every cut.)
-        const zk = f.state === 'POST_PLAY' ? 1 : 0.75 + 0.25 * Math.min(1, Math.abs(this.yaw) / 0.5);
+        // (Swung round a pile, the lens is on it.)
+        // (An upright phone has no width to spare for it.)
+        const side = narrow && !f.pre ? 1 : f.side ?? SHOT_SIDE[f.state] ?? 0.75, zk = side + (1 - side) * Math.min(1, Math.abs(this.yaw) / 0.5);
         const fitAt = (extra) => this.fit(pts, hx, hz, this.pitch + extra, fov, aspect, { x: f.focus.x + hx * (tac ? 3 : 2), z: f.focus.z * (tac ? 0.5 : zk) + (tac ? 0 : hz * 2) },
           lift(safe), tac ? 24 : SHOT_MIN[f.state] ?? 9, tac ? 95 : 64);
         this.pitch = f.snap || this.pitch == null ? pw : this.pitch + (pw - this.pitch) * (1 - Math.exp(-this.dt * 2.5));
@@ -263,7 +295,10 @@ export class CameraRig {
         // Steeper too when the shot cannot fit at all: deep in your own end with the call sheet
         // up, the safe area above the sheet is short, and a shot that does not fit backs off to
         // its farthest and clamps into the stands, looking at empty grass.
-        while (!tac && steep < 30 && (!R.ok || R.pos.x < END_X0 || R.pos.x > END_X1)) { steep += 6; R = fitAt(steep); }
+        // (After the whistle it comes down among the photographers and the television platforms that
+        // stand there, on either side of the posts: it stays in front of them.)
+        const past = () => { const by = f.state === 'POST_PLAY' && Math.abs(R.pos.z) > 7 && Math.abs(R.pos.z) < 25 ? PRESS : 0; return R.pos.x < END_X0 + by || R.pos.x > END_X1 - by; };
+        while (!tac && steep < 30 && (!R.ok || past())) { steep += 6; R = fitAt(steep); }
         if (!tac && !R.ok && f.inset > 0.01) {
           // Still no fit: frame the line of scrimmage itself (the ball and the bodies over it)
           // above the sheet, and let the rest of the box run off the edges.
@@ -273,19 +308,38 @@ export class CameraRig {
         }
         this.steep = f.snap || this.steep == null ? steep : this.steep + (steep - this.steep) * (1 - Math.exp(-this.dt * 3));
         if (Math.abs(this.steep - steep) > 0.5) R = fitAt(this.steep);
-        this.place(R, f, C.zoom);
+        this.place(R, f, C.zoom, tac ? 0 : Math.max(R.up, Math.max(0, -(f.tilt ?? 0)) * D2R));
+        if (f.keep && !tac) this.hold(f.keep, f.beside, fov, aspect);
+        if (f.ball && !tac) this.hold(f.ball, f.ball, fov, aspect);
       }
     }
     // Never outside the stadium bowl, never inside the seats.
     bowl(this.wantPos);
   }
 
-  // Aim where the fit says and back off along the same line by the eased distance.
-  place(R, f, zoom) {
+  // Aim where the fit says and back off along the same line by the eased distance; then tilt up (by
+  // this many radians), which changes nothing but what is in the picture.
+  place(R, f, zoom, up = 0) {
     this.applyDist(R.dist * zoom, f);
-    const k = this.dist / Math.max(1e-3, R.dist);
+    const k = this.dist / Math.max(1e-3, R.dist), P = this.wantPos;
     this.wantLook.copy(R.aim);
-    this.wantPos.subVectors(R.pos, R.aim).multiplyScalar(k).add(R.aim);
+    P.subVectors(R.pos, R.aim).multiplyScalar(k).add(R.aim);
+    if (up > 0.002) this.wantLook.y = P.y - Math.hypot(R.aim.x - P.x, R.aim.z - P.z) * Math.tan(Math.atan2(P.y, Math.hypot(R.aim.x - P.x, R.aim.z - P.z)) - up);
+  }
+
+  // The man you steer stays in the picture while he is in the play. Where it is too narrow for him and
+  // for what the shot is about (an upright phone), the lens goes over with him, as far as leaves that
+  // (the passer, the ball) in it as well.
+  hold(man, other, fov, aspect) {
+    const P = this.wantPos, L = this.wantLook, tx = Math.tan((fov * D2R) / 2) * aspect * 0.8;
+    _f.subVectors(L, P).normalize(); _r.crossVectors(_f, _u.set(0, 1, 0)).normalize();
+    const room = (p) => { _v.subVectors(p, P); return Math.max(2, _v.dot(_f)) * tx; };
+    const rm = room(man), xm = _v.dot(_r), ro = room(other), xo = _v.dot(_r);
+    const want = Math.sign(xm) * Math.max(0, Math.abs(xm) - rm), most = Math.min(xo + ro, Math.max(xo - ro, want));
+    // (And less and less of that, the farther out of it he would still be: what the shot is about stood
+    // at the edge of the picture for a man who was not in it.)
+    const by = most * Math.min(1, Math.max(0, 1 - (Math.abs(want - most) / rm - 0.25) / 0.6));
+    P.addScaledVector(_r, by); L.addScaledVector(_r, by);
   }
 
   // Ease the fitted distance: it may pull back quickly (something important is leaving the
@@ -294,7 +348,7 @@ export class CameraRig {
   applyDist(d, f) {
     if (f.snap) { this.dist = d; return; }
     const out = d > this.dist;
-    this.dist += (d - this.dist) * (1 - Math.exp(-this.dt * (out ? 3.2 : f.pre || f.state === 'PASS_FLIGHT' || f.state === 'RUN' ? 2 : 1.1)));
+    this.dist += (d - this.dist) * (1 - Math.exp(-this.dt * (out ? f.out ?? 3.2 : f.pre ? 2 : f.close ?? SHOT_CLOSE[f.state] ?? 1.1)));
   }
 
   // f.calm: the player asked the system for less motion. The lens still follows the play, but it
@@ -350,19 +404,36 @@ export class CameraRig {
         if (y0 + (S.y - y0) * u < top) need = Math.max(need, Math.min(cap, (top - S.y * u) / (1 - u)) - y0);
       }
     }
+    // Off that line, but between the lens and the play and close by, a big body still fills a corner
+    // of the picture with its back: the lens goes up a little to have it lower in the frame.
+    if (f.star && !f.hero && !f.pre && this.mode === 'gameplay') {
+      const S = f.star, y0 = this.wantPos.y, lx = this.wantLook.x - this.wantPos.x, lz = this.wantLook.z - this.wantPos.z, L = Math.hypot(lx, lz) || 1, ty = Math.tan((this.wantFov * D2R) / 2);
+      for (const o of obstacles) {
+        const ox = o.x - this.wantPos.x, oz = o.z - this.wantPos.z, along = (ox * lx + oz * lz) / L;
+        if (along < 0.8 || along > L * 0.62 || Math.hypot(o.x - S.x, o.z - S.z) < o.r + 1.8 || Math.abs(ox * lz - oz * lx) / L - o.r > along * ty * aspect * 0.9) continue;
+        // How high up the picture he reaches with the lens at y, and the least y that keeps him under
+        // the middle of its lower half.
+        const top = (y) => -Math.tan(Math.atan((y - o.h) / along) - Math.atan((y - this.wantLook.y) / L)) / ty;
+        let y = Math.max(y0, y0 + need);
+        while (top(y) > -0.42 && y < y0 + 2.6) y += 0.2;
+        need = Math.max(need, y - y0);
+      }
+    }
     if (f.calm && this.pos.distanceTo(this.wantPos) > 9) snap = true;
     this.sight = snap ? need : this.sight + (need - this.sight) * (1 - Math.exp(-dt * (need > this.sight ? 5 : 1.2)));
     this.wantPos.y += this.sight;
     // Critically damped springs on the lens and the aim point: smooth starts and stops, no
     // velocity jump when the shot changes. A little tighter while the ball is live.
-    const w = f.hero ? 5 : f.pre ? 3.2 : f.shot === 'pass' ? 3 : 3.6;
+    const w = f.hero ? 5 : f.pre ? 3.2 : f.pace ?? SHOT_PACE[f.state] ?? (f.shot === 'pass' ? 3 : 3.6);
     // A spring trails whatever it follows at speed: four yards behind a man running flat out, who
     // would run off up the picture over all that grass. The lens allows for most of it (f.vx, f.vz:
     // how the ball carrier is moving), as gradually as an operator would.
     if (snap || f.hero || this.mode === 'tactical') this.runX = this.runZ = 0;
     else {
-      const g = 1 - Math.exp(-dt * 2.6);
-      this.runX += ((f.vx ?? 0) - this.runX) * g; this.runZ += ((f.vz ?? 0) - this.runZ) * g;
+      // (And lets go of it sooner than it took it up: a man stopped dead is run past otherwise, and
+      // stands on the bottom edge of the picture as he is hit.)
+      const ease = (now, want) => now + (want - now) * (1 - Math.exp(-dt * (Math.abs(want) < Math.abs(now) || want * now < 0 ? 7 : 2.6)));
+      this.runX = ease(this.runX, f.vx ?? 0); this.runZ = ease(this.runZ, f.vz ?? 0);
       this.wantPos.x += this.runX * 1.6 / w; this.wantPos.z += this.runZ / w;
       this.wantLook.x += this.runX * 1.6 / (w * 1.3); this.wantLook.z += this.runZ / (w * 1.3);
       bowl(this.wantPos);
@@ -371,13 +442,19 @@ export class CameraRig {
     if (snap || f.hero?.steady) { this.pos.copy(this.wantPos); this.look.copy(this.wantLook); this.vPos.set(0, 0, 0); this.vLook.set(0, 0, 0); }
     else { spring(this.pos, this.vPos, this.wantPos, w, dt); spring(this.look, this.vLook, this.wantLook, w * 1.3, dt); }
     this.camera.position.copy(this.pos);
-    if (this.shake > 0.004) {
-      this.camera.position.x += (Math.random() - 0.5) * this.shake;
-      this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.6;
-      this.shake *= Math.exp(-dt * 9);
-    }
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.look);
+    // A blow turns the lens instead of moving it (aimed back at the same point, a moved one showed
+    // nothing at all): first a jerk the way the hit went, then a shudder that dies away. A tackle moves
+    // the picture by a few pixels, the hardest hit by a dozen.
+    if (this.shake > 0.004) {
+      const T = this.shakeT = (this.shakeT ?? 0) + dt, s = 0.032 * this.shake, n = (a, b) => Math.sin(T * a) * 0.6 + Math.sin(T * b + 1.7) * 0.4;
+      let x = n(61, 97), y = n(53, 83);
+      const B = this.blow;
+      if (B) { B.t += dt; const g = B.t < 0.05 ? B.t / 0.05 : Math.exp(-(B.t - 0.05) * 16); x = x * (1 - g) + B.y * g * 1.5; y = y * (1 - g) - B.x * g * 1.5; if (B.t > 0.4) this.blow = null; }
+      this.camera.rotateX(x * s); this.camera.rotateY(y * s); this.camera.rotateZ(n(47, 71) * s * 0.5);
+      this.shake *= Math.exp(-dt * 7);
+    } else this.blow = null;
     const fov = this.wantFov;
     if (Math.abs(this.camera.fov - fov) > 0.01) { this.camera.fov += (fov - this.camera.fov) * (snap || f.hero?.steady ? 1 : 1 - Math.exp(-dt * 3)); this.camera.updateProjectionMatrix(); }
   }

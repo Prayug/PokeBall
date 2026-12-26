@@ -1,17 +1,17 @@
 // PokeBall UI entry: picks the screen to render and routes clicks, keys and form input to the
 // screens in screens/ (home, draft room and grades, depth chart, season hub, offseason, game).
 import { startLab } from './animlab.js';
-import { applyGrowth, autoDepthChart } from './ratings.js';
-import { createGame, manualSub, simUntil } from './engine.js';
+import { applyGrowth, bestLineup } from './ratings.js';
+import { broughtWeather, createGame, manualSub, simUntil } from './engine.js';
 import { worldSpots } from './live.js';
 import { crowdRest, cry, initAudio, ui } from './audio.js';
-import { applySound, clickSound, soundButtonHtml, soundInput, soundTest, syncMusic, toggleMute } from './screens/sound.js';
+import { applySound, clickSound, closeSound, soundButtonHtml, soundInput, soundTest, syncMusic, toggleMute } from './screens/sound.js';
 import { cameraDefaults } from './camera3d.js';
 import * as LG from './league.js';
-import { S, clearTimers, deleteSlot, dropGame, loadPrefs, loadSaved, migrateStorage, ownGame, reduceMotion, save, savePrefs, snapshot, timers } from './state.js';
+import { S, clearTimers, deleteSlot, dropGame, loadPrefs, loadSaved, migrateStorage, ownGame, readSave, reduceMotion, save, savePrefs, snapshot, timers } from './state.js';
 import { download, esc, teamBadge, teamMark, user } from './ui.js';
 import { afterHomeRender, homeAct, homeKey, homeLaunch, importSave, initHome, loadSnapshot, renderHome } from './screens/home.js';
-import { boardRowsHtml, draftSkip, draftSwap, draftTick, moveQueue, queueTop, renderDraft, renderGrades, showPicked, toggleQueue, userDraft } from './screens/draft.js';
+import { draftFromQueue, draftSkip, draftSwap, draftTick, growBoard, moveQueue, pickOut, renderDraft, renderGrades, searchBoard, showPicked, toggleQueue, userDraft } from './screens/draft.js';
 import { depthClick, renderDepth } from './screens/depth.js';
 import { finishLeagueGame, recapText, renderResult, renderSeason, simPlayoffOthers } from './screens/season.js';
 import { renderOffseason } from './screens/offseason.js';
@@ -20,21 +20,22 @@ import { copyShare, loadShared, openSharedText, readShareFromUrl } from './scree
 import { renderFreeAgency } from './screens/freeagency.js';
 import { renderRecords } from './screens/records.js';
 import { drawKitPreview, kitAct, kitInput, renderKit } from './screens/kit.js';
-import { cleanKit, inkOn, kitOf } from './kits.js';
-import { deskClear, deskCounter, deskPick, deskPropose, deskTeam, deskToggle, deskUseCounter, renderTrades } from './screens/trades.js';
+import { cleanKit, inkOn, kitOf, quickVenue } from './kits.js';
+import { deskAll, deskClear, deskCounter, deskPick, deskPropose, deskTeam, deskToggle, deskUseCounter, renderTrades } from './screens/trades.js';
 import * as TR from './trades.js';
 import * as FA from './freeagency.js';
-import { autoAdvance, doCall, renderGame, setDifficulty, setMode, startGame, toggleTakeOver, userSide, userTimeout } from './screens/game.js';
+import { autoAdvance, doCall, renderGame, setDifficulty, setMode, setTempo, startGame, toggleTakeOver, userSide, userTimeout } from './screens/game.js';
 import { applyDifficulty } from './difficulty.js';
-import { L3, clearInput, closeHelp, doSnap, ensureStage, fitStage, mountStage, onKey, presnapAct, recall, resetBetweenGames, setCamera, setDebug, settleCall, stage, startReplay, stopReplay, syncOverlays, toggleDetails, userChallenge } from './screens/live3d.js';
+import { L3, clearInput, closeHelp, doSnap, ensureStage, fitStage, mountStage, onKey, pauseAway, presnapAct, recall, resetBetweenGames, setCamera, setDebug, settleCall, stage, startReplay, stopReplay, syncOverlays, toggleDetails, userChallenge } from './screens/live3d.js';
 import { renderLobby } from './screens/lobby.js';
 import { initBack, trackPlace } from './screens/back.js';
 import { bindUI, create as netCreate, join as netJoin, joinFromHash, leave as netLeave, roomLink, seek as netSeek, send as netSend, setName as netSetName } from './net.js';
 import { openFilm } from './screens/film.js';
 import { boothHush } from './screens/booth.js';
 import { webglAvailable } from './field3d.js';
-import { csBack, csBook, csMove, csOpen } from './screens/callsheet.js';
-import { beginTutorial, endTutorial, restartTutorial, skipExercise } from './screens/tutorial.js';
+import { csBack, csBook, csEvery, csMove, csOpen } from './screens/callsheet.js';
+import { TUT, beginTutorial, endTutorial, restartTutorial, skipExercise } from './screens/tutorial.js';
+import { closeViewer, openViewer } from './viewer3d.js';
 
 const app = document.getElementById('app');
 
@@ -42,11 +43,13 @@ export function setScreen(screen) {
   const changed = S.screen !== screen;
   // (Leaving while the booth looks at the last play: it is decided now.)
   if (changed && S.screen === 'game') { settleCall(); boothHush(); crowdRest(); }
+  // (Practice is over when its field is left, whichever way: the game that waited for it takes its place.)
+  if (changed && S.screen === 'game' && S.gameMeta?.tutorial) { endTutorial(true); resetBetweenGames(); dropGame(); }
   // A game comes back with nothing open over it, and the season page comes with its own game.
   if (changed && screen === 'game') S.menuOpen = S.detailsOpen = false;
   if (changed && screen === 'season' && ownGame()) resetBetweenGames();
   if (changed && screen === 'home' && !S.game && !S.online && findQuick()) resetBetweenGames();
-  if (changed) { S.depthSel = S.depthBench = null; S.soundOpen = false; }
+  if (changed) { S.depthSel = S.depthBench = S.boxTeam = null; S.soundOpen = false; closeViewer(); }
   S.screen = screen;
   clearTimers();
   save();
@@ -64,8 +67,8 @@ export function quickGame({ twoPlayer = false, spectate = false, tutorial = fals
   // ?seed=N in the address replays the same quick game (rosters, weather, coin toss): the
   // screenshot tests compare builds on exactly the same game state. A streamer's later games
   // move on from it.
-  let seed = Math.floor(Math.random() * 2 ** 31);
-  try { const m = /[?&#]seed=(\d+)/.exec(location.search + location.hash); if (m && !(S.streamer && S.game)) seed = Number(m[1]); } catch { /* no location */ }
+  let seed = Math.floor(Math.random() * 2 ** 31), asked = false;
+  try { const m = /[?&#]seed=(\d+)/.exec(location.search + location.hash); if (m && !(S.streamer && S.game)) { seed = Number(m[1]); asked = true; } } catch { /* no location */ }
   const Q = LG.quickRosters(seed);
   const [a, b] = Q.teams;
   if (!spectate) {
@@ -74,13 +77,22 @@ export function quickGame({ twoPlayer = false, spectate = false, tutorial = fals
     if (S.setup.color) a.color = S.setup.color;
     if (S.setup.kit) a.kit = cleanKit(S.setup.kit, a);
   }
+  // Every quick game has its own ground and sky; practice stays in the home bowl under a clear one.
+  const { kit, weather } = quickVenue(a, seed, broughtWeather([a.lineup, b.lineup]));
+  if (!tutorial) a.kit = kit;
   // The opening kickoff waits to be played out on the field like every later one.
-  const game = createGame({ home: LG.teamForGame(a), away: LG.teamForGame(b), seed, liveKicks: true });
+  const deal = (seed) => createGame({ home: LG.teamForGame(a), away: LG.teamForGame(b), seed, weather: tutorial ? 'clear' : weather, liveKicks: true });
+  let game = deal(seed);
+  // (Somebody who has never had the ball yet gets it first. Half of all first games began with a kick
+  // to the others and up to four downs of defense.)
+  const first = !asked && !spectate && !twoPlayer && !tutorial && !S.lessons.tries;
+  for (let i = 1; first && game.firstReceiver !== 0 && i < 20; i++) game = deal(seed + i);
   const meta = { quick: true, userTeamId: a.id, twoPlayer };
   if (spectate) meta.spectate = true;
   // The practice field (tutorial.js): you play every snap yourself.
   // (It needs the field: without 3D it is a quick game.)
-  if (tutorial && webglAvailable()) { meta.tutorial = true; S.coach = false; S.watch = false; S.spectate = false; beginTutorial(); } else endTutorial();
+  if (tutorial && webglAvailable()) { meta.tutorial = true; beginTutorial(waiting(), S.screen === 'game'); } else endTutorial();
+  S.boxTeam = null; // (Rematch: the box score starts from your team again.)
   startGame(game, meta);
 }
 
@@ -107,7 +119,7 @@ function keepQuick() {
 }
 function findQuick() {
   try {
-    const q = JSON.parse(sessionStorage.getItem(QUICK_KEY) || 'null');
+    const q = readSave(sessionStorage.getItem(QUICK_KEY));
     if (!q?.game || !q.gameMeta?.quick) return false;
     S.game = LG.replaceRetiredInGame(q.game); S.gameMeta = q.gameMeta;
     return true;
@@ -115,11 +127,28 @@ function findQuick() {
 }
 // Another game takes its place: it waits.
 export function parkQuick() { if (S.gameMeta?.quick) { keepQuick(); S.game = null; S.gameMeta = null; } }
+// The game that waits while somebody practices: the one he came from, or a quick one left earlier.
+function waiting() {
+  const g = S.game, M = S.gameMeta;
+  if (g && M?.tutorial) return TUT.back;
+  if (g && M?.quick) return g.final ? null : 'quick';
+  if (g && !g.final && S.screen === 'game') return 'league';
+  try { return sessionStorage.getItem(QUICK_KEY) ? 'quick' : null; } catch { return null; }
+}
+// From practice to the real thing: back into that game (and the mode it was played in), or into a new one.
+function practiceOver() {
+  const back = TUT.back;
+  endTutorial(!!back);
+  S.game = S.gameMeta = null;
+  if (back === 'league') dropGame(); else findQuick();
+  if (!S.game || S.game.final) { quickGame(); return; }
+  resetBetweenGames(); setScreen('game'); autoAdvance();
+}
 
 // ---------- top bar ----------
 function renderTop() {
   const L = S.league;
-  const items = [];
+  let items = [];
   if (L) {
     if (L.phase === 'draft') items.push(['draft', 'Draft room']);
     else if (L.phase === 'offseason') items.push(['offseason', 'Offseason'], ['season', 'Last season']);
@@ -127,7 +156,9 @@ function renderTop() {
     else if (L.phase === 'grades') items.push(['grades', 'Draft grades'], ['depth', 'Depth chart'], ['season', 'Season'], ['trades', 'Trade desk']);
     else items.push(['season', 'Season'], ['depth', 'Depth chart'], ['trades', 'Trade desk'], ['grades', 'Draft grades']);
     items.push(['records', 'Records'], ['kit', 'Kit']);
-  }
+    // (Two people head to head: no team is the computer's, and the desk trades with nobody else.)
+    if (!L.teams.some((t) => !t.user && !t.human)) items = items.filter(([k]) => k !== 'trades');
+  } else if (S.screen === 'kit') items.push(['home', 'Main menu']); // (no franchise: there is no other page)
   if (S.game && !S.game.final) items.push(['game', 'Live game']);
   const me = L && user();
   return `<header class="top">
@@ -143,20 +174,39 @@ const myPlayoffGame = (L, me) => L.playoffs.games.find((g) => g.home === me.id |
 
 
 // ---------- events ----------
+// These buttons change their job where they stand: 'Skip to my pick' is 'Draft' a moment later, and
+// 'Sim it' plays the week after. The second tap of a double one is not meant for that, nor is one made
+// while a slow phone is still busy with the first. From three tenths of a second after the first tap they
+// count again: somebody who taps on, two or three times a second, means every one.
+const ONCE = new Set(['draftbtn', 'draftskip', 'draftsel', 'simweek', 'playweek', 'watchround', 'simseason', 'offseason']);
+let onceUntil = 0;
+// Nor does the second tap press whatever has taken the first button's place by then: 'Sim it' under 'Back
+// to the season', a filter under 'Draft', a box to tick under 'Accept'. What has stood there for no more
+// than a third of a second nobody has read yet. Where the button still stands, the same one again and the
+// one next to it are meant, however soon they are pressed.
+let tapped = { key: '', x: 0, y: 0, until: 0 };
+const tapKey = (t) => { const b = t?.closest?.('[data-act], button, a, summary, label, input, select'); return !b ? '' : b.dataset.act ? `${b.dataset.act} ${b.dataset.to ?? ''}` : b.tagName + b.textContent; };
+function oneTap(e) {
+  if (!e.detail) return; // (A key, or the game itself: no finger that could have tapped twice.)
+  const key = tapKey(e.target), { x, y } = tapped, known = ONCE.has(key.trim()) && ONCE.has(tapped.key.trim());
+  if (tapped.key && key !== tapped.key && !known && e.timeStamp < tapped.until && Math.hypot(e.clientX - x, e.clientY - y) < 44 && tapKey(document.elementFromPoint(x, y)) !== tapped.key) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    return;
+  }
+  const me = tapped = { key, x: e.clientX, y: e.clientY, until: Infinity };
+  setTimeout(() => { me.until = performance.now() + 350; });
+}
 // Into a game or a franchise from the main menu: a short cut first (see homeLaunch).
 const launch = (fn) => (S.screen === 'home' ? homeLaunch(fn) : fn());
 function onClick(e) {
   const el = e.target.closest('[data-act]');
-  // A click anywhere else closes the sound panel (on the field too). It is taken out where it stands:
-  // the page drawn anew in the middle of the click would swallow it (a box ticked, a list opened).
-  if (S.soundOpen && !e.target.closest('.sndwrap')) {
-    S.soundOpen = false;
-    document.querySelector('.sndpop')?.remove();
-    document.getElementById('sndbtn')?.setAttribute('aria-expanded', 'false');
-  }
+  // A click anywhere else closes the sound panel (on the field too). (Without drawing the page anew: in
+  // the middle of the click that would swallow it, a box ticked, a list opened.)
+  if (S.soundOpen && !e.target.closest('.sndwrap')) closeSound();
   if (!el || el.disabled) return;
   const act = el.dataset.act;
   const L = S.league;
+  if (ONCE.has(act)) { if (e.timeStamp < onceUntil) return; onceUntil = Infinity; queueMicrotask(() => { onceUntil = Math.max(performance.now(), e.timeStamp + 300); }); }
   clickSound(act);
   if (homeAct(act, el)) return;
   switch (act) {
@@ -183,7 +233,13 @@ function onClick(e) {
     // A quick game in progress stays open: the home screen and the top bar take you back to it.
     // Home leaves an online room (Rejoin on the home screen, or the room's link, takes the seat back).
     case 'home': goHome(); break;
-    case 'go': setScreen(el.dataset.to); break;
+    case 'go': {
+      // (Back from a box score you stand where its link was, not at the top of the season again.)
+      const y = S.screen === 'result' && el.dataset.to === 'season' ? S.resultY : 0;
+      setScreen(el.dataset.to);
+      if (y) window.scrollTo(0, y);
+      break;
+    }
     case 'continue': {
       const n = Number(el.dataset.slot ?? S.slot);
       const saved = loadSaved(n);
@@ -221,7 +277,8 @@ function onClick(e) {
       const text = document.getElementById('import-text')?.value ?? '';
       // A league code or share link opens the shared league card; anything else is a save file.
       if (!text.trim().startsWith('{') && openSharedText(text)) break;
-      importSave(text, importSlot());
+      const n = importSlot();
+      if (n) importSave(text, n);
       break;
     }
     case 'share': S.shareOpen = !S.shareOpen; S.shareMsg = ''; render(); break;
@@ -229,11 +286,12 @@ function onClick(e) {
     case 'shareload': loadShared(el.dataset.replay === '1', el.dataset.challenge === '1'); break;
     case 'sharedismiss': S.shareIn = null; S.shareErr = ''; render(); break;
     case 'recap': if (L) download(`pokeball-season${L.season ?? 1}-recap.txt`, recapText(L), 'text/plain'); break;
-    case 'openresult': S.resultIdx = Number(el.dataset.i); setScreen('result'); break;
+    case 'openresult': S.resultY = S.screen === 'season' ? window.scrollY : 0; S.resultIdx = Number(el.dataset.i); setScreen('result'); break;
     case 'tradeyes': if (S.online) { netSend({ t: 'tradeyes' }); break; } TR.acceptTrade(L); save(); render(); break;
     case 'tradeno': if (S.online) { netSend({ t: 'tradeno' }); break; } TR.declineTrade(L); save(); render(); break;
     case 'deskpick': deskPick(el.dataset.side, el.dataset.key); break;
-    case 'deskteam': deskTeam(Number(el.dataset.team)); window.scrollTo(0, 0); break;
+    case 'deskteam': deskTeam(Number(el.dataset.team)); document.getElementById('desk-team')?.scrollIntoView({ block: 'nearest' }); break;
+    case 'deskall': deskAll(el.dataset.side); break;
     case 'deskclear': deskClear(); break;
     case 'deskcounter': deskCounter(); break;
     case 'deskusecounter': deskUseCounter(); break;
@@ -252,7 +310,8 @@ function onClick(e) {
       if (act === 'faskip') FA.skipFreeAgency(L);
       else FA.runFaRound(L, act === 'fabid' ? { id: S.faSel, release: S.faRelease, amount: S.faAmount } : null);
       S.faSel = null; S.faRelease = null; S.faAmount = null;
-      if (L.phase === 'freeagency') { save(); render(); break; }
+      // (The next round's list from its top, under what came of this one.)
+      if (L.phase === 'freeagency') { save(); render(); document.querySelector('.board .tablewrap')?.scrollTo(0, 0); window.scrollTo(0, 0); break; }
       S.draft = { search: '', type: '', rate: 'fit', sort: 'fit', sel: null, clock: 60, autoAll: false, needs: false, queueAuto: false };
       setScreen(L.phase === 'draft' ? 'draft' : 'grades');
       break;
@@ -272,15 +331,17 @@ function onClick(e) {
     case 'tutorial': S.helpOpen = false; S.menuOpen = false; launch(() => quickGame({ tutorial: true })); break;
     case 'tutskip': skipExercise(); break;
     case 'tutrestart': restartTutorial(); break;
-    case 'tutquick': endTutorial(); launch(() => quickGame()); break;
-    case 'tutexit': endTutorial(); resetBetweenGames(); dropGame(); S.menuPanel = null; setScreen('home'); break;
+    case 'tutquick': practiceOver(); break;
+    // (Back to where he came from: into the game whose menu he opened it from, or to the title page. The
+    // last card has a button for either.)
+    case 'tutexit': if (TUT.fromGame && !TUT.done) { practiceOver(); break; } S.menuPanel = null; setScreen('home'); break;
     case 'quick2': launch(() => quickGame({ twoPlayer: true })); break;
     case 'watchgame': launch(() => quickGame({ spectate: true })); break;
     case 'takeover': toggleTakeOver(); break;
     case 'newleague': S.league = null; S.game = null; setScreen('home'); break;
     case 'select': {
       if (e.target.closest('[data-act="draftbtn"]')) return;
-      S.draft.sel = Number(el.dataset.id);
+      pickOut(Number(el.dataset.id));
       showPicked();
       // Bring the card out from under the sticky top bar (scroll-margin-top keeps it clear). On a
       // phone it is further down the page and the bar at the bottom says who is picked.
@@ -289,26 +350,32 @@ function onClick(e) {
       break;
     }
     case 'draftinfo': document.getElementById('detail')?.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' }); break;
-    case 'draftbtn': { const id = Number(el.dataset.id); const n = L?.pickIndex; userDraft(id, null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
-    case 'draftsel': { const id = S.draft.sel, n = L?.pickIndex; userDraft(id, document.getElementById('d-slot')?.value ?? null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
+    case 'draftbtn': { const id = Number(el.dataset.id); const n = L?.pickIndex; userDraft(id); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
+    case 'draftsel': { const id = Number(el.dataset.id), n = L?.pickIndex; userDraft(id, document.getElementById('d-slot')?.value ?? null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
     case 'sort': S.draft.sort = el.dataset.key; render(); break;
+    case 'filters': S.draft.more = !S.draft.more; render(); break;
     case 'draftskip': draftSkip(); break;
     case 'queue': toggleQueue(Number(el.dataset.id)); render(); if (S.draft.queueAuto) draftTick(); break;
     case 'queueup': case 'queuedown': moveQueue(Number(el.dataset.id), act === 'queueup' ? -1 : 1); render(); break;
-    case 'draftqueue': { const id = queueTop(), n = L?.pickIndex; if (id == null) break; userDraft(id, null); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
+    case 'draftqueue': { const n = L?.pickIndex, id = draftFromQueue(); if (L?.pickIndex !== n) { ui('pick'); cry(id); } break; }
     case 'draftswap': draftSwap(Number(el.dataset.team)); break;
-    case 'needslot': S.draft.needs = S.draft.needs === el.dataset.slot ? false : el.dataset.slot; render(); break;
-    case 'autodraft': S.draft.autoAll = !S.draft.autoAll; render(); draftTick(); break;
+    // (One question at a time: a spot picked out, or everybody rated at one position.)
+    case 'needslot': S.draft.needs = S.draft.needs === el.dataset.slot ? false : el.dataset.slot; S.draft.rate = 'fit'; S.draft.spot = null; render(); break;
+    case 'autodraft': S.draft.autoAll = !S.draft.autoAll; if (S.draft.autoAll) { S.draft.needs = false; S.draft.rate = 'fit'; } render(); draftTick(); break;
     case 'startseason': if (S.online) { netSend({ t: 'startseason' }); break; } L.phase = 'season'; setScreen('season'); break;
     case 'dslot': case 'dbench': depthClick(el); break;
+    case 'view3d': openViewer(Number(el.dataset.id)); break;
+    case 'depthside': S.depthSide = el.dataset.side; render(); break;
     case 'autodepth': {
       const me = user();
-      const { lineup, bench } = autoDepthChart(me.roster);
+      const { lineup, bench } = bestLineup(me.roster, me.lineup);
       me.lineup = lineup; me.bench = bench; S.depthSel = S.depthBench = null; save(); render();
       break;
     }
     case 'playweek': case 'simweek': {
       if (S.online) { netSend({ t: act === 'playweek' ? 'readygame' : 'sim' }); break; }
+      // (Week 1 can be played as soon as the draft is over: that starts the season.)
+      if (L.phase === 'grades') L.phase = 'season';
       // (This week's game was played to the end and left on its final card.)
       if (S.game?.final && S.gameMeta && !S.gameMeta.quick) { finishLeagueGame(); break; }
       // The league game already under way: resume it, or sim the rest of it from the score it is at.
@@ -345,6 +412,7 @@ function onClick(e) {
     case 'simseason': {
       // Sim every week left in the regular season, then show the playoff picture.
       if (S.game?.final && S.gameMeta && !S.gameMeta.quick) finishLeagueGame({ go: false });
+      if (L?.phase === 'grades' && !S.online) L.phase = 'season';
       if (L?.phase !== 'season' || (S.game && !S.game.final && !S.gameMeta?.quick)) { render(); break; }
       const me = user();
       parkQuick();
@@ -370,6 +438,7 @@ function onClick(e) {
     case 'snap': doSnap(); break;
     case 'recall': recall(); break;
     case 'menu': S.menuOpen = !S.menuOpen; render(); break;
+    case 'menupage': { S.menuPage = el.dataset.page ?? ''; const p = () => document.getElementById('gpanel'); p().scrollTop = 0; render(); p()?.focus({ preventScroll: true }); break; }
     case 'cam': setCamera(el.dataset.cam); break;
     case 'help': S.menuOpen = false; S.helpOpen = true; render(); break;
     case 'helpok': closeHelp(); break;
@@ -384,7 +453,7 @@ function onClick(e) {
     case 'csfold': S.csFold = !S.csFold; savePrefs(); render(); break;
     case 'csbook': csBook(true); break;
     case 'csmore': S.csMore = !S.csMore; render(); break;
-    case 'csall': S.csAll = !S.csAll; S.csFold = false; render(); break;
+    case 'csall': csEvery(); break;
     case 'csflip': S.runFlip = !S.runFlip; render(); break;
     case 'formpick': { const k = el.dataset.k || null; if (S.game && S.game.poss === userSide()) S.formPick = k; else S.frontPick = k; render(); break; }
     case 'quality': S.quality = el.dataset.q; stage?.setQuality(S.quality); savePrefs(); render(); break;
@@ -403,6 +472,7 @@ function onClick(e) {
       break;
     }
     case 'gtab': S.gameTab = el.dataset.tab; render(); break;
+    case 'boxteam': S.boxTeam = Number(el.dataset.id); render(); break;
     default: break;
   }
 }
@@ -420,7 +490,7 @@ function onInput(e) {
     const el = document.getElementById('fa-amount');
     if (el) { el.value = ''; el.value = typed; }
   }
-  if (t.id === 'd-search') { S.draft.search = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
+  if (t.id === 'd-search') searchBoard(t.value);
   if (t.id?.startsWith('cal-')) {
     const k = t.id.slice(4);
     S.cal[S.calShot][k] = Number(t.value);
@@ -437,9 +507,12 @@ function onChange(e) {
   if (t.id === 'desk-team') deskTeam(Number(t.value));
   if (t.dataset?.desk) deskToggle(t.dataset.desk, Number(t.value), t.checked);
   if (t.id === 'rec-team') { S.recTeam = t.value === 'league' ? 'league' : Number(t.value); render(); }
-  if (t.id === 'd-type') { S.draft.type = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
-  if (t.id === 'd-gen') { S.draft.gen = t.value; document.getElementById('board-body').innerHTML = boardRowsHtml(); }
-  if (t.id === 'd-rate') { S.draft.rate = t.value; render(); }
+  if (t.id === 'd-type') { S.draft.type = t.value; render(); }
+  if (t.id === 'd-gen') { S.draft.gen = t.value; render(); }
+  if (t.id === 'd-rate') { S.draft.rate = t.value; S.draft.spot = null; if (typeof S.draft.needs === 'string') S.draft.needs = false; render(); }
+  // (A spot chosen on his card: he is picked out with it, and it holds until he is drafted. Online the
+  // page is drawn again whenever somebody does something, and the choice was gone.)
+  if (t.id === 'd-slot') { const id = Number(document.querySelector('#detail [data-act="draftsel"]').dataset.id); pickOut(id); S.draft.spot = { id, slot: t.value }; render(); }
   if (t.id === 'd-sort') { S.draft.sort = t.value; render(); }
   if (t.id === 'd-needs') { S.draft.needs = t.checked; render(); }
   if (t.id === 'd-qauto') { S.draft.queueAuto = t.checked; render(); if (t.checked) draftTick(); }
@@ -448,8 +521,9 @@ function onChange(e) {
     for (const o of sel?.options ?? []) o.hidden = o.value !== '' && Number(o.value) >= n;
     if (sel && sel.value !== '' && Number(sel.value) >= n) sel.value = String(n - 1);
   }
+  if (t.name === 'teams' || t.id === 'f-legend') roundsOnOffer();
   if (t.id === 'g-coach') { S.coach = t.checked; save(); render(); autoAdvance(); }
-  if (t.id === 'cs-tempo') { S.tempo = t.value; t.blur(); render(); }
+  if (t.id === 'cs-tempo') { setTempo(t.value); t.blur(); render(); }
   if (t.id === 'cs-form') { const v = t.value || null; if (S.game?.poss === userSide()) S.formPick = v; else S.frontPick = v; t.blur(); render(); }
   if (soundInput(t)) return;
   if (t.id === 'g-hl') { S.highlights = t.checked; savePrefs(); }
@@ -458,7 +532,8 @@ function onChange(e) {
   if (t.id === 'g-pips') { S.pips = t.checked; if (stage) stage.showPips = S.pips; savePrefs(); }
   if (t.id === 'g-keys') { S.keyStrip = t.checked; savePrefs(); }
   if (t.id === 'g-debug') setDebug(t.checked);
-  if (t.id === 'import-file' && t.files?.[0]) { const n = importSlot(); t.files[0].text().then((text) => importSave(text, n)); }
+  // (Without a slot the file is let go again: choosing the same one twice is no change to the browser.)
+  if (t.id === 'import-file' && t.files?.[0]) { const n = importSlot(); if (n) t.files[0].text().then((text) => importSave(text, n)); else t.value = ''; }
   if (t.dataset?.cut) {
     const id = Number(t.dataset.cut);
     S.offCuts ??= new Set();
@@ -466,7 +541,8 @@ function onChange(e) {
     render();
   }
 }
-const importSlot = () => Number(document.getElementById('i-slot')?.value ?? S.slot);
+// The slot an import goes into, or null (and the browser points at the list) while none is picked.
+const importSlot = () => { const el = document.getElementById('i-slot'); return !el ? S.slot : el.reportValidity() ? Number(el.value) : null; };
 
 function onSubmit(e) {
   if (e.target.id !== 'setup-form') return;
@@ -494,6 +570,18 @@ function onSubmit(e) {
   setScreen('draft');
 }
 
+// The draft lengths in the form for a new franchise. (One the pool cannot fill is not on offer: it
+// was taken, and then came out four rounds shorter.)
+function roundsOnOffer() {
+  const f = document.getElementById('setup-form');
+  if (!f) return;
+  const [short, long] = f.querySelectorAll('[name="rounds"]');
+  long.disabled = LG.maxRounds(Number(f.querySelector('[name="teams"]:checked')?.value ?? 8), f.querySelector('#f-legend').checked) < Number(long.value);
+  // (Chosen, taken away by a look at a bigger league, and on offer again: it is chosen again.)
+  if (long.disabled && long.checked) { short.checked = true; f.dataset.long = '1'; }
+  else if (!long.disabled && f.dataset.long) { long.checked = true; delete f.dataset.long; }
+}
+
 // ---------- render ----------
 let lastScreen = null;
 export function render() {
@@ -516,7 +604,7 @@ export function render() {
     default: body = renderHome();
   }
   const y = window.scrollY;
-  const boardScroll = document.querySelector('.board .tablewrap')?.scrollTop;
+  const boardScroll = document.querySelector('.board .tablewrap')?.scrollTop, needScroll = document.querySelector('.needs')?.scrollLeft;
   const panelScroll = app.querySelector('.gpanel')?.scrollTop ?? 0;
   const focusId = document.activeElement?.id;
   // A button pressed with the keyboard or a pad (not the mouse) keeps the focus through the
@@ -541,13 +629,16 @@ export function render() {
   document.body.classList.toggle('mm-on', menu);
   if (panelAt.y && document.getElementById('mm')?.dataset.panel === panelAt.k) document.querySelector('.mm-panel').scrollTop = panelAt.y;
   afterHomeRender();
+  roundsOnOffer();
   // The screen may have put the focus where it belongs already (into a panel it just opened).
   const placed = document.activeElement && document.activeElement !== document.body;
   syncMusic();
   if (S.screen === 'game') mountStage();
-  if (S.screen === 'kit') drawKitPreview();
+  drawKitPreview();
   if (S.screen === 'draft') document.documentElement.style.setProperty('--top-h', `${document.querySelector('.top')?.offsetHeight ?? 0}px`);
-  if (S.screen === 'draft' && boardScroll != null) { const b = document.querySelector('.board .tablewrap'); if (b) b.scrollTop = boardScroll; }
+  if (!enter && boardScroll) { const b = document.querySelector('.board .tablewrap'); if (b) b.scrollTop = boardScroll; }
+  // (On a phone the open positions are one row to swipe: the one just tapped stays under the finger.)
+  if (!enter && needScroll) { const b = document.querySelector('.needs'); if (b) b.scrollLeft = needScroll; }
   // A panel that slides in (the game menu, the box score) takes the focus, so Tab starts in it.
   // (One that was open already keeps its place.)
   if (panelScroll) { const same = app.querySelector('.gpanel:not(.fresh)'); if (same) same.scrollTop = panelScroll; }
@@ -558,12 +649,19 @@ export function render() {
     const el = document.getElementById(focusId);
     el?.focus({ preventScroll: true });
     if (el && caret) { el.value = caret.v; try { el.setSelectionRange(caret.a, caret.b); } catch { /* not a text box */ } }
-  } else if (pressed) app.querySelector(pressed)?.focus({ preventScroll: true });
+  } else if (pressed) {
+    // (The one on the screen: a draft's open spots are on the page twice, as a team sheet and as a row
+    // for a narrow screen, and the first of the two is not always the one shown.)
+    [...app.querySelectorAll(pressed)].find((b) => b.getClientRects().length)?.focus({ preventScroll: true });
+  }
   // On a narrow screen the navigation scrolls in one row: keep the open screen's tab in view.
   const tab = document.querySelector('.top .nav.on'), row = tab?.parentElement;
   if (row && row.scrollWidth > row.clientWidth) {
     const t = tab.getBoundingClientRect(), r = row.getBoundingClientRect();
-    if (t.left < r.left || t.right > r.right) row.scrollLeft += t.left - r.left - 8;
+    // (With the end of the tab before it: right at the edge it hid that there is a way back.)
+    if (t.left < r.left || t.right > r.right) row.scrollLeft += t.left - r.left - 44;
+    // (And it fades out on that side as it does on the other, once there is something there.)
+    (row.onscroll = () => row.classList.toggle('back', row.scrollLeft > 8))();
   }
   window.scrollTo(0, y);
   trackPlace();
@@ -585,10 +683,15 @@ function start(data) {
   if (snap?.league || snap?.game) {
     S.league = LG.migrateLeague(snap.league); S.game = LG.replaceRetiredInGame(snap.game, S.league); S.gameMeta = snap.gameMeta; S.screen = snap.screen ?? 'home';
   }
-  document.addEventListener('toggle', (e) => { if (e.target.classList?.contains('presnap')) S.presnapClosed = !e.target.open; }, true);
+  document.addEventListener('toggle', (e) => {
+    if (e.target.classList?.contains('presnap')) S.presnapClosed = !e.target.open;
+    else if (e.target.dataset?.fold) S.folds[e.target.dataset.fold] = e.target.open;
+  }, true);
+  window.addEventListener('click', oneTap, true);
   document.addEventListener('click', onClick);
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
+  document.addEventListener('scroll', (e) => { if (S.screen === 'draft' && e.target.matches?.('.board .tablewrap')) growBoard(e.target); }, { capture: true, passive: true });
   window.addEventListener('resize', () => { if (S.screen === 'game' && stage) fitStage(); });
   document.addEventListener('submit', onSubmit);
   window.addEventListener('keydown', (e) => {
@@ -607,7 +710,7 @@ function start(data) {
   if (S.streamer && !S.shareIn) { quickGame({ spectate: true }); return; }
   if (!S.game) findQuick();
   window.addEventListener('pagehide', keepQuick);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) keepQuick(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { keepQuick(); pauseAway(); } });
   joinFromHash();
   render();
   initBack();
@@ -641,6 +744,7 @@ bindUI({
     const D = S.desk || {};
     S.desk = msg.ok ? { team: D.team, send: [], get: [], sendPicks: [], getPicks: [], msg: msg.text, ok: true, entry: msg.entry, counter: null } : { ...D, msg: msg.text, ok: false };
     render();
+    if (msg.ok && S.screen === 'trades') window.scrollTo(0, 0);
   },
 });
 if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data ?? {});

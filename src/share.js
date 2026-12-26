@@ -23,9 +23,10 @@ export function draftRecord(L) {
   return { picks, rng: L.phase === 'draft' ? L.rngState : L.draftRng ?? null, userPick: L.settings.userPick ?? null, swaps: L.draftSwaps ?? [] };
 }
 
-// The first draft's order: the seed's, with the user's chosen slot and any draft-day swaps.
-function draftOrder({ seed, rounds, numTeams, userPick = null, swaps = [] }) {
-  const picks = LG.createLeague({ seed, rounds, numTeams, userPick }).picks;
+// The first draft's order: the seed's, with the user's chosen slot and any draft-day swaps. (With the
+// legendaries in, a big league has the players for more rounds than without.)
+function draftOrder({ seed, rounds, numTeams, legendaries, userPick = null, swaps = [] }) {
+  const picks = LG.createLeague({ seed, rounds, numTeams, legendaries, userPick }).picks;
   for (const [a, b] of swaps) if (picks[a] && picks[b]) swapDraftPicks(picks, a, b);
   return picks;
 }
@@ -72,7 +73,7 @@ export function encodeLeague(L, { challenge = true } = {}) {
   out.push((rec.picks.length >> 8) & 255, rec.picks.length & 255);
   // Each pick is 12 bits: the Pokémon, and whether it went somewhere other than the slot the
   // draft would put it in on its own (then 5 more bits name the slot).
-  const order = draftOrder({ seed: L.seed, rounds: S.rounds, numTeams: S.numTeams ?? L.teams.length, userPick: rec.userPick, swaps: rec.swaps });
+  const order = draftOrder({ seed: L.seed, rounds: S.rounds, numTeams: S.numTeams ?? L.teams.length, legendaries: S.legendaries, userPick: rec.userPick, swaps: rec.swaps });
   const slots = L.teams.map(() => ({ slots: {} }));
   const bits = [];
   const put = (v, n) => { for (let k = n - 1; k >= 0; k--) bits.push((v >> k) & 1); };
@@ -169,7 +170,7 @@ export function leagueFromShare(D, { replay = true, teamName, abbr } = {}) {
   if (!replay) return L;
   // The sharer's draft-day swaps, all at once: each only moved picks not yet made.
   if (D.swaps?.length) {
-    L.picks = draftOrder({ seed: D.seed, rounds: D.rounds, numTeams: D.numTeams, userPick: D.userPick ?? null, swaps: D.swaps });
+    L.picks = draftOrder({ seed: D.seed, rounds: D.rounds, numTeams: D.numTeams, legendaries: D.legendaries, userPick: D.userPick ?? null, swaps: D.swaps });
     L.draftSwaps = D.swaps.map((s) => [...s]);
   }
   // Picks don't draw from the league's random state, so it can be set to the shared one first:

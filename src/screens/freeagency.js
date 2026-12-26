@@ -1,20 +1,22 @@
 // Free agency: bid for cut and undrafted Pokémon under the league cap, one sealed bid a round.
-import { PLAYERS } from '../ratings.js';
+import { PLAYERS, SLOT_KEYS } from '../ratings.js';
 import * as FA from '../freeagency.js';
 import { careerTotals, careerLine } from '../records.js';
 import { S } from '../state.js';
-import { P, esc, ovr, pageHead, posName, sprite, teamBadge, typeChips, user } from '../ui.js';
+import { P, esc, ovr, pageHead, posName, posWord, sprite, teamBadge, typeChips, user } from '../ui.js';
+import { look3d } from '../viewer3d.js';
 
 const money = (v) => `$${v}M`;
 const topOvr = (id) => P(id).ovr[P(id).best[0]];
 
-// Who is worth a look, best for you first: the ones who would start, then the best of the rest
-// as backups (more of them while you still have spots to fill). There is always somebody.
+// Who is worth a look, best for you first: the ones who would start, then the best of the rest as
+// backups. (While one of your starting spots is open there are no backups: whoever you sign goes
+// into it, whatever he is best at, so only those who would help there are on the list.)
 function marketFor(L, me) {
   const ok = (t) => FA.typeCapOk(L, me, t.id, t.release);
-  const starters = FA.faTargets(L, me, 60).filter((t) => t.gain > 0 && ok(t));
+  const starters = FA.faTargets(L, me, 60).filter((t) => t.gain >= 1 && ok(t));
   const listed = new Set(starters.map((t) => t.id)), release = FA.releaseFor(L, me);
-  const others = FA.faPool(L).map((p) => ({ ...p, release })).filter((t) => !listed.has(t.id) && ok(t))
+  const others = SLOT_KEYS.some((k) => me.lineup[k] == null) ? [] : FA.faPool(L).map((p) => ({ ...p, release })).filter((t) => !listed.has(t.id) && ok(t))
     .sort((a, b) => topOvr(b.id) - topOvr(a.id));
   // Whoever asks for more than you can pay comes last: there to see, not to plan on.
   const can = (t) => t.ask <= FA.maxBid(L, me, t.release);
@@ -27,20 +29,21 @@ export function renderFreeAgency() {
   if (!F) return '<section><p>Free agency is closed.</p></section>';
   const { starters, depth, dear } = marketFor(L, me);
   if (S.faSel != null && !FA.faPool(L).some((p) => p.id === S.faSel)) S.faSel = null;
-  S.faSel ??= (starters[0] ?? depth[0] ?? dear[0])?.id ?? null;
-  // (With nobody left that you can pay, the next thing to do is to pass.)
+  // Nobody is put forward who would only sit: the rookie draft fills those spots from the same
+  // Pokémon, for free. Then the next thing to do is to pass, as it is with nobody left to pay.
+  S.faSel ??= starters[0]?.id ?? null;
   const broke = !starters.length && !depth.length;
   const space = FA.capSpace(L, me), spots = L.settings.rounds - me.roster.length;
   const row = (t) => `<tr class="${t.id === S.faSel ? 'sel' : ''}" data-act="fasel" data-id="${t.id}">
             <td><span class="pk">${sprite(t.id, 'sm')}<span><button class="linklike" data-act="fasel" data-id="${t.id}" aria-pressed="${t.id === S.faSel}">${esc(P(t.id).name)}</button><span class="types">${typeChips(P(t.id).types)}</span></span></span></td>
             <td class="fa-best"><span class="slot">${posName(P(t.id).best[0])}</span>${ovr(topOvr(t.id))}</td>
-            <td>${playsHtml(me, t.id)}</td><td class="num ${t.ask > FA.maxBid(L, me, t.release) ? 'bad' : ''}">${money(t.ask)}</td>
+            <td class="fa-you">${playsHtml(me, t)}</td><td class="num ${t.ask > FA.maxBid(L, me, t.release) ? 'bad' : ''}">${money(t.ask)}</td>
             <td class="from">${t.cutBy != null ? `<span class="small muted">Cut by</span> ${teamBadge(L.teams[t.cutBy])}` : '<span class="muted small">Undrafted</span>'}</td></tr>`;
   const group = (list, title, note) => (list.length ? `<tr class="fa-group"><th colspan="5" scope="rowgroup">${title} <span class="muted small">${note}</span></th></tr>${list.map(row).join('')}` : '');
   return `<section class="fa has-pickbar">
     ${pageHead({ kicker: `Before season ${L.season} · Round ${F.round + 1} of ${F.rounds}`, title: 'Free agency',
-    line: `Every Pokémon that was cut or never drafted is up for bids. Each round every team makes one sealed bid, the highest bid signs, and your payroll has to stay under ${money(L.cap)}. The rookie draft fills the spots you have left.`,
-    side: '<button class="btn" data-act="faskip">Skip to the rookie draft</button>' })}
+    line: `Each round every team makes one sealed bid, and the highest one signs. Your payroll has to stay under ${money(L.cap)}, and the draft after it fills the spots you have left.`,
+    side: '<button class="btn" data-act="faskip">Skip to the draft</button>' })}
     ${lastRoundHtml(L, me)}
     <div class="draft-grid">
       <div class="card board">
@@ -61,35 +64,35 @@ export function renderFreeAgency() {
           `<li class="${t.user ? 'me' : ''}">${teamBadge(t)}<span class="cn">${esc(t.name)}</span><b class="num">${money(FA.capSpace(L, t))}</b></li>`).join('')}</ul></div>
       </div>
     </div>
-    <div class="pickbar">${bidBarHtml(L, me, broke)}</div>
+    <div class="pickbar">${bidBarHtml(L, me, broke, [...starters, ...depth, ...dear].find((t) => t.id === S.faSel))}</div>
   </section>`;
 }
 
 // On a phone the bid is made from the bar along the bottom edge, like a draft pick: who you
-// tapped, what it would cost, and Bid. The name leads to the full card (amount, release).
-function bidBarHtml(L, me, broke) {
+// tapped, where he would play, what it would cost, and Bid. The name leads to the full card
+// (amount, release).
+function bidBarHtml(L, me, broke, t) {
   const id = S.faSel;
-  if (id == null) return '<span class="pb-t"><span><b>Nobody left to bid on</b></span></span><button class="btn primary" data-act="fapass">Next round</button>';
+  if (id == null) return '<span class="pb-t"><span><b>Nobody would start for you</b><small>of those you can pay</small></span></span><button class="btn primary" data-act="fapass">Pass this round</button>';
   const full = me.roster.length >= L.settings.rounds, release = full ? S.faRelease : null;
-  const problem = FA.bidProblem(L, me, id, release, S.faAmount);
-  return `<button class="pb-t" data-act="draftinfo" aria-label="Change your bid for ${esc(P(id).name)}">${sprite(id, 'sm')}<span><b>${esc(P(id).name)}</b><small>${posName(P(id).best[0])} ${topOvr(id)}${release != null ? ` · ${esc(P(release).name)} goes` : ''}</small></span></button>
+  const problem = FA.bidProblem(L, me, id, release, S.faAmount), k = t?.slot ?? P(id).best[0];
+  return `<button class="pb-t" data-act="draftinfo" aria-label="Change your bid for ${esc(P(id).name)}">${sprite(id, 'sm')}<span><b>${esc(P(id).name)}</b><small>${posWord(k)} ${P(id).ovr[k]}${release != null ? ` · ${esc(P(release).name)} goes` : ''}</small></span></button>
     ${broke ? '<button class="btn primary" data-act="fapass">Pass this round</button>' : `<button class="btn primary" data-act="fabid" ${problem ? 'disabled' : ''}>${problem ? 'Over your cap' : `Bid ${money(S.faAmount)}`}</button>`}`;
 }
 
-function playsHtml(me, id) {
-  // (Where it would play, and how it compares with who is there now.)
-  const s = FA.signingSlot(me, id), at = `<span class="slot">${posName(s.slot)}</span>`;
-  if (s.open) return `${at} <span class="small good">open spot</span>`;
-  if (s.over > 0) return `${at} <span class="small good">${s.over} better than ${esc(P(me.lineup[s.slot]).name)}</span>`;
-  // A backup is measured against your starter where it plays best.
-  const k = P(id).best[0], first = P(me.lineup[k]), gap = first.ovr[k] - P(id).ovr[k];
-  return `<span class="small muted">${gap > 0 ? `${gap} behind` : 'level with'} ${esc(first.name)}</span>`;
+// What he would do for you: the spot he would start at, how good he is there, and what that adds
+// to your lineup. A backup (without a spot in `t`) is measured against your starter where he plays best.
+function playsHtml(me, t) {
+  const p = P(t.id), k = t.slot ?? p.best[0], first = me.lineup[k], open = first == null;
+  if (t.slot || open) return `<span class="slot">${posName(k)}</span>${ovr(p.ovr[k])}<span class="small good">${open ? 'open spot' : `+${Math.round(t.gain)}<span class="fa-w"> to your lineup</span>`}</span>`;
+  const gap = P(first).ovr[k] - p.ovr[k];
+  return `<span class="small muted">${gap > 0 ? `${gap} behind` : 'level with'} ${esc(P(first).name)}</span>`;
 }
 
 function bidHtml(L, me, broke) {
   const id = S.faSel;
-  if (id == null) return `<div class="card" id="detail"><h3>Your bid</h3><p class="muted">Nobody to bid on.</p>
-    <div class="actions"><button class="btn primary" data-act="fapass">Next round</button></div></div>`;
+  if (id == null) return `<div class="card" id="detail"><h3>Your bid</h3><p class="muted">Nobody you can pay would start for you. The draft fills the spots you have left.</p>
+    <div class="actions"><button class="btn primary" data-act="fapass">Pass this round</button></div></div>`;
   const full = me.roster.length >= L.settings.rounds;
   const suggested = FA.releaseFor(L, me);
   if (full && (S.faRelease == null || !me.roster.includes(S.faRelease))) S.faRelease = suggested;
@@ -99,10 +102,10 @@ function bidHtml(L, me, broke) {
   const problem = FA.bidProblem(L, me, id, release, S.faAmount);
   const c = careerTotals(L)[id];
   const cutBy = L.fa.cuts[id];
-  const slotOf = (x) => Object.keys(me.lineup).find((k) => me.lineup[k] === x) ?? 'BN';
+  const slotOf = (x) => Object.keys(me.lineup).find((k) => me.lineup[k] === x) ?? 'bench';
   const jobs = P(id).best.filter((k, i, all) => all.findIndex((x) => posName(x) === posName(k)) === i).slice(0, 3);
   return `<div class="card fa-bid" id="detail">
-    <div class="dhead">${sprite(id, 'lg')}<div><h3>${esc(P(id).name)}</h3><p class="dh-at">${jobs.map((k, i) => (i ? `<span class="small muted">${posName(k)} ${P(id).ovr[k]}</span>` : `<span class="slot">${posName(k)}</span>${ovr(P(id).ovr[k])}`)).join('')}</p><div class="types">${typeChips(P(id).types)}</div></div></div>
+    <div class="dhead">${look3d(id, sprite(id, 'lg'))}<div><h3>${esc(P(id).name)}</h3><p class="dh-at">${jobs.map((k, i) => (i ? `<span class="small muted">${posName(k)} ${P(id).ovr[k]}</span>` : `<span class="slot">${posName(k)}</span>${ovr(P(id).ovr[k])}`)).join('')}</p><div class="types">${typeChips(P(id).types)}</div></div></div>
     ${full ? `<label>Release to make room
       <select id="fa-release">${me.roster.slice().sort((a, b) => FA.salary(L, b) - FA.salary(L, a)).map((x) => `<option value="${x}" ${x === release ? 'selected' : ''}>${esc(P(x).name)} (${slotOf(x)}, ${money(FA.salary(L, x))})${x === suggested ? ' · suggested' : ''}</option>`).join('')}</select></label>` : ''}
     <label>${max >= ask ? `Your bid, ${money(ask)} to ${money(max)}` : max > 0 ? `Your bid: you have room for ${money(max)}` : 'Your bid'}

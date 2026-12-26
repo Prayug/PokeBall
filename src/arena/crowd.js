@@ -162,7 +162,13 @@ export class Crowd {
           // Light from the roofs: down each fan it falls away into the row in front, and close up
           // it catches the tops of heads and hands.
           float down = mix(0.34, 1.0, smoothstep(0.12, 0.72, vK.x)), rim = vK.y < 60.0 ? clamp(t.a - texture2D(uSheet, vUv - vec2(0.0, 0.0022)).a, 0.0, 1.0) * (1.0 - smoothstep(25.0, 60.0, vK.y)) : 0.0;
-          vec3 light = vLit.rgb * uLit * down; c = c * light + rim * light * 0.55; c += c * uShowCol * uShow * 0.8;
+          // From afar a stand is a mass in its team's color with heads over it, not eight thousand
+          // people one by one: a mosaic of them was the loudest thing in the picture. So with the
+          // distance each fan closes in on that color and sinks into the shade of the stands, and
+          // the eye stays with the play. When they are on their feet they come up again.
+          float far = smoothstep(20.0, 76.0, vK.y) * (1.0 - 0.7 * vLit.w);
+          c = mix(c, mix(vA, vec3(0.30, 0.25, 0.23), mix(0.2, 0.6, smoothstep(0.54, 0.64, vK.x))) * 0.75, 0.64 * far); down = mix(down, 0.74, 0.7 * far);
+          vec3 light = vLit.rgb * uLit * down * mix(0.92, 0.62, far); c = c * light + rim * light * 0.55; c += c * uShowCol * uShow * 0.8;
           gl_FragColor = vec4(c, a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>

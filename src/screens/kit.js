@@ -4,9 +4,11 @@
 import { render } from '../app.js';
 import { S, save, savePrefs } from '../state.js';
 import { esc, pageHead } from '../ui.js';
-import { CHANTS, CHANT_KEYS, KICKOFFS, STADIUMS, STADIUM_KEYS, WORDMARKS, cleanKit, inkOn, kitOf, shade, venueName } from '../kits.js';
+import { userGame } from '../league.js';
+import { CHANTS, CHANT_KEYS, KICKOFFS, STADIUMS, STADIUM_KEYS, TIMES, WORDMARKS, cleanKit, inkOn, kitOf, shade, venueName } from '../kits.js';
 import { paintEndZone } from '../kitdraw.js';
 import { CREST_KEYS, crestName, crestOf, crestPreview, identityOf, teamLogo } from '../logos.js';
+import { closeGround, showGround } from './kitview.js';
 import { chant } from '../audio.js';
 
 const SWATCHES = ['#c8102e', '#e0702a', '#d9a21b', '#3e9b5a', '#2e7d6b', '#2f6fd6', '#1d3a8a', '#7d5bb5', '#b03a8c', '#2b2f36', '#8a7a5c', '#f2f0e8'];
@@ -17,6 +19,12 @@ function target() {
   if (t) return { team: t, league: true };
   const st = S.setup;
   return { team: { name: st.name || 'Pallet Starters', abbr: (st.abbr || 'PAL').toUpperCase(), color: st.color ?? '#c8102e', kit: st.kit ?? null }, league: false };
+}
+// Who comes to visit in the picture: your next opponent, or a side in white.
+function visitors() {
+  const L = S.league, gm = L?.schedule?.length ? userGame(L) : null, me = L?.teams.find((t) => t.user)?.id;
+  const t = gm && L.teams[gm.home === me ? gm.away : gm.home];
+  return t ? { name: t.name, abbr: t.abbr, color: t.color, kit: t.kit } : { name: 'Visitors', abbr: 'VIS', color: '#e8edf3', kit: null };
 }
 // A new main color; a second color that was only the old one's dark shade follows it.
 function setColor(team, c) {
@@ -32,7 +40,7 @@ function commit(team, league) {
 
 // A small postcard of each stadium: its sky at the kit's kickoff and its skyline.
 function postcard(st, time = 'day') {
-  const sky = { day: ['#4f8fd6', '#cfe5f5'], dusk: ['#2b2f6e', '#f39a5f'], night: ['#05070f', '#1b2440'] }[st === 'haunted' && time === 'day' ? 'dusk' : time];
+  const sky = { day: ['#4f8fd6', '#cfe5f5'], dusk: ['#2b2f6e', '#f39a5f'], night: ['#05070f', '#1b2440'] }[time];
   const land = {
     classic: '<rect x="0" y="40" width="120" height="20" fill="#3f6b3c"/><path d="M6 40 v-9 h6 v9 M16 40 v-14 h7 v14 M88 40 v-11 h6 v11 M97 40 v-17 h8 v17 M108 40 v-8 h6 v8" fill="#5f6b7a"/>',
     dome: '<rect x="0" y="40" width="120" height="20" fill="#3a3f47"/><path d="M14 44 Q60 4 106 44 Z" fill="#c9ced6"/><path d="M14 44 Q60 4 106 44" fill="none" stroke="#8b939f" stroke-width="1.5"/><path d="M36 28 L36 44 M60 21 L60 44 M84 28 L84 44" stroke="#8b939f"/>',
@@ -45,14 +53,18 @@ function postcard(st, time = 'day') {
     <rect width="120" height="60" fill="url(#sky-${st})"/>${st === 'dome' ? '' : stars}${land}</svg>`;
 }
 
+// The light the page shows the ground in. (When the schedule decides it can be any of the three:
+// dusk. The hollow never plays in daylight.)
+const timeOf = (kit) => (kit.kickoff === 'night' ? 'night' : kit.kickoff === 'day' && kit.stadium !== 'haunted' ? 'day' : 'dusk');
+
 export function renderKit() {
   const { team, league } = target();
   const kit = kitOf(team);
   const seg = (field, opts, cur) => `<div class="gm-row seg">${Object.entries(opts).map(([k, l]) => `<button class="btn tiny ${cur === k ? 'on' : ''}" data-act="kit" data-k="${field}" data-v="${k}" aria-pressed="${cur === k}">${esc(l)}</button>`).join('')}</div>`;
-  const time = kit.kickoff === 'night' ? 'night' : kit.kickoff === 'day' ? 'day' : 'dusk';
+  const time = timeOf(kit);
   return `<section class="kitscreen">
     <div class="kit-head">
-      ${pageHead({ kicker: esc(team.name), title: 'Kit', line: league ? 'You wear this from your next game on, home and away. Your home games are played in your stadium. Changes are saved as you make them.' : 'For quick games and the next franchise you start. Changes are saved as you make them.' })}
+      ${pageHead({ kicker: esc(team.name), title: 'Kit', line: league ? 'You wear it from your next game on. Changes save themselves.' : 'For quick games and your next franchise. Changes save themselves.' })}
       <div class="kit-bug" style="--team:${team.color};--team2:${kit.color2};--team-ink:${inkOn(team.color)}">${teamLogo(team, { size: 64, cls: 'kb-crest' })}<span class="kb-abbr">${esc(team.abbr)}</span><span class="kb-name">${esc(team.name)}${identityOf(team) ? `<small>${esc(identityOf(team).tag)}</small>` : ''}</span></div>
     </div>
     <div class="kit-grid">
@@ -77,24 +89,31 @@ export function renderKit() {
         ${seg('kickoff', KICKOFFS, kit.kickoff)}
         <p class="small muted">Playoff games are always in prime time. ${kit.stadium === 'haunted' ? 'The hollow never plays in daylight.' : ''}</p>
       </div>
+      <div class="kit-side">
+      <div class="kit-view" id="kit-view" role="img" aria-label="${esc(venueName(team))}, your home ground in this kit"><span class="kv-name">${esc(venueName(team))}<small>${esc(TIMES[time])}</small></span></div>
       <div class="card kit-form">
         <h3>Home stadium</h3>
         <div class="stadiums">${STADIUM_KEYS.map((k) => `<button class="stadium ${kit.stadium === k ? 'on' : ''}" data-act="kit" data-k="stadium" data-v="${k}" aria-pressed="${kit.stadium === k}">
-          ${postcard(k, time)}<b>${esc(STADIUMS[k].name)}</b><span class="small">${esc(venueName(team, k))}</span><span class="small muted">${esc(STADIUMS[k].blurb)}</span></button>`).join('')}</div>
+          ${postcard(k, timeOf({ ...kit, stadium: k }))}<b>${esc(STADIUMS[k].name)}</b><span class="small muted">${esc(STADIUMS[k].blurb)}</span></button>`).join('')}</div>
         <h3>Crowd chant</h3>
         <div class="chants">${CHANT_KEYS.map((k) => `<div class="chant ${kit.chant === k ? 'on' : ''}"><button class="btn tiny ${kit.chant === k ? 'on' : ''}" data-act="kit" data-k="chant" data-v="${k}" aria-pressed="${kit.chant === k}">${esc(CHANTS[k].name)}</button>
           <span class="small muted">${esc(CHANTS[k].blurb)}</span><button class="btn tiny ghost" data-act="kitchant" data-v="${k}" aria-label="Hear ${esc(CHANTS[k].name)}">Play</button></div>`).join('')}</div>
         <p class="small muted">Your home crowd sings it at kickoff, after your scores and takeaways, and on big third downs.</p>
       </div>
+      </div>
     </div>
   </section>`;
 }
 
-// After each render: the end-zone preview, drawn with the field's own painter.
+// After each render: the ground in the new kit (kitview.js) and the end-zone preview, drawn with
+// the field's own painter. Off the page the ground is given back.
 export function drawKitPreview() {
   const c = document.getElementById('kit-ez');
-  if (!c) return;
+  if (!c) { closeGround(); return; }
+  // (The picture stays in view under the top bar, whose height depends on the screen.)
+  document.documentElement.style.setProperty('--top-h', `${document.querySelector('.top')?.offsetHeight ?? 0}px`);
   const { team } = target();
+  showGround(document.getElementById('kit-view'), team, visitors(), timeOf(kitOf(team)));
   const PX = 12, W = 10 * PX, H = Math.round(53.3 * PX);
   const off = document.createElement('canvas'); off.width = W; off.height = H;
   paintEndZone(off.getContext('2d'), 0, H, PX, team, true);

@@ -14,7 +14,7 @@ import { diffOf, diffUser } from './difficulty.js';
 import { CALL_FRONT, DEF_FORMATIONS, NEUTRAL, OFF_FORMATIONS, PLAY_FORMATION, alignFormation, foot, formationsFor, frontX, isGun, lineX, overlapIssues, resolveSpacing } from './formations.js';
 import { dist, DT, event, finish, inTackle, integrate, isManual, kin, len, note, passBlockWant, pocketSpot, RECEIVERS, seek, SEP_MAX, separate, setCarrier, sgn, SIDE, slide, slowDown, coast, steer, sticks, traitNotes, unengage, giveWay, skirt } from './live/core.js';
 import { DEF_SCHEMES, coverWant, pursueWant, rushWant, setupDefense } from './live/defense.js';
-import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, looseBall, qbBrain, releasePoint, routeWant, snapFlight, startJump, startThrow, throwAway, windup } from './live/passing.js';
+import { PLAY_ROUTES, airJumps, ballFlight, buildRoute, contest, coverageRead, landingRead, looseBall, qbBrain, releasePoint, routeWant, snapFlight, startJump, startThrow, throwAway, windup } from './live/passing.js';
 import { atSnap, shiftStep } from './live/presnap.js';
 import { aiSide, conceptOf, defaultSide, designedWant, meshPoint, runnerWant, setupRun } from './live/runs.js';
 import { switchBest, switchNamed, switchToward } from './live/switching.js';
@@ -26,7 +26,7 @@ export { dist, DT, event, finish, GRAVITY, isManual, kin, len, mustGain, note, p
 export { DEF_SCHEMES } from './live/defense.js';
 export { finale } from './live/aftermath.js';
 export { clockRun, liveKick, returnPrompt } from './live/kicks.js';
-export { ROUTES, PLAY_ROUTES, OPENNESS, releasePoint, catchHeight, flightAt, flightVel } from './live/passing.js';
+export { ROUTES, PLAY_ROUTES, OPENNESS, releasePoint, catchHeight, flightAt, flightVel, shownOpen } from './live/passing.js';
 export { OFF_FORMATIONS as FORMATIONS, DEF_FORMATIONS, PLAY_FORMATION, CALL_FRONT, NEUTRAL, isGun };
 
 const MAX_TIME = 14;
@@ -54,11 +54,16 @@ export function createLivePlay(g, offCall, defCall, opts = {}) {
     spot, goalX: 100 - spot, ownGoalX: -spot,
     players: [], off: {}, def: {}, events: [], result: null,
     user: opts.userSide ?? null, autoQB: !!opts.autoQB, control: null, manual: false,
+    // The rules a play goes by: 2 since a receiver runs under his ball whatever is held (see applyInput),
+    // a runner told straight ahead takes the play to its hole (onCall), a back faces the rush he looks out
+    // for (faceWant) and nobody drops a fair catch with nobody near (live/kicks.js). (A clip saved before
+    // that has no such mark, and plays as it was played.)
+    rules: 2,
     // Two-player games: the second human plays the other team through the same fields here.
-    p2: opts.user2 != null ? { user: opts.user2, control: null, manual: false, handoverLock: false, aggro: false } : null,
+    p2: opts.user2 != null ? { user: opts.user2, control: null, manual: false, handoverLock: false, leftover: null, aggro: false } : null,
     blitz: [...(DEF_SCHEMES[defCall]?.blitz ?? [])],
     zone: !!DEF_SCHEMES[defCall]?.zones && !DEF_SCHEMES[defCall]?.manUnder,
-    qbState: 'drop', pressure: false, thrown: null, caught: false, crossed: false, carrierTeam: 'off',
+    qbState: 'drop', pressure: false, thrown: null, caught: false, crossed: null, carrierTeam: 'off',
     stats: { tackler: null, cov: null, target: null, se: false, extras: [] }, readTick: 0, notes: [], tackle: null, windup: null,
     // A kick's long snap flies back like a shotgun snap.
     formation: liveKick(play) ? 'gun_spread' : formationsFor(offCall).includes(opts.formation) ? opts.formation : PLAY_FORMATION[offCall] ?? 'gun_spread',
@@ -139,7 +144,7 @@ export function createLivePlay(g, offCall, defCall, opts = {}) {
 export function isControlled(lp, p) { return p === lp.control || (!!lp.p2 && p === lp.p2.control); }
 // Player two's input runs through the same code as player one's: their control fields trade
 // places for the call. Swapping twice restores both.
-const PAD_KEYS = ['user', 'control', 'manual', 'handoverLock', 'aggro', 'switchMem'];
+const PAD_KEYS = ['user', 'control', 'manual', 'handoverLock', 'leftover', 'aggro', 'switchMem'];
 export function swapPads(lp) {
   const P = lp.p2;
   for (const k of PAD_KEYS) [lp[k], P[k]] = [P[k], lp[k]];
@@ -488,6 +493,9 @@ export function step(lp, input = null) {
     }
     else if (lp.play.dir === 'toss' && rb && dist(rb, qb) < 7) startExchange(lp, qb, rb, 0.4);
     else if (rb && dist(rb, qb) < rb.r + qb.r + 0.75) startExchange(lp, qb, rb);
+    // A lead blocker still stands between the two, or the back is off around the edge already: he is
+    // tossed the ball. (The quarterback kept it, one sweep in nine, on a run nobody had called for him.)
+    else if (lp.rules && rb && !lp.trick && lp.t >= lp.handAt + 0.9 && !rb.eng && !(rb.stun > 0) && !rb.downed && dist(rb, qb) < 7) startExchange(lp, qb, rb, 0.4);
   }
   if (lp.kind === 'run' && !lp.carrierSet && lp.t >= lp.handAt + 1.2 && qbHas(lp)) { lp.carrier = lp.off.QB; setCarrier(lp, lp.off.QB); }
   // The draw: the line has shown pass; with the ball handed off it turns and drives its man.
@@ -496,7 +504,7 @@ export function step(lp, input = null) {
     for (const k of ['LT', 'LG', 'C', 'RG', 'RT']) { const b = lp.off[k]; if (b?.role === 'passblock') { b.role = 'runblock'; b.assign = b.pick ?? b.assign; } }
   }
   // AI quarterback, then the throwing motion
-  if (lp.kind === 'pass' && !lp.thrown && !lp.windup) coverageRead(lp);
+  if (lp.kind === 'pass' && !lp.thrown && !lp.windup) { coverageRead(lp); landingRead(lp); }
   if (lp.trick?.primary) trickRead(lp);
   if (lp.kind === 'pass' && !lp.thrown && !lp.windup && lp.qbState !== 'done') qbBrain(lp);
   windup(lp);
@@ -521,7 +529,10 @@ export function step(lp, input = null) {
   if (lp.phase === 'live' && lp.fumble?.state === 'loose') recoverStep(lp);
   syncBall(lp);
   // (A loose ball gets a few more seconds for someone to come up with it.)
-  if (lp.phase === 'live' && lp.t > MAX_TIME && !(lp.fumble?.state === 'loose' && lp.t - lp.fumble.t0 < 4)) whistle(lp, 'time');
+  // (So does a man on his way: a kick, a takeaway or a run past the line is over when he is brought
+  // down or home, and nobody runs that long for nothing. The limit is for the pocket.)
+  const away = lp.carrierSet && (lp.kick || lp.carrier.side === 'def' || lp.carrier.x > 5);
+  if (lp.phase === 'live' && lp.t > MAX_TIME + (away ? 12 : 0) && !(lp.fumble?.state === 'loose' && lp.t - lp.fumble.t0 < 4)) whistle(lp, 'time');
   // The whistle: everyone's part in what comes after it is settled now, while the game still
   // stands as it was for this down (the page puts the result on the books right after this step).
   if (lp.phase === 'dead') settle(lp);
@@ -658,16 +669,33 @@ function applyInput(lp, inp) {
   }
   if (!c) return;
   const mag = len(inp.mx ?? 0, inp.my ?? 0);
-  // Control just moved to the receiver: a direction still held from the throw (moving the
-  // passer, placing the ball) is not steering him. He runs to the ball on his own until the
-  // keys are let go and pressed again.
   // A called run: the handoff (or the quarterback's own run) happens on its own; the stick
   // takes over once someone is carrying it.
   if (lp.kind === 'run' && !lp.carrierSet && c === lp.off.QB) { inp = { ...inp, mx: 0, my: 0 }; lp.manual = false; }
   // A trick play steers its own men until the ball has declared itself.
   if (lp.trick && !lp.trick.done && c.side === 'off') { inp = { ...inp, mx: 0, my: 0, juke: false, spin: false, truck: false }; lp.manual = false; }
-  if (lp.handoverLock) { if (mag <= 0.1) lp.handoverLock = false; else inp = { ...inp, mx: 0, my: 0 }; }
-  if (!lp.handoverLock && len(inp.mx ?? 0, inp.my ?? 0) > 0.1) lp.manual = true;
+  // With the ball on its way to him your receiver runs under it by himself, whatever is held: the
+  // least touch pulled him off its line, and half of what he would have caught fell. (Space still
+  // takes him up for it.) What is held as he catches it steers him from there. A direction left over
+  // from the throw (moving the passer, placing the ball) has six tenths of a second to be let go, and
+  // one still pulled back, as in the drop, has to be let go or turned before it counts.
+  if (lp.handoverLock) {
+    if (lp.rules && lp.handoverLock === true && mag > 0.1) lp.handoverLock = { x: inp.mx / mag, y: inp.my / mag };
+    const turned = () => inp.mx * lp.handoverLock.x + inp.my * lp.handoverLock.y < 0.9 * mag, meant = () => lp.thrown && lp.t - lp.thrown.t0 > 0.6 && inp.mx > -0.5 * mag;
+    // (A direction that only stayed on from the throw is remembered: see below.)
+    if (mag <= 0.1 || (lp.rules && (turned() || meant()))) { if (lp.rules && mag > 0.1 && !turned()) lp.leftover = lp.handoverLock; lp.handoverLock = false; }
+  }
+  if (lp.handoverLock || (lp.rules && lp.ball.state === 'air' && lp.thrown?.target === c)) inp = { ...inp, mx: 0, my: 0 };
+  // Your returner goes under a kick by himself while no direction is held, and at the last moment, once
+  // he is at the spot, whatever is held: after one touch of the stick he stood where it had left him, and
+  // the ball bounced past him. (Not under one that comes down in his end zone: that one he would leave.)
+  const under = !!lp.rules && !!lp.kick && c === lp.kick.returner && !c.carrier, F = under && lp.kick.stage === 'air' ? lp.kick.F : null;
+  if (F && F.tx <= lp.goalX + 1 && F.t0 + F.T - lp.t < 0.6 && len(c.x - F.tx, c.y - F.ty) < 1.6) inp = { ...inp, mx: 0, my: 0 };
+  if (len(inp.mx ?? 0, inp.my ?? 0) > 0.1) { lp.manual = true; if (under) lp.kick.steered = true; if (lp.leftover && inp.mx * lp.leftover.x + inp.my * lp.leftover.y < 0.9 * mag) lp.leftover = null; }
+  // (Let go right after the catch, the direction left from the throw was never meant for the catcher: he
+  // runs on by himself instead of stopping dead. The same goes for a runner who has only been told straight
+  // ahead behind the line: he runs the play, see onCall.)
+  else if (under || c.onCall || (lp.leftover && lp.t - (c.caughtAt ?? -9) < 0.5)) lp.manual = false;
   c.input = { mx: mag > 0.1 ? inp.mx / Math.max(1, mag) : 0, my: mag > 0.1 ? inp.my / Math.max(1, mag) : 0, sprint: !!inp.sprint };
   if (c.carrier) {
     if (inp.juke) startMove(lp, c, 'juke');
@@ -675,9 +703,10 @@ function applyInput(lp, inp) {
     if (inp.spin) startMove(lp, c, 'spin');
   }
   // The ball in the air to the receiver you now control: Space goes up and attacks it at its
-  // highest point (better in traffic, but he stops to make the catch).
+  // highest point (better in traffic, but he stops to make the catch). He goes up as it arrives (see
+  // airJumps), however early it is pressed: jumping at once he was down again before the ball came.
   const air = lp.thrown && lp.ball.state === 'air' && lp.thrown.target === c;
-  if (air && inp.juke) { lp.aggro = true; startJump(lp, c); }
+  if (air && inp.juke) { lp.aggro = true; if (!lp.rules || lp.thrown.rJump != null) startJump(lp, c); }
   // A defender near where the ball comes down goes up for it instead of diving.
   else if (inp.dive && c.side === 'def' && lp.thrown && lp.ball.state === 'air' && Math.hypot(lp.thrown.tx - c.x, lp.thrown.ty - c.y) < 3) startJump(lp, c);
   else if (inp.dive && c.dive == null) { c.dive = 0.3; }
@@ -686,7 +715,7 @@ function applyInput(lp, inp) {
     // Ball placement: the stick at release leads him (up), brings it back to him (down) or
     // puts it to one side, away from the defender.
     const place = Math.hypot(inp.mx ?? 0, inp.my ?? 0) > 0.3 ? { x: inp.mx, y: inp.my } : null;
-    if (r && r.role === 'route') startThrow(lp, r, false, { type: inp.throwType ?? 'touch', place });
+    if (r && r.role === 'route') { if (lp.tackle) lp.cutThrow = true; startThrow(lp, r, false, { type: inp.throwType ?? 'touch', place }); }
   }
   if (inp.throwAway && lp.kind === 'pass' && !lp.thrown && lp.ball.holder === lp.off.QB && lp.qbState !== 'run') throwAway(lp);
   // The same key once the quarterback is running with it: he slides, feet first, and gives
@@ -780,8 +809,24 @@ function think(lp, p) {
   }
 }
 
+// Told straight ahead behind the line, the man with the ball on a called run takes it where it is meant to
+// go: along its track, with the read the computer's back has (hit it, bounce it, cut it back), at his full
+// pace, his burst kept for the open field. (Straight ahead was into the backs of his own line, one or two
+// yards a carry where the computer makes four of the same calls; and the hole is hard to see past him.)
+// Steered any other way he goes exactly there, and for the rest of the run ahead is ahead. (A quarterback
+// who has pulled the ball out of the zone read, and the man at the end of a reverse, are better off simply
+// running ahead than round the end: there it means what it says.)
+function onCall(lp, p, i) {
+  if (!lp.rules || lp.kind !== 'run' || lp.kept || lp.trick || !p.carrier || p.side !== 'off' || p.x > 0.5 || p.own > 0.15) return false;
+  if (i.mx > 0 && Math.abs(i.my) < 0.4 * i.mx) return true;
+  // (A thumb wobbles as it comes down: that is not steering yet.)
+  if (i.mx || i.my) p.own = (p.own ?? 0) + DT;
+  return false;
+}
 function manualWant(lp, p) {
   const i = p.input ?? { mx: 0, my: 0 };
+  p.onCall = onCall(lp, p, i);
+  if (p.onCall) { carrierWant(lp, p); return; }
   // Full stick; move() decides the pace (a jog, or the sprint burst while Shift is down).
   p.want = { vx: i.mx * p.top * 1.2, vy: i.my * p.top * 1.2 };
 }
@@ -1009,10 +1054,10 @@ function move(lp, p, dt) {
   const manual = isManual(lp, p);
   if (manual || p.carrier) {
     const i = p.input ?? {};
-    p.sprinting = manual ? !!i.sprint && p.burst > 0.02 && len(i.mx ?? 0, i.my ?? 0) > 0.1 : !!p.aiSprint && p.burst > 0.02;
+    p.sprinting = manual ? !!i.sprint && !p.onCall && p.burst > 0.02 && len(i.mx ?? 0, i.my ?? 0) > 0.1 : !!p.aiSprint && p.burst > 0.02;
     if (p.sprinting) { top *= 1.1; boost = Math.max(boost, 1.4); p.burst = Math.max(0, p.burst - (dt * (p.wx?.drain ?? 1)) / (2.4 + (p.a.sta ?? 70) / 100)); }
     // (Off the burst, an AI carrier in the open runs a step under flat out, as you jog at 86%.)
-    else { top *= manual ? 0.86 : p.aiOpen ? 0.96 : 1; p.burst = Math.min(1, p.burst + dt / 5); }
+    else { top *= manual && !p.onCall ? 0.86 : p.aiOpen ? 0.96 : 1; p.burst = Math.min(1, p.burst + dt / 5); }
   }
   p.slow = Math.max(0, p.slow - dt);
   if (!isManual(lp, p) && !p.carrier) [vx, vy] = steer(lp, p, vx, vy);
@@ -1068,7 +1113,8 @@ function faceWant(lp, p) {
       if (lp.qbState === 'read' && lp.qbLook) return toward(lp.qbLook);
       if (p.vx < 0) return [1, 0];
     }
-    if (p.side === 'off' && p.role === 'passblock' && p.vx < 0.5) return p.pick ? toward(p.pick) : [1, 0];
+    // (A back who looks out for a blitz before his route goes by the same: he does not turn his back on it.)
+    if (p.side === 'off' && p.vx < 0.5 && (p.role === 'passblock' || (lp.rules && p.role === 'route' && p.route?.[p.wp]?.block != null))) return p.pick ? toward(p.pick) : [1, 0];
     if (p.side === 'def' && p.role === 'cover' && p.vx > 0 && sp < p.top * 0.8) return [-1, p.vy * 0.15];
   }
   if (sp > 0.6) return [p.vx, p.vy];
@@ -1509,7 +1555,9 @@ function startTackle(lp, c, q, sack, dove) {
     impact: len(c.vx - q.vx, c.vy - q.vy) };
   layOut(lp.tackle);
   lp.tackle.yaw = pileView(lp, c).yaw;
-  if (lp.windup) lp.windup = null;
+  // (Hit with the ball on its way out of his hand: the card and the booth say so, or the key pressed for
+  // that throw looks dead.)
+  if (lp.windup) { lp.windup = null; lp.cutThrow = true; }
   c.slow = 0; q.dive = dove ? 0.3 : q.dive;
   event(lp, 'contact', `${nm(q.id)} wraps up ${nm(c.id)}`, q, c);
   // The strip is rolled at contact, with the same odds the simulator uses; the ball comes out
@@ -1548,7 +1596,7 @@ function tackleStep(lp) {
   c.fallU = clamp(e / T.T, 0, 1); q.fallU = clamp((e - 0.1) / T.T, 0, 1);
   // Forward progress: the farthest the carrier got before he was stopped or driven back.
   T.fp = T.fwd > 0 ? Math.max(T.fp, c.x) : Math.min(T.fp, c.x);
-  if (lp.fumble) { if (e >= T.T) tackled(lp, c, q, T.sack); return; }
+  if (lp.fumble && lp.fumble.by !== c) { if (e >= T.T) tackled(lp, c, q, T.sack); return; }
   if (c.side === 'off' && T.fp >= lp.goalX) { finish(lp, { how: 'td' }); return; }
   if (c.side === 'def' && T.fp <= lp.ownGoalX) { finish(lp, { how: 'td' }); return; }
   if (e >= T.T) tackled(lp, c, q, T.sack);
@@ -1568,8 +1616,9 @@ function wrapHold(lp) {
 
 function tackled(lp, c, q, sack) {
   lp.stats.tackler = q;
-  // The ball came out before he went down: both stay on the turf and the play goes on.
-  if (lp.fumble) { c.downed = true; q.downed = true; lp.tackle = null; return; }
+  // The ball came out before he went down: both stay on the turf and the play goes on. (Not when it
+  // is the man who picked it up: he is down, and so is the ball.)
+  if (lp.fumble && lp.fumble.by !== c) { c.downed = true; q.downed = true; lp.tackle = null; return; }
   lp.spotX = lp.tackle?.fp ?? c.x;
   c.downed = true; q.downed = true;
   event(lp, sack ? 'sack' : 'tackle', `${nm(q.id)} ${sack ? 'sacks' : 'tackles'} ${nm(c.id)}`, q, c);
@@ -1585,6 +1634,8 @@ function boundaries(lp) {
   }
   if (c.side === 'off' && c.x >= lp.goalX) { finish(lp, { how: 'td' }); return; }
   if (c.side === 'def' && c.x <= lp.ownGoalX) { finish(lp, { how: 'td' }); return; }
+  // (How far to the side he crossed the line: what the play is called afterwards, see buildResult.)
+  if (c.side === 'off' && lp.crossed == null && c.x > 0.2) lp.crossed = c.y;
   const fp = lp.tackle ? lp.tackle.fp : c.x;
   if (Math.abs(c.y) > SIDE) { lp.spotX = fp; finish(lp, { how: 'out' }); return; }
   if (c.side === 'off' && c.x < lp.ownGoalX - 9.5) { lp.spotX = fp; finish(lp, { how: 'out' }); }

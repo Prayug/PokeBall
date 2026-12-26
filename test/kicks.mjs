@@ -6,6 +6,7 @@
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import { createGame, runLivePlay, fgOdds } from '../src/engine.js';
 import { createLivePlay, snap, step, playSeconds, SIDE } from '../src/live.js';
+import { sideOut } from '../src/live/kicks.js';
 
 const L = createLeague({ seed: 7, rounds: 26 });
 L.teams[0].user = false;
@@ -60,6 +61,47 @@ if (pg < 38 || pg > 55) problems.push(`punt gross ${pg.toFixed(1)} out of range`
 if (pn < 28 || pn > 48) problems.push(`punt net ${pn.toFixed(1)} out of range`);
 if (!punt.how.tackle || !punt.how.fair) problems.push(`punts never ended in both a return and a fair catch: ${JSON.stringify(punt.how)}`);
 
+// A fair catch with nobody near is held, always: dropped, it looked as if the call had not counted.
+{
+  let sure = 0;
+  for (let i = 0; i < 240; i++) {
+    const g = createGame({ home: teamForGame(L.teams[i % 8]), away: teamForGame(L.teams[(i + 3) % 8]), seed: 5300 + i, weather: 'clear' });
+    g.spot = 30; g.poss = i % 2; g.down = 4; g.toGo = 7;
+    const lp = createLivePlay(g, 'punt', 'base', {});
+    snap(lp);
+    let alone = false;
+    for (let k = 0; k < 60 * 16 && lp.phase === 'live' && lp.kick?.stage !== 'loose'; k++) {
+      const K = lp.kick, r = K?.returner;
+      if (K?.F) K.fair = true;
+      if (K?.F && r && lp.t >= K.F.t0 + K.F.T - 1 / 60) alone = Math.hypot(r.x - K.F.tx, r.y - K.F.ty) < 1.2 && !lp.players.some((q) => q.side === 'off' && Math.hypot(q.x - r.x, q.y - r.y) < 3.4);
+      step(lp, null);
+    }
+    if (!alone) continue;
+    sure++;
+    if (lp.result?.how !== 'fair') problems.push(`punt seed ${5300 + i}: a fair catch with nobody near was dropped`);
+  }
+  if (sure < 60) problems.push(`only ${sure} fair catches with nobody near`);
+}
+// Past the goal line a punt is a touchback, unless it had left the field at the side before it got there.
+{
+  const lp = { goalX: 45, rules: 2 }, out = (tx, ty) => sideOut(lp, { sx: -14, sy: 0, tx, ty });
+  if (out(40, 10) != null || out(48, 10) != null) problems.push('a punt inside the sidelines is not out at the side');
+  if (out(40, SIDE + 0.6) !== 40) problems.push('a punt past the sideline is out where it comes down');
+  if (out(50, SIDE + 0.6) != null) problems.push('a punt over the goal line first is a touchback, not out at the 1');
+  if (!(Math.abs(out(47, -SIDE * 2) - 16.5) < 0.01)) problems.push(`a punt over the sideline first is out there, wherever it comes down (${out(47, -SIDE * 2)})`);
+  if (sideOut({ goalX: 45 }, { sx: -14, sy: 0, tx: 50, ty: SIDE + 0.6 }) !== 50) problems.push('in a clip saved before that rule it is out where it comes down');
+  let past = 0;
+  for (let i = 0; i < 200; i++) {
+    const o = play('coffin_punt', 55, 900 + i);
+    if (!o || o.r.gross == null || o.r.gross < 45) continue;
+    past++;
+    if (o.r.how === 'out' && o.g.spot > 3) problems.push(`coffin corner seed ${900 + i}: out at the ${o.g.spot}`);
+    if (o.r.how === 'touchback' && o.g.spot !== 20) problems.push(`coffin corner seed ${900 + i}: a touchback at the ${o.g.spot}`);
+    if (!['out', 'touchback', 'blocked'].includes(o.r.how) && o.r.gross > 48) problems.push(`coffin corner seed ${900 + i}: ${o.r.how} after ${o.r.gross} yards`);
+  }
+  if (!past) problems.push('no coffin corner went past the goal line');
+}
+
 // Inside the opponent's 45 the punter pins them deep instead of kicking it through the end zone.
 let deep = 0, tb = 0;
 for (let i = 0; i < 60; i++) { const o = play('punt', 58, i); if (!o) continue; if (o.r.how === 'touchback') tb++; else if (o.g.spot <= 15) deep++; }
@@ -77,6 +119,12 @@ for (const [spot, lo, hi] of [[80, 0.75, 1], [62, 0.35, 0.9]]) {
   }
   const rate = made / n, exp = odds / n;
   if (rate < lo || rate > hi || Math.abs(rate - exp) > 0.15) problems.push(`field goals from the ${100 - spot}: ${(rate * 100).toFixed(0)}% made, odds ${(exp * 100).toFixed(0)}%`);
+}
+
+// One tried from a side's own goal line and missed: the others have it where it was kicked, in the field.
+for (let i = 0; i < 9; i++) {
+  const o = play('fg', 1 + i, i);
+  if (o && o.r.how !== 'good' && (o.g.spot < 20 || o.g.spot > 99 || o.g.toGo > 100 - o.g.spot)) problems.push(`fg from the own ${1 + i}: ${o.r.how}, then ${o.g.toGo} to go at ${o.g.spot}`);
 }
 
 // Kickoffs: the receiving team gets the ball, most deep kicks reach the end zone or get a

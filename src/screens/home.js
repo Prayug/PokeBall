@@ -1,21 +1,24 @@
 // Home screen: the main menu. A full-screen night stadium (menu3d.js) with the Pokémon lineup
 // on the field, the PokeBall title, a console-style menu on the left (Continue franchise, Quick
-// play, New franchise, Team builder, Settings) and one featured Pokémon on the right. Each menu
+// play, New franchise, Team and stadium, Settings) and one featured Pokémon on the right. Each menu
 // item opens its panel beside the menu: the franchise saves (continue, export, delete), the
-// quick games and online play, the new league setup, the team builder and the settings (with
+// quick games and online play, the new league setup, the franchise's best players and its pages
+// (without a franchise there is only the kit, which opens at once) and the settings (with
 // save import). Arrow keys, Enter and Escape (or a gamepad's D-pad, A and B) drive it.
 import * as LG from '../league.js';
-import { render, setScreen } from '../app.js';
-import { S, firstFreeSlot, reduceMotion, savedSlots } from '../state.js';
-import { P, esc, posName } from '../ui.js';
+import { parkQuick, render, setScreen } from '../app.js';
+import { S, firstFreeSlot, readSave, reduceMotion, savedSlots } from '../state.js';
+import { P, esc, posName, sprite } from '../ui.js';
 import { teamLogo } from '../logos.js';
 import { autoAdvance, difficultyHtml } from './game.js';
 import { resetBetweenGames } from './live3d.js';
+import { pads } from './pad.js';
 import { finishLeagueGame } from './season.js';
 import { SCHEMES, SCHEME_KEYS } from '../coach.js';
 import { sharedInHtml } from './share.js';
 import { LEAGUE_SIZES, roundLabel } from '../geometry.js';
 import { quarterText } from '../engine.js';
+import { SLOTS, applyGrowth } from '../ratings.js';
 import { TYPE_COLORS } from '../types.js';
 import { lastSeat, serverUrl } from '../net.js';
 import { inkOn, kitOf, venueName } from '../kits.js';
@@ -34,6 +37,8 @@ export function loadSnapshot(snap) {
   S.menuOpen = S.detailsOpen = S.helpOpen = S.coachDown = S.takeOver = false; S.p2Call = null;
   S.league = LG.migrateLeague(snap.league); S.game = LG.replaceRetiredInGame(snap.game ?? null, S.league); S.gameMeta = snap.gameMeta ?? null;
   S.offCuts = null; S.subSel = null; S.resultIdx = null; S.desk = null;
+  // (Auto-draft was switched on for the draft that was open, not for this one.)
+  S.draft.autoAll = S.draft.queueAuto = false;
   // (A game left on its final card is over: it counts.)
   if (S.game?.final && S.gameMeta && !S.gameMeta.quick) finishLeagueGame({ go: false });
   setScreen(resumeScreen(S.league, S.game));
@@ -41,10 +46,11 @@ export function loadSnapshot(snap) {
 }
 export function importSave(text, slot = S.slot) {
   let data;
-  try { data = JSON.parse(text); } catch { S.importMsg = 'That is not valid JSON.'; render(); return; }
+  try { data = readSave(text); } catch { S.importMsg = 'That is not valid JSON.'; render(); return; }
   if (!Array.isArray(data?.league?.teams) || !data.league.teams.some((t) => t.user)) { S.importMsg = 'No PokeBall league found in that file.'; render(); return; }
   S.importMsg = '';
   S.slot = slot;
+  parkQuick();
   loadSnapshot(data);
 }
 
@@ -63,7 +69,7 @@ const ITEMS = [
   ['continue', 'Continue franchise'],
   ['quick', 'Quick play'],
   ['new', 'New franchise'],
-  ['team', 'Team builder'],
+  ['team', 'Team and stadium'],
   ['settings', 'Settings'],
 ];
 
@@ -76,15 +82,19 @@ function pickSlot(slots) {
   return slots.find((x) => x.save)?.n ?? S.slot;
 }
 const meOf = (L) => L.teams.find((t) => t.user) ?? L.teams[0];
+// Two players on one screen need a keyboard or a gamepad: a phone or a tablet without one is not offered it.
+const touchOnly = () => matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+const twoCan = () => !touchOnly() || pads().length > 0;
 
 function itemDesc(k, slots) {
   // (With an empty slot picked on the franchise panel, the line still tells of the one there is.)
   const n = pickSlot(slots), save = slots.find((x) => x.n === n)?.save ?? slots.find((x) => x.save)?.save;
   switch (k) {
-    case 'continue': return save ? `${meOf(save.league).name} · Season ${save.league.season ?? 1} · ${phaseLabel(save.league)}` : 'No franchise saved yet. Start one with New franchise.';
-    case 'quick': return S.game && !S.game.final && S.gameMeta?.quick ? `Your quick game is still on: ${quickScore(S.game)}.` : 'Two AI-drafted rosters and kickoff right away. Solo, two players, watch or online.';
+    case 'continue': return `${meOf(save.league).name} · Season ${save.league.season ?? 1} · ${phaseLabel(save.league)}`;
+    case 'quick': return S.game && !S.game.final && S.gameMeta?.quick ? `Your quick game is still on: ${quickScore(S.game)}.`
+      : `Two AI-drafted rosters and kickoff right away. ${['Solo', twoCan() && 'two players', serverUrl() && 'online'].filter(Boolean).join(', ')} or just watch.`;
     case 'new': return 'Name your team, pick a league size and a scheme, then run the draft.';
-    case 'team': return 'Your crest, colors, stadium and chant, plus the depth chart and trades.';
+    case 'team': return save ? 'Your best players, the depth chart and trades, your crest, colors and stadium.' : 'Your crest, colors, home stadium and crowd chant.';
     case 'settings': return 'Difficulty, sound, graphics and your save files.';
     default: return '';
   }
@@ -95,18 +105,21 @@ let lastPanel = null;
 export function renderHome() {
   const slots = savedSlots();
   const any = slots.some((x) => x.save);
+  ownTeam = any ? meOf(shownSave(slots).save.league) : S.setup;
   // A failed import opens the save files; a failed online request opens quick play.
   if (S.importMsg && !S.menuPanel) S.menuPanel = 'settings';
   if (S.netMsg && !S.menuPanel) S.menuPanel = 'quick';
-  if (!S.menuSel || !FEATURE.hasOwnProperty(S.menuSel)) S.menuSel = any ? 'continue' : 'new';
+  if (S.menuPanel === 'team' && !any) S.menuPanel = null;
+  // Without a franchise there is nothing to continue: Quick play, the shortest way onto the field, leads the menu.
+  const list = ITEMS.filter(([k]) => any || k !== 'continue');
+  if (!list.some(([k]) => k === S.menuSel)) S.menuSel = list[0][0];
   const panel = S.menuPanel;
   const fresh = panel && panel !== lastPanel;
   lastPanel = panel;
-  const items = ITEMS.map(([k, label]) => {
-    const dim = k === 'continue' && !any;
-    return `<li><button class="mm-item ${S.menuSel === k ? 'sel' : ''} ${panel === k ? 'open' : ''} ${k === 'continue' ? 'primary' : ''} ${dim ? 'dim' : ''}" data-act="menupanel" data-panel="${k}" data-sel="${k}" aria-expanded="${panel === k}" aria-describedby="mm-d-${k}">
-      ${icon(k)}<span class="mm-label">${label}</span><span class="mm-desc" id="mm-d-${k}">${esc(itemDesc(k, slots))}</span></button></li>`;
-  }).join('');
+  // (What a friend's link brings asks first: no item is lit beside it, and it steps back for a panel.)
+  const shared = S.shareIn && !panel, lit = shared ? null : S.menuSel;
+  const items = list.map(([k, label], i) => `<li><button class="mm-item ${lit === k ? 'sel' : ''} ${panel === k ? 'open' : ''} ${i ? '' : 'primary'}" data-act="menupanel" data-panel="${k}" data-sel="${k}" aria-expanded="${panel === k}" aria-describedby="mm-d-${k}">
+      ${icon(k)}<span class="mm-label">${label}</span><span class="mm-desc" id="mm-d-${k}">${esc(itemDesc(k, slots))}</span></button></li>`).join('');
   return `<section class="mm ${panel ? 'has-panel' : ''}" id="mm" data-panel="${panel ?? ''}">
     <div class="mm-scene" id="menu3d" aria-hidden="true"><div class="mm-fallback"></div></div>
     <div class="mm-shade" aria-hidden="true"></div>
@@ -118,7 +131,7 @@ export function renderHome() {
       <button class="mm-mute ${S.sound ? '' : 'off'}" data-act="mute" aria-pressed="${!S.sound}" aria-label="${S.sound ? 'Mute sound' : 'Unmute sound'}" title="Sound (U)">${speaker(S.sound)}<span>${S.sound ? 'Sound on' : 'Muted'}</span></button>
     </div>
     <footer class="mm-hints" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Back</span><span><kbd>U</kbd> Mute</span></footer>
-    ${S.shareIn ? `<div class="mm-share">${sharedInHtml()}</div>` : ''}
+    ${shared ? `<div class="mm-share">${sharedInHtml()}</div>` : ''}
   </section>`;
 }
 
@@ -143,16 +156,11 @@ function titleHtml() {
 }
 
 // The featured Pokémon's nameplate: name, the spot it is posed at with its real rating there,
-// its types and a line about it.
-function featureOf() {
-  if (S.menuPanel === 'team') return S.menuTeamPick ?? null;
-  return FEATURE[S.menuSel] ?? null;
-}
+// its types and a line about it. Over the whole lineup it is the player's own team and its ground.
+const featureOf = () => FEATURE[S.menuSel] ?? null;
+let ownTeam = null;
 function plateHtml(id) {
-  if (id == null) {
-    return `<p class="mp-kicker">Starting lineup</p><p class="mp-name">The Six</p>
-      <p class="mp-line">${LINEUP.map((a) => esc(P(a.id).name)).join(' · ')}</p>`;
-  }
+  if (id == null) return `<p class="mp-kicker">${esc(venueName(ownTeam))}</p><p class="mp-name">${esc(ownTeam.name)}</p>`;
   const L = LINEUP.find((a) => a.id === id), p = P(id);
   const state = peekMenu()?.modelState(id);
   return `<p class="mp-kicker" style="--tc:${TYPE_COLORS[p.types[0]]}">${p.types.map((t) => `<span class="mp-type" style="--tc:${TYPE_COLORS[t]}">${t}</span>`).join('')}</p>
@@ -164,12 +172,12 @@ function plateHtml(id) {
 // ---------- panels ----------
 function panelHtml(k, slots) {
   const head = (title, sub = '') => `<header class="mp-head"><div><h2>${title}</h2>${sub ? `<p class="small muted">${sub}</p>` : ''}</div>
-    <button class="mp-back" data-act="menuclose" aria-label="Back to the menu"><kbd>Esc</kbd> Back</button></header>`;
+    <button class="mp-back" data-act="menuclose" aria-label="Back to the menu"><kbd>Esc</kbd><svg viewBox="0 0 12 20" width="9" height="15" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="3"/></svg> Back</button></header>`;
   switch (k) {
     case 'continue': return head('Continue franchise') + franchiseHtml(slots);
     case 'quick': return head('Quick play') + quickHtml();
-    case 'new': return head('New franchise', 'A snake draft against AI general managers, then the season.') + setupHtml(slots);
-    case 'team': return head('Team builder') + teamHtml(slots);
+    case 'new': return head('New franchise', 'A snake draft against AI general managers, then the season. Ratings come from real base stats: Speed makes receivers, Defense and HP make linemen, Sp. Atk makes quarterbacks.') + setupHtml(slots);
+    case 'team': return head('Team and stadium') + teamHtml(slots);
     case 'settings': return head('Settings') + settingsHtml(slots);
     default: return '';
   }
@@ -290,32 +298,35 @@ function quickHtml() {
   const g = S.game;
   const resume = g && !g.final && S.gameMeta?.quick
     ? `<button class="qp-resume" data-act="go" data-to="game">${icon('continue')}<span><b>Back to your game</b><small>${esc(quickScore(g))}</small></span></button>` : '';
-  // Without a server to ask, the online games say so and cannot be pressed.
-  const online = !!serverUrl(), off = online ? '' : 'disabled';
-  const seat = !S.online && lastSeat();
   return `${resume}
+    <button class="qp-tile big" data-act="quick">${icon('quick')}<b>Play now</b><span>You coach the home side. Two AI-drafted rosters, kickoff right away.</span></button>
+    <div class="qp-diff"><h3 class="mp-sub">Difficulty</h3>${difficultyHtml({ league: false })}</div>
     <div class="qp-grid">
-      <button class="qp-tile big" data-act="quick">${icon('quick')}<b>Play now</b><span>You coach the home side. Two AI-drafted rosters, kickoff right away.</span></button>
-      <button class="qp-tile" data-act="quick2"><b>Two players, one screen</b><span><span class="with-keys">Player 1 on WASD, player 2 on the arrows, or two gamepads.</span><span class="with-touch">For two gamepads or one keyboard.</span> Each side calls its own plays.</span></button>
       <button class="qp-tile" data-act="watchgame"><b>Watch a game</b><span>The AI plays both sides under a big scoreboard.<span class="with-keys"> Press O to call the next play yourself.</span></span></button>
       <button class="qp-tile" data-act="tutorial"><b>Practice the controls</b><span>Seven short drills on the field: call and snap, run, reach the yellow line, throw, switch, tackle and special moves.</span></button>
+      ${twoCan() ? '<button class="qp-tile" data-act="quick2"><b>Two players, one screen</b><span><span class="with-keys">WASD against the arrow keys, or two gamepads.</span><span class="with-touch">For two gamepads or one keyboard.</span> Each side calls its own plays.</span></button>' : ''}
     </div>
-    <h3 class="mp-sub">Online</h3>
-    ${online ? (S.netMsg ? `<p class="qp-note bad" role="alert">${esc(S.netMsg)}</p>` : '') : '<p class="qp-note">Online play is not available from this copy of the game.</p>'}
-    ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : `<button class="qp-tile wide" data-act="onlineseek" ${off}><b>Find an opponent</b><span>You are paired with another coach. You both draft a team head to head, then play each other with it.</span></button>`}
+    ${onlineHtml()}`;
+}
+// The online games. Without a server to ask there are none, and one line at the very end says so.
+function onlineHtml() {
+  if (!serverUrl()) return '<p class="small muted">Online play is not available from this copy of the game.</p>';
+  const seat = !S.online && lastSeat();
+  return `<h3 class="mp-sub">Online</h3>
+    ${S.netMsg ? `<p class="qp-note bad" role="alert">${esc(S.netMsg)}</p>` : ''}
+    ${S.netSeeking ? `<div class="qp-seek" role="status"><span class="qp-seek-dot" aria-hidden="true"></span><span><b>Looking for an opponent…</b><small>You'll be paired with the next coach who asks. You each draft a team against the clock, then play each other live.</small></span><button class="btn" data-act="onlineunseek">Cancel</button></div>` : '<button class="qp-tile wide" data-act="onlineseek"><b>Find an opponent</b><span>You are paired with another coach. You both draft a team head to head, then play each other with it.</span></button>'}
     <div class="qp-online">
-      <button class="btn" data-act="onlinequick" ${off}>Quick match online</button>
-      <button class="btn" data-act="onlineh2h" ${off} title="You and a friend draft against each other from every Pokémon (up to 3 legendaries each), then play">Head-to-head draft</button>
-      <span class="qp-join"><input id="net-code" maxlength="8" placeholder="Room code" aria-label="Room code" ${off}><button class="btn" data-act="onlinejoin" ${off}>Join</button></span>
+      <button class="btn" data-act="onlinequick">Quick match online</button>
+      <button class="btn" data-act="onlineh2h" title="You and a friend draft against each other from every Pokémon (up to 3 legendaries each), then play">Head-to-head draft</button>
+      <span class="qp-join"><input id="net-code" maxlength="8" placeholder="Room code" aria-label="Room code"><button class="btn" data-act="onlinejoin">Join</button></span>
     </div>
-    ${online && seat?.code ? `<div class="actions"><button class="btn primary" data-act="onlinerejoin" data-code="${esc(seat.code)}">Rejoin ${seat.mode === 'league' ? 'online league' : 'room'} ${esc(seat.code)}</button></div>` : ''}
-    <h3 class="mp-sub">Difficulty</h3>
-    ${difficultyHtml()}`;
+    ${seat?.code ? `<div class="actions"><button class="btn primary" data-act="onlinerejoin" data-code="${esc(seat.code)}">Rejoin ${seat.mode === 'league' ? 'online league' : 'room'} ${esc(seat.code)}</button></div>` : ''}`;
 }
 
 function setupHtml(slots) {
   const st = S.setup;
-  const target = S.menuNewSlot ?? firstFreeSlot() ?? S.slot;
+  // (With every slot taken the new franchise costs one of the old: the player says which, none is put forward.)
+  const target = S.menuNewSlot ?? firstFreeSlot();
   return `<form class="nf" id="setup-form">
     <div class="nf-grid">
       <div class="nf-col">
@@ -344,42 +355,44 @@ function setupHtml(slots) {
       </fieldset>
     </div>
     <div class="nf-foot">
-      <label>Save to${slotSelect('f-slot', slots, target)}</label>
+      <label>${target == null ? 'Every slot is taken. Replace' : 'Save to'}${slotSelect('f-slot', slots, target)}</label>
       <button class="btn primary mm-cta" type="submit">Start the draft</button>
       ${serverUrl() ? '<button class="btn" type="button" data-act="onlineleague">Online league</button>' : ''}
     </div>
   </form>`;
 }
-function slotSelect(id, slots, target) {
-  return `<select id="${id}">${slots.map(({ n, save }) => {
+export function slotSelect(id, slots, target) {
+  return `<select id="${id}" required>${target == null ? '<option value="">Pick one</option>' : ''}${slots.map(({ n, save }) => {
     const me = save?.league.teams.find((t) => t.user);
-    return `<option value="${n}" ${n === target ? 'selected' : ''}>Slot ${n} · ${me ? `replaces ${esc(me.name)}, season ${save.league.season ?? 1}` : 'empty'}</option>`;
+    return `<option value="${n}" ${n === target ? 'selected' : ''}>Slot ${n} · ${me ? `${target == null ? '' : 'replaces '}${esc(me.name)}, season ${save.league.season ?? 1}` : 'empty'}</option>`;
   }).join('')}</select>`;
 }
 
-// The lineup on the field (pointing at one puts it in the spotlight) and the franchise's own
-// identity and roster screens.
+// The franchise the menu speaks for: the save it is showing, else the first one there is.
+const shownSave = (slots) => slots.find((x) => x.n === pickSlot(slots) && x.save) ?? slots.find((x) => x.save);
+// That franchise's six best starters, each a way into the depth chart, and its pages.
 function teamHtml(slots) {
-  const n = pickSlot(slots), save = slots.find((x) => x.n === n)?.save, me = save && meOf(save.league), L = save?.league;
-  const roster = LINEUP.map((a) => {
-    const p = P(a.id);
-    return `<button class="tb-mon ${S.menuTeamPick === a.id ? 'on' : ''}" data-act="menufeature" data-id="${a.id}" style="--tc:${TYPE_COLORS[p.types[0]]}">
-      <span class="tb-n">${esc(p.name)}</span><span class="tb-r">${posName(a.role)} <b>${p.ovr[a.role]}</b></span><span class="tb-t">${p.types.join(' / ')}</span></button>`;
-  }).join('');
-  const go = (to, title, text, ok = true) => `<button class="tb-tile" ${save ? `data-act="slotgo" data-slot="${n}"` : 'data-act="go"'} data-to="${to}" ${ok ? '' : 'disabled'}><b>${title}</b><span>${text}</span></button>`;
-  return `<p class="small muted">Every rating comes from real base stats: Speed makes receivers, Defense and HP make linemen, Sp. Atk makes quarterbacks. Type matchups decide the trenches.</p>
-    <div class="tb-roster" role="group" aria-label="The lineup on the field">${roster}</div>
-    <h3 class="mp-sub">${me ? `${esc(me.name)} · slot ${n}` : 'Your next franchise'}</h3>
+  const { n, save: { league: L } } = shownSave(slots), me = meOf(L);
+  // (Rated as that league knows them: its players have grown.)
+  applyGrowth(L.growth ?? {});
+  const six = L.phase === 'draft' ? [] : SLOTS.filter((s) => s.side !== 'st' && me.lineup?.[s.key] != null)
+    .map(({ key }) => ({ key, p: P(me.lineup[key]), v: P(me.lineup[key]).ovr[key] })).sort((a, b) => b.v - a.v).slice(0, 6);
+  applyGrowth(S.league?.growth ?? {});
+  const go = (to, title, text) => `<button class="tb-tile" data-act="slotgo" data-slot="${n}" data-to="${to}"><b>${title}</b><span>${text}</span></button>`;
+  return `<h3 class="mp-sub">${esc(me.name)}${six.length ? ': best six' : ''}</h3>
+    ${six.length ? `<div class="tb-roster">${six.map(({ key, p, v }) => `<button class="tb-mon" data-act="slotgo" data-slot="${n}" data-to="depth" style="--tc:${TYPE_COLORS[p.types[0]]}">
+      ${sprite(p.id, 'md')}<span class="tb-n">${esc(p.name)}</span><span class="tb-r">${posName(key)} <b>${v}</b></span></button>`).join('')}</div>` : ''}
     <div class="tb-tiles">
-      ${go('kit', 'Kit', me ? 'Crest, colors, end-zone wordmark, home stadium, kickoff time and crowd chant.' : 'Crest, colors, stadium and chant for quick games and your next league.')}
-      ${me ? go('depth', 'Depth chart', 'Set your starters and the bench.', L.phase !== 'draft') : ''}
-      ${me ? go('trades', 'Trade desk', 'Offer Pokémon and picks to the other general managers.', L.schedule.length > 0) : ''}
-      ${me ? go('records', 'Records', 'League and franchise record book.') : ''}
+      ${L.phase !== 'draft' ? go('depth', 'Depth chart', 'Set your starters and the bench.') : ''}
+      ${L.schedule.length ? go('trades', 'Trade desk', 'Offer Pokémon and picks to the other general managers.') : ''}
+      ${go('kit', 'Kit', 'Crest, colors, end-zone wordmark, home stadium, kickoff time and crowd chant.')}
+      ${go('records', 'Records', 'League and franchise record book.')}
     </div>`;
 }
 
 function settingsHtml(slots) {
-  const target = firstFreeSlot() ?? S.slot;
+  // (Like a new franchise: with every slot taken, the player says which one goes.)
+  const target = firstFreeSlot();
   const q = S.quality ?? 'auto';
   return `<h3 class="mp-sub">Difficulty</h3>${difficultyHtml()}
     <h3 class="mp-sub">Graphics</h3>
@@ -388,7 +401,7 @@ function settingsHtml(slots) {
     <h3 class="mp-sub">Save files</h3>
     <details class="importbox" ${S.importMsg ? 'open' : ''}><summary>Import a save or a shared league</summary>
       <p class="small muted">Load a league from an exported file, or paste its contents, a league code or a share link, into the slot you pick.</p>
-      <label>Load into${slotSelect('i-slot', slots, target)}</label>
+      <label>${target == null ? 'Every slot is taken. Replace' : 'Load into'}${slotSelect('i-slot', slots, target)}</label>
       <input type="file" id="import-file" accept="application/json,.json" aria-label="Save file to import">
       <textarea id="import-text" rows="3" aria-label="Save, league code or link to import" placeholder="Paste save JSON, a league code or a link"></textarea>
       <button class="btn" data-act="importpaste">Load what I pasted</button>
@@ -447,24 +460,13 @@ function boardInfo() {
 // the camera finds its Pokémon. No re-render, so the pointer never loses its place. While a
 // panel is open its own item stays lit, whatever the pointer or the focus passes over.
 function select(k) {
-  if (!k || S.menuSel === k || S.menuPanel) return;
+  if (!k || S.menuPanel || (S.menuSel === k && document.querySelector('.mm-item.sel'))) return;
   S.menuSel = k;
   for (const b of document.querySelectorAll('.mm-item')) b.classList.toggle('sel', b.dataset.sel === k);
   if (soundOn()) ui('tab');
-  if (S.menuPanel !== 'team') {
-    peekMenu()?.setFeature(featureOf());
-    const plate = document.getElementById('mm-plate');
-    if (plate) plate.innerHTML = plateHtml(featureOf());
-  }
-}
-function featurePick(id) {
-  if (S.menuTeamPick === id) return;
-  S.menuTeamPick = id;
-  for (const b of document.querySelectorAll('.tb-mon')) b.classList.toggle('on', Number(b.dataset.id) === id);
-  if (soundOn()) ui('tab');
-  peekMenu()?.setFeature(id);
+  peekMenu()?.setFeature(featureOf());
   const plate = document.getElementById('mm-plate');
-  if (plate) plate.innerHTML = plateHtml(id);
+  if (plate) plate.innerHTML = plateHtml(featureOf());
 }
 
 // Menu clicks (app.js routes these here). Returns whether it was one.
@@ -472,7 +474,7 @@ export function homeAct(act, el) {
   switch (act) {
     case 'menupanel': {
       const k = el.dataset.panel;
-      if (k === 'continue' && !savedSlots().some((x) => x.save)) { openPanel('new'); return true; }
+      if (k === 'team' && !savedSlots().some((x) => x.save)) { setScreen('kit'); return true; }
       if (el.dataset.slot) S.menuNewSlot = Number(el.dataset.slot);
       if (S.menuPanel === k && el.classList.contains('mm-item')) { closePanel(); return true; }
       openPanel(k);
@@ -481,7 +483,6 @@ export function homeAct(act, el) {
     case 'menuclose': closePanel(); return true;
     case 'menuslot': S.menuSlot = Number(el.dataset.slot); S.menuMore = null; S.confirmDelete = null; wantFocus = `.fr-tab[data-slot="${S.menuSlot}"]`; render(); return true;
     case 'menumore': S.menuMore = S.menuMore === Number(el.dataset.slot) ? null : Number(el.dataset.slot); S.confirmDelete = null; wantFocus = S.menuMore ? '.fr-menu .fr-mi' : '.fr-morebtn'; render(); return true;
-    case 'menufeature': featurePick(Number(el.dataset.id)); peekMenu()?.react(Number(el.dataset.id)); return true;
     default: return false;
   }
 }
@@ -491,7 +492,7 @@ export function openPanel(k) {
   if (soundOn()) { ui('click'); crowdReact('cheer', 0.35); }
   // (On a phone the name box would bring the keyboard up over the form.)
   const touch = matchMedia('(pointer: coarse)').matches;
-  wantFocus = { continue: '.fr-go, .fr-empty .btn', quick: '.qp-resume, .qp-tile', new: touch ? '.mm-panel [data-act="menuclose"]' : '#f-name', team: '.tb-mon', settings: '.mm-panel .diffs .btn.on' }[k];
+  wantFocus = { continue: '.fr-go, .fr-empty .btn', quick: '.qp-resume, .qp-tile', new: touch ? '.mm-panel [data-act="menuclose"]' : '#f-name', team: '.tb-mon, .tb-tile', settings: '.mm-panel .diffs .btn.on' }[k];
   render();
 }
 export function closePanel() {
@@ -572,7 +573,7 @@ export function homeKey(e) {
 
 // Opens the lit item, or steps into the panel that is open (Enter, and A on a gamepad).
 export function pressLit(e) {
-  if (S.screen !== 'home' || S.shareIn) return false;
+  if (S.screen !== 'home' || (S.shareIn && !S.menuPanel)) return false;
   e?.preventDefault();
   if (S.menuPanel) document.querySelector('.mm-panel :is(button:not(.mp-back), input):not(:disabled)')?.focus();
   else document.querySelector('.mm-item.sel')?.click();
@@ -584,12 +585,14 @@ export function initHome() {
   const pick = (e) => {
     if (S.screen !== 'home') return;
     const item = e.target.closest?.('.mm-item');
-    if (item) { select(item.dataset.sel); return; }
-    const mon = e.target.closest?.('.tb-mon');
-    if (mon) featurePick(Number(mon.dataset.id));
+    if (item) select(item.dataset.sel);
   };
   document.addEventListener('pointerover', pick);
   document.addEventListener('focusin', pick);
+  // (A gamepad plugged into a tablet, or pulled out, changes what quick play can offer.)
+  const plugged = () => { if (S.screen === 'home' && (S.menuPanel ?? 'quick') === 'quick' && touchOnly()) render(); };
+  window.addEventListener('gamepadconnected', plugged);
+  window.addEventListener('gamepaddisconnected', plugged);
   // A click outside the save menu closes it.
   document.addEventListener('pointerdown', (e) => {
     if (S.screen !== 'home' || !S.menuMore || e.target.closest?.('.fr-morebox')) return;

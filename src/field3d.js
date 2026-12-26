@@ -11,13 +11,13 @@ import { bark, sfx, tickAudio } from './audio.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SPRITE_INDEX } from './sprites3d.js';
 import { PLAYERS } from './ratings.js';
-import { TYPE_COLORS } from './types.js';
+import { TYPE_COLORS, wordColor } from './types.js';
 import { absSpot } from './engine.js';
 import { Stadium, HALF_W } from './stadium3d.js';
-import { CHANGE, sidesOf, venueOf } from './kits.js';
+import { CHANGE, DARK, sidesOf, venueOf } from './kits.js';
 import { template, upgradeTemplate, makeFigure, disposeFigure, placeholder, rock, releaseLight, drawRelease, grown, flies } from './figure3d.js';
 import { modelTemplate, makeModelFigure, disposeModelFigure, hasModel, releaseModels } from './model3d.js';
-import { driveModel, bodyStyle, carryPoint } from './rigdrive.js';
+import { driveModel, bodyStyle, carryPoint, bodyNow } from './rigdrive.js';
 import { Animator } from './anim3d.js';
 import { CameraRig } from './camera3d.js';
 import { bodyOf } from './body.js';
@@ -26,8 +26,9 @@ import { clockRun, flightAt, flightVel, SIDE as SIDE_W, isGun } from './live.js'
 import { keepTrack } from './live/runs.js';
 import { kickReach } from './live/kicks.js';
 import { switchRanking } from './live/switching.js';
-import { compileAhead, quietShaders } from './warm.js';
+import { compileAhead, keepShaders, quietShaders } from './warm.js';
 import { Turf } from './turf.js';
+import { TOUCH } from './controls.js';
 
 const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const RECEIVER_KEYS = ['WR1', 'WR2', 'WR3', 'TE', 'RB'];
@@ -35,7 +36,7 @@ export const ART_COLORS = ['#ffd23f', '#4fc3f7', '#ff7a59', '#c792ff', '#7fdc93'
 const LINE_SLOTS = new Set(['LT', 'LG', 'C', 'RG', 'RT', 'LE', 'DE', 'DT1', 'DT2']);
 // Pre-snap stance by position: three-point on the lines, a crouch for backs and linebackers,
 // a two-point for receivers, a backpedal-ready stance for the secondary.
-const STANCE = { LT: 'line', LG: 'line', C: 'line', RG: 'line', RT: 'line', LE: 'line', DE: 'line', DT1: 'line', DT2: 'line',
+export const STANCE = { LT: 'line', LG: 'line', C: 'line', RG: 'line', RT: 'line', LE: 'line', DE: 'line', DT1: 'line', DT2: 'line',
   TE: 'line', QB: 'qb', RB: 'back', MLB: 'back', OLB: 'back', WR1: 'skill', WR2: 'skill', WR3: 'skill', CB1: 'db', CB2: 'db', CB3: 'db', FS: 'db', SS: 'db' };
 
 // (Safari 15 has WebGL 2 but draws no round corners on a canvas: square ones there.)
@@ -50,9 +51,18 @@ export function webglAvailable() {
   } catch { return false; }
 }
 
-const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _m = new THREE.Matrix4();
+const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _h = new THREE.Vector3(), _m = new THREE.Matrix4(), _o = { x: 0, z: 0 };
+// Where a snap comes to the man who kneels to hold a kick: low, in front of him.
+const LOW_SNAP = { x: 0, y: -0.55, z: 0.6 };
 const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const angDiff = (a, b) => { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
+// The clock two men in a block share: -1 to 1, the offense driving when it is above zero. Every pair
+// has its own beat, the heavy ones a slower one.
+function jamOf(lp, p, k = 1, at = 0) {
+  const o = p.eng, w = 6.4 - 0.9 * Math.log10(Math.max(20, (p.kg ?? 80) + (o.kg ?? 80)) / 20);
+  const z = (p.id + o.id) * 1.7 + at, t = lp.t * w * k;
+  return 0.72 * Math.sin(t + z) + 0.28 * Math.sin(t * 2.3 + z * 1.3);
+}
 
 export class Stage {
   constructor() {
@@ -85,7 +95,7 @@ export class Stage {
     this.quality = 'auto';
     this.weatherFx = true;
     this.debug = false;      // position tags over everyone and the formation check
-    this.showPips = true;    // team pips over heads
+    this.showPips = true;    // a ring in his team's color under everyone, all through the play
     this.showNames = false;  // name and position over your player all the time
     this.pace = { n: 0, slow: 0, late: 0, good: 0, wait: 2, raised: false }; // see autoScale
     this.buildOverlays();
@@ -97,12 +107,12 @@ export class Stage {
   // ---------- markers and play art ----------
   buildOverlays() {
     const S = this.scene;
-    // Line of scrimmage (blue) and line to gain (yellow): thin glowing strips on the turf.
-    // Bold enough to read from any camera, a little translucent so the yard lines show through.
-    const lineGeo = new THREE.PlaneGeometry(0.34, HALF_W * 2 - 0.2);
-    const lineMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, fog: false });
-    this.losLine = new THREE.Mesh(lineGeo, lineMat('#4d8dff', 0.85));
-    this.firstLine = new THREE.Mesh(lineGeo, lineMat('#ffd84a', 0.9));
+    // Line of scrimmage (blue) and line to gain (yellow): strips on the turf. The yellow one is
+    // the line the whole game is about: its true color whatever the light, dark edges to keep it
+    // apart from the white ones, and never thinner in the picture than a few pixels (see gainLine).
+    const lineMat = (o) => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, fog: false, ...o });
+    this.losLine = new THREE.Mesh(new THREE.PlaneGeometry(0.34, HALF_W * 2 - 0.2), lineMat({ color: '#4d8dff', opacity: 0.85 }));
+    this.firstLine = new THREE.Mesh(gainGeometry(0.34, HALF_W * 2 - 0.2), lineMat({ color: GAIN, vertexColors: true, toneMapped: false }));
     for (const l of [this.losLine, this.firstLine]) { l.rotation.x = -Math.PI / 2; l.position.y = 0.025; l.renderOrder = 2; S.add(l); }
     // The chain crew on the far sideline: the down box at the line of scrimmage (its number is
     // the down) and the stake at the line to gain.
@@ -123,28 +133,27 @@ export class Stage {
     this.ballSpin = 0;
     S.add(this.ball);
     // Selection ring under your player and a halo under the ball carrier.
-    this.selRing = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.12, 48), new THREE.MeshBasicMaterial({ color: '#ffe14d', transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
+    this.selRing = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.12, 48), new THREE.MeshBasicMaterial({ color: '#ffe14d', transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false }));
     this.selRing.rotation.x = -Math.PI / 2; this.selRing.renderOrder = 3; S.add(this.selRing);
-    this.selArrow = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.5, 3), new THREE.MeshBasicMaterial({ color: '#ffe14d', fog: false }));
+    this.selArrow = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.5, 3), new THREE.MeshBasicMaterial({ color: '#ffe14d', fog: false, toneMapped: false }));
     this.selArrow.rotation.x = Math.PI; S.add(this.selArrow);
-    // Player two's marker in a two-player game, in a second color.
-    // The man the switch button would hand you next: a thin, turning ring in your colour.
-    this.nextRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.04, 48, 1, 0, Math.PI * 2), new THREE.MeshBasicMaterial({ color: '#ffe14d', transparent: true, opacity: 0.55, depthWrite: false, fog: false }));
+    // The man the switch button would hand you next: a white ring around his team's. (It was a thin one
+    // in your own color, and with your man out of the picture it was taken for him.)
+    this.nextRing = new THREE.Mesh(bandGeometry(0.89, 0.93, 1.05, 1.09), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: false, toneMapped: false }));
     this.nextRing.rotation.x = -Math.PI / 2; this.nextRing.renderOrder = 3; this.nextRing.visible = false; S.add(this.nextRing);
-    this.selRing2 = new THREE.Mesh(this.selRing.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
+    // Player two's marker in a two-player game, in a second color.
+    this.selRing2 = new THREE.Mesh(this.selRing.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false }));
     this.selRing2.rotation.x = -Math.PI / 2; this.selRing2.renderOrder = 3; S.add(this.selRing2);
-    this.selArrow2 = new THREE.Mesh(this.selArrow.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', fog: false }));
+    this.selArrow2 = new THREE.Mesh(this.selArrow.geometry, new THREE.MeshBasicMaterial({ color: '#5fd4ff', fog: false, toneMapped: false }));
     this.selArrow2.rotation.x = Math.PI; S.add(this.selArrow2);
     this.carryRing = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.25, 48), new THREE.MeshBasicMaterial({ map: haloTexture(), color: '#ffffff', transparent: true, opacity: 0.85, depthWrite: false, fog: false }));
     this.carryRing.rotation.x = -Math.PI / 2; this.carryRing.renderOrder = 3; S.add(this.carryRing);
-    // Landing spot of a pass and its flight path.
-    this.target = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.85, 32), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.7, depthWrite: false, fog: false }));
-    this.target.rotation.x = -Math.PI / 2; this.target.position.y = 0.04; S.add(this.target);
-    // Where a kickoff or a punt comes down. A unit ring (one yard across) scaled from about
-    // three yards wide as it leaves the foot down to about a yard as the hang time runs out.
-    // Onside kicks are a short hop, not a deep landing, so they draw nothing.
-    this.kickRing = new THREE.Mesh(new THREE.RingGeometry(0.78, 1, 64), new THREE.MeshBasicMaterial({ color: '#ffb547', transparent: true, opacity: 0.9, depthWrite: false, fog: false, side: THREE.DoubleSide, forceSinglePass: true }));
-    this.kickRing.rotation.x = -Math.PI / 2; this.kickRing.position.y = 0.05; this.kickRing.renderOrder = 3; this.kickRing.visible = false; S.add(this.kickRing);
+    // Where a pass, a kickoff or a punt comes down: a ring that closes as the ball falls and lies
+    // around the ring of the man under it when it gets there. White, with dark edges for the painted
+    // letters of an end zone, and four marks reaching in from it, as in a sight: it is a place, and
+    // the white ring without them is a man (nextRing). And a pass's flight path.
+    this.target = new THREE.Mesh(bandGeometry(0.82, 0.87, 1, 1.05, 0.5), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: false, toneMapped: false }));
+    this.target.rotation.x = -Math.PI / 2; this.target.renderOrder = 3; this.target.visible = false; S.add(this.target);
     this.arcPts = new Float32Array(41 * 3);
     const ag = new THREE.BufferGeometry(); ag.setAttribute('position', new THREE.BufferAttribute(this.arcPts, 3));
     this.arc = new THREE.Line(ag, new THREE.LineDashedMaterial({ color: '#ffffff', dashSize: 0.6, gapSize: 0.45, transparent: true, opacity: 0.55, fog: false }));
@@ -155,8 +164,9 @@ export class Stage {
     this.qbMark.renderOrder = 11; this.qbMark.visible = false; S.add(this.qbMark);
     this.ballMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: markTexture('ball'), depthTest: false, transparent: true, fog: false }));
     this.ballMark.renderOrder = 11; this.ballMark.visible = false; S.add(this.ballMark);
-    this.label = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, fog: false, transparent: true }));
-    this.label.renderOrder = 11; this.label.visible = false; this.labelKey = '';
+    // The name over your man. (Hung by its tip, which points at his head.)
+    this.label = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, fog: false, transparent: true, toneMapped: false }));
+    this.label.renderOrder = 11; this.label.visible = false; this.label.center.set(0.5, 0);
     S.add(this.label);
     this.art = new THREE.Group();
     S.add(this.art);
@@ -230,13 +240,13 @@ export class Stage {
 
   // ---------- play ----------
   setPlay(lp) {
-    if (lp !== this.lp) { this.evSeen = 0; this.celebrate = 0; this.releasePos = null; this.airOff = null; this.spike = this.spikeAt = null; this.prevHolder = undefined; this.clearFlags(); }
+    if (lp !== this.lp) { this.evSeen = 0; this.later = null; this.crunch = 0; this.celebrate = 0; this.releasePos = null; this.airOff = null; this.spike = this.spikeAt = null; this.prevHolder = undefined; this.clearFlags(); }
     this.lp = lp;
     if (!lp) return;
     const g = lp.g;
     // Your camera always faces the way your team attacks (behind the offense, or behind your
     // defense looking back at it), so the end-zone wordmarks are turned to read from there.
-    this.stadium.paint(g.teams, lp.user == null ? 0 : lp.user === 0 ? 1 : -1);
+    this.stadium.paint(g.teams, lp.user == null ? 0 : lp.user === 0 ? 1 : -1, g.weather === 'hail');
     this.stadium.setVenue(venueOf(g));
     this.stadium.setWeather(g.weather, this.weatherFx);
     // (The rest of both teams too, so a substitute is there when he runs on.)
@@ -254,10 +264,13 @@ export class Stage {
     // the far end of the field.
     const fgKick = lp.kick && !lp.kick.ko && !lp.kick.punt;
     const view = lp.user != null && !lp.p2 && lp.user === lp.d && !fgKick ? -this.dir : this.dir;
-    if (this.view != null && (view !== this.view || Math.abs(this.los - los0) > 30)) this.snapNext = true;
+    // (From the pile to the next line-up it is a cut too: flying back, the lens went through the backs of
+    // everyone walking to his place.)
+    if (this.view != null && (view !== this.view || Math.abs(this.los - los0) > 30 || (this.frm?.state === 'POST_PLAY' && this.rig.mode === 'gameplay'))) this.snapNext = true;
     this.view = view;
-    // (Kickoffs and extra points have no line to gain.)
-    const toGo = !lp.kick?.ko && lp.kind !== 'xp' && lp.spot + g.toGo < 100 ? absSpot(lp.o, lp.spot + g.toGo) : null;
+    // (Kickoffs and extra points have no line to gain. It stands where a first down begins: gains are
+    // counted in whole yards, so half a yard short of the last one is there.)
+    const toGo = !lp.kick?.ko && lp.kind !== 'xp' && lp.spot + g.toGo < 100 ? absSpot(lp.o, lp.spot + g.toGo - 0.5) : null;
     this.losLine.position.x = this.los;
     this.firstLine.visible = toGo != null;
     if (toGo != null) this.firstLine.position.x = toGo;
@@ -269,8 +282,10 @@ export class Stage {
       x.fillText(String(g.down ?? 1), 32, 35);
       this.downTex.colorSpace = THREE.SRGBColorSpace; this.downTex.needsUpdate = true;
     }
-    const stamp = performance.now();
-    this.kit = teamKit(g.teams);
+    // (Counted, not timed: a browser with a coarse clock can give two line-ups the same instant, and the
+    // men of the first would stay on the field among those of the second.)
+    const stamp = this.lineups = (this.lineups ?? 0) + 1;
+    this.kit = teamKit(g.teams, g.weather === 'hail');
     for (const p of lp.players) this.actorFor(p, { ...g.teams[p.ti], color: this.kit[p.ti] }).seen = stamp;
     for (const [k, a] of this.actors) if (a.seen !== stamp) this.removeActor(k);
     // Another game: the last opponent's models are let go of.
@@ -311,33 +326,26 @@ export class Stage {
     const key = `${p.ti}:${p.id}`;
     const old = this.actors.get(key);
     if (old && old.color === team.color) {
-      // The same Pokémon on the other side of the ball (they play both ways): his ring and pip
-      // change with him, whole for the offense and dashed for the defense.
-      if (old.side !== p.side) {
-        old.side = p.side;
-        old.base.geometry = p.side === 'off' ? BASE_OFF_GEO : BASE_DEF_GEO;
-        old.ring.material.map?.dispose(); old.ring.material.map = pipTexture(p.side === 'off');
-      }
+      // The same Pokémon on the other side of the ball (they play both ways): his ring changes
+      // with him, whole for the offense and dashed for the defense.
+      if (old.side !== p.side) { old.side = p.side; old.base.geometry = p.side === 'off' ? BASE_OFF_GEO : BASE_DEF_GEO; }
       return old;
     }
     if (old) this.removeActor(key);
     const body = bodyOf(p.id);
     const root = new THREE.Group();
-    // Team marks, kept small: a team-colored pip over the head (a diamond for the offense, a
-    // chevron for the defense) and a contact shadow tinted with the team color. No rings
-    // under everyone; only your player and the ball carrier get one.
-    const ring = new THREE.Sprite(new THREE.SpriteMaterial({ map: pipTexture(p.side === 'off'), color: team.color, depthTest: false, transparent: true, fog: false }));
-    ring.renderOrder = 9; ring.scale.set(0.42, 0.42, 1);
-    const blob = new THREE.Mesh(BLOB_GEO, new THREE.MeshBasicMaterial({ map: blobTexture(), color: '#0b120d', transparent: true, depthWrite: false, opacity: 0.85 }));
+    // The shadow where he stands (in his team's color while he has a ring: see markers).
+    const blob = new THREE.Mesh(BLOB_GEO, new THREE.MeshBasicMaterial({ map: blobTexture(), color: SHADE, transparent: true, depthWrite: false, opacity: 0.85 }));
     blob.rotation.x = -Math.PI / 2; blob.position.y = 0.02; blob.scale.setScalar(body.r * 1.5);
     const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: slotTexture(p.slot, team.color), depthTest: false, transparent: true, fog: false }));
     tag.renderOrder = 12; tag.visible = false; tag.scale.set(1.3, 0.55, 1);
-    // A thin team-colored ring on the turf: whole for the offense, broken into dashes for the
-    // defense, so the two sides read apart even when their Pokémon share colors.
-    const base = new THREE.Mesh(p.side === 'off' ? BASE_OFF_GEO : BASE_DEF_GEO, new THREE.MeshBasicMaterial({ color: team.color, transparent: true, opacity: 0.6, depthWrite: false, fog: false }));
+    // A team-colored ring on the turf: whole for the offense, broken into dashes for the
+    // defense, so the two sides read apart even when their Pokémon share colors. (In the club's
+    // own color, whatever the light is: toned down for the scene, red and blue both go to mud.)
+    const base = new THREE.Mesh(p.side === 'off' ? BASE_OFF_GEO : BASE_DEF_GEO, new THREE.MeshBasicMaterial({ color: team.color, transparent: true, depthWrite: false, fog: false, toneMapped: false }));
     base.rotation.x = -Math.PI / 2; base.position.y = 0.035; base.renderOrder = 2; base.visible = false;
-    this.scene.add(root, ring, blob, tag, base);
-    const a = { key, id: p.id, root, ring, blob, tag, base, tagText: p.slot, side: p.side, body, color: team.color, fig: null, ph: null, version: -1,
+    this.scene.add(root, blob, tag, base);
+    const a = { key, id: p.id, root, blob, tag, base, tagText: p.slot, side: p.side, body, color: team.color, fig: null, ph: null, version: -1,
       anim: null, yaw: p.side === 'off' ? Math.PI / 2 * this.dirOr(1) : -Math.PI / 2 * this.dirOr(1), yawInit: false, turn: 0,
       act: null, fallWant: 0, fallDir: null, flash: 0, flier: flies(p.id), seen: 0, pos: new THREE.Vector3() };
     a.anim = new Animator(null, (p.id * 0.618) % 1);
@@ -352,7 +360,7 @@ export class Stage {
     if (!a) return;
     this.dropFigure(a);
     if (a.next) { if (this.warming === a.next) this.warming = null; disposeModelFigure(a.next.fig); }
-    for (const o of [a.root, a.ring, a.blob, a.tag, a.base]) { this.scene.remove(o); o.material?.map?.dispose?.(); o.material?.dispose?.(); }
+    for (const o of [a.root, a.blob, a.tag, a.base]) { this.scene.remove(o); o.material?.map?.dispose?.(); o.material?.dispose?.(); }
     this.actors.delete(key);
   }
 
@@ -456,7 +464,7 @@ export class Stage {
   // for a later game.
   draw() {
     if (this.compiled && this.stadium.fresh) { this.stadium.fresh = false; this.compiled = null; this.shown = null; }
-    if (this.compiled) { this.renderer.render(this.scene, this.camera); this.pictures = (this.pictures ?? 0) + 1; return; }
+    if (this.compiled) { this.renderer.render(this.scene, this.camera); keepShaders(this.renderer); this.pictures = (this.pictures ?? 0) + 1; return; }
     if (this.compiled == null) { this.compiled = false; compileAhead(this.renderer, this.scene, this.camera).then(() => { this.compiled = true; }); }
   }
 
@@ -547,6 +555,8 @@ export class Stage {
   // ---------- events ----------
   readEvents(lp, t) {
     if (!reduceMotion) (this.turf ??= new Turf(this.renderer, this.scene, this.camera)).step(t);
+    // (What waits for a diving man to get there, see 'contact'.)
+    if (this.later?.length) for (const l of this.later.splice(0)) if (l.at <= t) l.run(); else this.later.push(l);
     while (this.evSeen < lp.events.length) {
       const e = lp.events[this.evSeen++];
       const a = this.actorOf(e.who), b = this.actorOf(e.other);
@@ -570,33 +580,49 @@ export class Stage {
             b.act = { kind: 'whiff', t0: t, dur: hard ? 1.0 : 0.8 };
             b.fallDir = this.localDir(b, a ? b.pos.x - a.pos.x : 1, a ? b.pos.z - a.pos.z : 0, hard ? 1 : -1);
             b.flash = hard ? 0.5 : 0.2;
-            if (hard) this.rig.shake = Math.max(this.rig.shake, 0.3);
-            sfx(hard ? 'bighit' : /jukes|spins/.test(e.text ?? '') ? 'juke' : 'hit');
+            const slipped = /jukes|spins/.test(e.text ?? '');
+            // The man who was run over or missed is not drawn inside the runner while the two of them
+            // pass: he goes by on the side he came from (see momentum()).
+            if (a) b.beat = { t0: t, by: a };
+            // The runner feels it as well, by how heavy the man was who bounced off him.
+            if (a && !slipped && !hard) { const kg = b.body.kg ?? 60, own = a.body.kg ?? 60; a.act = { kind: 'stagger', t0: t, dur: 0.42 + 0.2 * Math.min(1, kg / own), side: this.sideOf(a, e.other) }; }
+            if (hard) this.jolt(0.24, a, b);
+            sfx(hard ? 'bighit' : slipped ? 'juke' : 'hit');
             if (a) this.burst(a.pos.clone().lerp(b.pos, 0.5), hard ? '#ffd23f' : '#ffffff', hard ? 1.1 : 0.7);
           }
           break;
-        case 'contact':
+        case 'contact': {
           // The hit itself: the carrier is driven the way the tackler was moving into him.
-          if (b) { const dx = a ? b.pos.x - a.pos.x : 1, dz = a ? b.pos.z - a.pos.z : 0; b.fallDir = this.localDir(b, dx, dz, 1); b.flash = 0.35; }
-          // Both bodies take the hit, the lighter one more: a jolt back from the contact
-          // (the tackler braces and gives a little, the carrier is rocked off balance).
-          if (a && b) {
-            const ma = a.body.kg ?? 60, mb = b.body.kg ?? 60, share = ma / (ma + mb);
-            b.act = { kind: 'impact', t0: t, dur: 0.35, k: 0.5 + share };
-            a.act = { kind: 'impact', t0: t, dur: 0.3, k: 0.3 + (1 - share) * 0.9, brace: true };
-          }
-          if (a && b) this.burst(b.pos.clone().lerp(a.pos, 0.4), '#ffffff', 0.8);
-          this.rig.shake = Math.max(this.rig.shake, 0.12);
-          sfx('hit');
+          if (b) { const dx = a ? b.pos.x - a.pos.x : 1, dz = a ? b.pos.z - a.pos.z : 0; b.fallDir = this.localDir(b, dx, dz, 1); }
+          // (A diving man is counted as there from a yard off: what the hit does to anybody, to the ears
+          // and to the lens waits until he is.)
+          const T = lp.tackle;
+          this.hitLag = T?.dove && a && b ? clampN((Math.hypot(T.c.x - T.q.x, T.c.y - T.q.y) - T.c.r - T.q.r) / 5, 0, 0.22) : 0;
+          this.after(this.hitLag, t, (now) => {
+            if (b) b.flash = 0.35;
+            // Both bodies take the hit, the lighter one more: a jolt back from the contact
+            // (the tackler braces and gives a little, the carrier is rocked off balance).
+            if (a && b) {
+              const ma = a.body.kg ?? 60, mb = b.body.kg ?? 60, share = ma / (ma + mb);
+              b.act = { kind: 'impact', t0: now, dur: 0.35, k: 0.5 + share };
+              a.act = { kind: 'impact', t0: now, dur: 0.3, k: 0.3 + (1 - share) * 0.9, brace: true };
+              this.burst(b.pos.clone().lerp(a.pos, 0.4), '#ffffff', 0.8);
+            }
+            this.jolt(0.13, a, b);
+            sfx('hit');
+          });
           break;
+        }
         case 'bighit':
           // A tackler arriving with far more momentum than the carrier: a heavier jolt, the
           // crowd reacts. Follows the contact event of the same hit.
-          if (a && b) this.burst(b.pos.clone().lerp(a.pos, 0.4), '#ffd23f', 1.2);
-          if (b) b.flash = 0.55;
-          this.rig.shake = Math.max(this.rig.shake, 0.28);
-          this.stadium.cheer(0.45, e.who?.ti, e.who?.id);
-          sfx('bighit');
+          this.after(this.hitLag ?? 0, t, () => {
+            if (a && b) this.burst(b.pos.clone().lerp(a.pos, 0.4), '#ffd23f', 1.2);
+            if (b) b.flash = 0.55;
+            this.jolt(0.3, a, b);
+            this.stadium.cheer(0.45, e.who?.ti, e.who?.id);
+            sfx('bighit');
+          });
           break;
         case 'oob':
           // A throw out of bounds: the ball skips off the turf past the line.
@@ -621,7 +647,7 @@ export class Stage {
           this.dropFlag(a?.pos ?? this.ball.position);
           break;
         case 'incomplete': if (a) a.act = { kind: 'miss', t0: t, dur: 0.7 }; break;
-        case 'typefx': this.typeFx(a, b, e.fx, e.type); break;
+        case 'typefx': this.after(lp.tackle ? this.hitLag ?? 0 : 0, t, () => this.typeFx(a, b, e.fx, e.type)); break;
         case 'power':
           // A power changed the play: its name bursts over the player in his type colour.
           if (a && e.who?.power) {
@@ -640,6 +666,31 @@ export class Stage {
     }
   }
 
+  // Now, or a moment from now.
+  after(wait, t, run) { if (wait > 0.01) (this.later ??= []).push({ at: t + wait, run: () => run(t + wait) }); else run(t); }
+
+  // A blow the lens feels: how hard, and which way it goes across the picture (from a into b).
+  jolt(k, a, b) {
+    this.rig.shake = Math.max(this.rig.shake, k);
+    if (!a || !b) return;
+    const g = this.rig.groundAxes(), dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, l = Math.hypot(dx, dz) || 1;
+    this.rig.blow = { x: (dx * g.right.x + dz * g.right.z) / l, y: (dx * g.up.x + dz * g.up.z) / l, k, t: 0 };
+  }
+
+  // The two lines meet: a crunch of pads, a shudder in the lens and, for the heaviest pair or two,
+  // turf thrown up between them. (Bodies this heavy at this speed; five blocks at once are one crunch.)
+  clash(lp, a, b, t) {
+    const va = a.was ?? _o, vb = b.was ?? _o, dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, l = Math.hypot(dx, dz) || 1;
+    const c = ((va.x - vb.x) * dx + (va.z - vb.z) * dz) / l, kg = (a.body.kg ?? 60) + (b.body.kg ?? 60);
+    // (How hard each of them is stopped, for his pose: the lighter one more.)
+    const hard = clampN((c - 1.5) / 5, 0, 1.2);
+    a.pop = hard * (0.45 + (1.1 * (b.body.kg ?? 60)) / kg); b.pop = hard * (0.45 + (1.1 * (a.body.kg ?? 60)) / kg);
+    if (c < 2.5) return;
+    if (t - (this.padsAt ?? -1) > 0.045) { this.padsAt = t; sfx('pads', clampN((c / 7) * (0.45 + kg / 700), 0.3, 1.3)); }
+    this.rig.shake = Math.max(this.rig.shake, clampN((c * kg) / 45000, 0, 0.1));
+    if (c > 4 && kg > 160 && (this.crunch ?? 0) < 2 && !reduceMotion) { this.crunch = (this.crunch ?? 0) + 1; this.turf?.land(a.pos.clone().lerp(b.pos, 0.5), kg * 0.35, 0, 0); }
+  }
+
   // A world direction as the [x, z] components in an actor's own frame.
   localDir(a, wx, wz, sign) {
     const l = Math.hypot(wx, wz) || 1;
@@ -652,26 +703,30 @@ export class Stage {
   // alpha: how far the game loop is between the last two fixed simulation steps (0..1). Every
   // body and the ball are drawn at that point between their previous and current positions,
   // so motion is smooth at any frame rate without the renderer inventing any of it.
-  frame(now = performance.now(), alpha = 1) {
+  // ran: how many seconds of the play have gone by since the last picture, where that is not as many as
+  // on the clock: a replay at half speed, a film that stands still or was wound on. The bodies, the ball
+  // and what flies up round them go by the play (their legs would run on under a man in slow motion);
+  // the lens, the stands and the weather go by the clock.
+  frame(now = performance.now(), alpha = 1, ran = null) {
     this.alpha = clampN(alpha, 0, 1);
     const dtRaw = (now - this.last) / 1000;
     // Animation keeps real time down to 10 frames a second, like the simulation does, so legs
     // and clips never fall behind the bodies they belong to on a slow device.
-    const dt = Math.min(0.1, dtRaw);
+    const dt = Math.min(0.1, dtRaw), go = Math.min(0.8, ran ?? dt);
     this.last = now;
     this.autoScale(dtRaw);
     // (Time spent in another tab is not time a model has taken.)
     if (dtRaw > 1) for (const a of this.actors.values()) if (a.asked != null) a.asked += dtRaw * 1000;
-    const t = now / 1000;
+    const t = this.clock = (this.clock ?? now / 1000) + go;
     const lp = this.lp;
-    this.updateFx(t, dt);
+    this.updateFx(t, go);
     tickAudio(dt);
     if (lp) {
       // (A replay runs on a copy of the game as it was before the play: the boards stay with the real one.)
       const again = lp.preview && lp.phase !== 'pre' && !lp.after?.final, g = again ? this.game ?? lp.g : (this.game = lp.g);
       this.stadium.watch(lp, this.los, this.dir, this.ball.position, g); this.stadium.setBoard(g, now, lp.preview ? 0 : clockRun(lp));
     }
-    if (!lp) { this.kickRing.visible = false; this.stadium.update(t, dt, this.rig.look); this.chains(); if (this.blimp) this.blimpShot(now); this.draw(); return; }
+    if (!lp) { this.target.visible = false; this.stadium.update(now / 1000, dt, this.rig.look); this.chains(); if (this.blimp) this.blimpShot(now); this.draw(); return; }
     const pre = lp.phase === 'pre';
     // (Whatever happens, nobody plays football from inside a ball.)
     if (this.sealed && (!pre || now - this.sealed > 20000)) this.unseal();
@@ -710,6 +765,12 @@ export class Stage {
       if (beat !== was) bark(beat === 0 ? 'set' : beat % 3 === 1 ? 'blue' : 'hut', 0.8);
     }
     let held = null;
+    // (Blocks that began with this step, before anybody is drawn in one.)
+    if (lp.phase === 'live') for (const p of lp.players) {
+      if (p.side !== 'off' || !p.eng) continue;
+      const a = this.actorOf(p), b = this.actorOf(p.eng);
+      if (a && b && a.engWith !== p.eng) { this.clash(lp, a, b, t); a.engWith = p.eng; b.engWith = p; a.engAt = b.engAt = lp.t; }
+    }
     const obstacles = this.obstacles ?? (this.obstacles = []);
     obstacles.length = 0;
     for (const p of lp.players) {
@@ -718,32 +779,48 @@ export class Stage {
       this.syncFigure(a);
       const k = this.alpha;
       this.world((p.px ?? p.x) + (p.x - (p.px ?? p.x)) * k, (p.py ?? p.y) + (p.y - (p.py ?? p.y)) * k, 0, a.pos);
+      this.momentum(lp, p, a, go, t);
+      (a.was ??= { x: 0, z: 0 }).x = p.vx * this.dir; a.was.z = p.vy * this.dir;
       // Facing comes from the simulation (which turns each player at its own rate); the
       // renderer only interpolates it.
       const hero = this.heroNow && a.faceTo != null && p === this.hero.p;
       const want = hero ? a.faceTo : Math.atan2(p.fx * this.dir, p.fy * this.dir);
-      if (!a.yawInit || reduceMotion) { a.yaw = want; a.yawInit = true; }
+      // (Put down somewhere else, for a new play, he faces the way he is to face.)
+      if (!a.yawInit || reduceMotion || Math.abs(a.pos.x - a.seenX) + Math.abs(a.pos.z - a.seenZ) > 2) { a.yaw = want; a.yawInit = true; }
+      a.seenX = a.pos.x; a.seenZ = a.pos.z;
       const d = angDiff(a.yaw, want);
-      const step = d * (1 - Math.exp(-dt * (hero ? 7 : 30)));
+      // Between plays he comes about at the pace a body of his size turns, head first and his feet stepping
+      // round under him (Animator.shuffle), instead of all of him at once like a figure on a turntable.
+      const brisk = lp.phase === 'live' || hero || Math.hypot(p.vx, p.vy) > 0.6;
+      a.brisk = brisk ? 1 : Math.max(0, (a.brisk ?? 1) - go * 5);
+      const most = (a.brisk > 0.99 ? 99 : (a.fig?.template.height > 1.8 ? 2.7 : 3.8) + a.brisk * 9) * go;
+      const step = clampN(d * (1 - Math.exp(-go * (hero ? 7 : 6 + 24 * a.brisk))), -most, most);
       a.yaw += step;
-      a.turn = a.turn * 0.8 + (dt > 0 ? step / dt : 0) * 0.2;
+      a.turn = a.turn * 0.8 + (go > 0 ? step / go : 0) * 0.2;
       const s = this.situation(lp, p, a, t, crossed);
       // (Hit in the air, he is on the turf at once for the simulation: he is drawn falling to it.)
-      a.drop = p.jump != null ? 0 : (a.drop ?? 0) + 12 * dt;
-      s.jumpZ = a.up = Math.max(s.jumpZ, (a.up ?? 0) - a.drop * dt);
+      a.drop = p.jump != null ? 0 : (a.drop ?? 0) + 12 * go;
+      s.jumpZ = a.up = Math.max(s.jumpZ, (a.up ?? 0) - a.drop * go);
       const T = a.fig?.template;
       s.height = T?.height ?? a.body.height;
       s.shortLegs = T?.rig ? T.rig.legTop / T.px < 0.22 : false;
-      if (a.fig) a.anim.update(dt, s);
       if (a.fig?.model) {
         // Where the ball is, relative to where the body faces: the head turns to follow it.
         const bp = this.ball.position;
         s.look = lp.ball.state === 'held' && lp.ball.holder === p ? 0 : angDiff(a.yaw, Math.atan2(bp.x - a.pos.x, bp.z - a.pos.z));
-        this.modelClip(a, s, dt);
+        // (Coming about, he looks where he is turning to.)
+        if (a.brisk < 0.5 && Math.abs(d) > 0.3) s.look = clampN(d, -1.1, 1.1);
+      }
+      // (Held, he stands as he is, unless he has only now arrived and has no pose yet. Wound on, he gets
+      // to the pose of that moment in a few steps at once.)
+      const on = a.posed === a.fig ? go : Math.max(go, 0.4);
+      if (a.fig && on > 0) {
+        a.posed = a.fig;
+        for (let n = Math.ceil(on / 0.2), i = 0; i < n; i++) { a.anim.update(on / n, s); if (a.fig.model) this.modelClip(a, s, on / n); }
       }
       // Sprinting (the player you control, or the ball carrier): turf kicked up behind.
       if (s.sprint && a.anim.moving && (p === lp.control || p === lp.p2?.control || p === lp.carrier) && lp.phase === 'live') {
-        a.dustT = (a.dustT ?? 0) - dt;
+        a.dustT = (a.dustT ?? 0) - go;
         if (a.dustT <= 0) { a.dustT = 0.07; this.dust(a.pos, p.vx * this.dir, p.vy * this.dir); }
       }
       a.root.position.copy(a.pos);
@@ -755,14 +832,10 @@ export class Stage {
       a.root.rotation.y = a.yaw + (a.fig ? a.anim.yawOffset : 0);
       if (a.ph) a.ph.rotation.z = reduceMotion ? 0 : rock(t, a.id);
       // Flash on contact: a quick white glow.
-      a.flash = Math.max(0, a.flash - dt * 2);
+      a.flash = Math.max(0, a.flash - go * 2);
       if (a.fig && !a.fig.model) { const m = a.fig.mesh.material; m.emissive.setScalar(a.flash * 0.6); }
-      // Team pip over the head, contact shadow on the turf, position tag in debug view.
       const lift = a.fig ? a.anim.lift : 0;
       const top = (a.fig?.template.height ?? a.body.height) * fit + Math.max(0, lift);
-      a.ring.position.set(a.pos.x, top + 0.45, a.pos.z);
-      const ps = clampN(this.camera.position.distanceTo(a.ring.position) * 0.011, 0.26, 0.6);
-      a.ring.scale.set(ps, ps, 1);
       // Position labels: in the tactical view (where they read like a coaching diagram) and
       // in the debug view, named by what the formation has the player doing.
       const tactical = this.rig.mode === 'tactical';
@@ -774,37 +847,30 @@ export class Stage {
         const ts = clampN(this.camera.position.distanceTo(a.tag.position) * (tactical ? 0.022 : 0.013), 0.32, tactical ? 1.6 : 0.8);
         a.tag.scale.set(ts * 2.3, ts, 1);
       }
-      // Team rings on the turf: before the snap, in the tactical view, or always if chosen.
-      a.base.visible = !!a.fig && (pre || tactical || this.showPips) && !(lp.phase === 'dead' && a.fallWant) && lp.control !== p && lp.p2?.control !== p;
-      if (a.base.visible) {
-        // Its size on screen is capped: a disc on the turf right under the lens (the safety
-        // nearest a camera behind the defense) would otherwise fill the bottom of the frame.
-        a.base.position.set(a.pos.x, 0.035, a.pos.z);
-        const cd = this.camera.position.distanceTo(a.base.position);
-        a.base.scale.setScalar(Math.min(a.body.r * 1.55, cd * 0.05));
-        a.base.material.opacity = (pre ? 0.6 : 0.4) * clampN((cd - 3) / 5, 0, 1);
-      }
       a.blob.position.set(a.pos.x, 0.02, a.pos.z);
       const sh = 1 / (1 + lift * 0.9);
       a.blob.scale.setScalar(a.body.r * 1.6 * (0.7 + sh * 0.3));
       a.blob.material.opacity = 0.85 * sh;
-      a.ring.visible = false;
       if (lp.ball.state === 'held' && lp.ball.holder === p) held = a;
       obstacles.push({ x: a.pos.x, z: a.pos.z, r: a.body.r, h: s.height + lift });
     }
-    this.placeBall(lp, held, t, dt);
+    this.placeBall(lp, held, t, go);
     this.debugOverlay(lp);
     // Camera: a wider lens while the player you control sprints.
     const kickWant = lp.phase === 'live' && lp.control?.sprinting ? 1 : 0;
     this.rig.kick = (this.rig.kick ?? 0) + (kickWant - (this.rig.kick ?? 0)) * (1 - Math.exp(-dt * 4));
     const fr = this.framing(lp);
-    fr.inset = Math.min(0.45, this.inset / Math.max(1, this.el.clientHeight));
+    fr.inset = Math.min(0.52, this.inset / Math.max(1, this.el.clientHeight));
+    fr.floor = Math.min(0.35, (this.floorWant ?? 0) / Math.max(1, this.el.clientHeight));
     fr.calm = reduceMotion;
     const cut = this.snapNext;
     this.rig.update(dt, fr, this.camera.aspect, obstacles, cut);
     this.snapNext = false;
     this.applyInset(reduceMotion ? 1 : 1 - Math.exp(-dt * 6));
+    this.camera.updateMatrixWorld();
+    this.updateFx(now / 1000, dt, true);
     // (After the camera: a cut to a staged shot takes them with it, and they are sized for this lens.)
+    this.gainLine(now);
     this.markers(lp, now, dt);
     this.edgeMarks(lp, dt);
     if (this.blimp) this.blimpShot(now);
@@ -812,12 +878,15 @@ export class Stage {
     // (Kicked at, they are what the picture is about: a short one sends the ball far on past them.)
     const goal = !!lp.kick && !lp.kick.ko && !lp.kick.punt;
     this.stadium.fadePosts(this.camera.position, this.rig.look, cut ? 1 : dt, goal ? this.camera.position : this.ball.position, goal);
+    if (!this.blimp) this.stadium.openRoof(this.camera.position, cut ? 1 : dt, this.rig.mode === 'tactical' && !this.heroNow);
     this.stadium.follow(this.rig.look.x, this.rig.look.z * 0.5);
-    this.stadium.update(t, dt, this.rig.look);
+    this.stadium.update(now / 1000, dt, this.rig.look);
     this.chains();
     this.prevPhase = lp.phase;
     const away = this.clearLens(fr, cut);
     for (const a of away) a.root.visible = a.blob.visible = false;
+    // (And the ball goes with the man who has it: by itself it hung in the air where his hand was.)
+    this.ball.visible = !away.has(held) || !!this.spike;
     this.draw();
     for (const a of away) a.root.visible = a.blob.visible = true;
   }
@@ -826,7 +895,7 @@ export class Stage {
   // over the stadium and whatever is around it, then a cut back to the game camera.
   establish(secs = 5) {
     if (!this.blimp) this.blimpFog = [this.scene.fog.near, this.scene.fog.far];
-    this.blimp = { t0: performance.now(), secs }; this.stadium.reserves.quiet = true;
+    this.blimp = { t0: performance.now(), secs }; this.stadium.reserves.quiet = true; this.stadium.openRoof();
     // From up there the haze is thinner: the far hills and the water show.
     this.scene.fog.near = this.blimpFog[0] * 2.2; this.scene.fog.far = this.blimpFog[1] * 2.2;
   }
@@ -855,8 +924,10 @@ export class Stage {
     const s = { speed: Math.hypot(p.vx, p.vy), top: p.top, mode: lp.phase, turn: a.turn, set: true, act: p.act, still: reduceMotion };
     // How fast he goes the way he faces: speeding up and braking show in his whole body.
     s.vf = p.vx * p.fx + p.vy * p.fy; s.vs = p.vx * p.fy - p.vy * p.fx;
+    if (s.speed > 0.5) s.course = Math.atan2(p.vx * this.dir, p.vy * this.dir);
     // The play's clock stops at the whistle; what was under way then (a follow-through) runs on.
     const now = lp.t + (lp.phase === 'dead' ? lp.tDead ?? 0 : 0);
+    s.time = lp.phase === 'pre' ? lp.setT : now;
     if (lp.phase === 'pre') {
       s.set = p.act === 'READY';
       s.stance = STANCE[p.slot] ?? 'skill';
@@ -866,14 +937,30 @@ export class Stage {
       s.lookSide = Math.sign(p.y || (p.slot === 'C' ? 0 : 1));
     }
     s.engaged = !!p.eng && lp.phase === 'live';
+    if (!s.engaged) a.engWith = null;
+    else {
+      // The two of them wrestle on one clock: one drives and the other gives, and a moment later it is
+      // the other way round. (pop: the first clash of the block, over in a tenth of a second or two.)
+      if (a.engWith !== p.eng) { a.engWith = p.eng; a.engAt = lp.t; a.pop = 0.6; }
+      s.jam = jamOf(lp, p) * (p.side === 'off' ? 1 : -1); s.twist = jamOf(lp, p, 0.53, 1.9);
+      const e = Math.max(0, lp.t - a.engAt); s.pop = (a.pop ?? 0.6) * (e / 0.05) * Math.exp(1 - e / 0.05) * 0.75 + (a.pop ?? 0.6) * Math.exp(-e * 7) * 0.4;
+    }
     if (p.eng) {
       const o = this.actorOf(p.eng); s.pushSide = o ? Math.sign(this.lateralOf(a, o.pos)) : 0;
       // Losing the block: the pair is drifting back the way he faces from, so he leans back.
       s.pushBack = (p.vx * p.fx + p.vy * p.fy) < -0.25;
       s.shed = p.contact === 'SHEDDING';
       const S = p.shed ?? p.eng.shed;
-      if (S) { s.shedMove = S.move; s.shedU = clampN(S.t / 0.24, 0, 1); s.shedder = !!p.shed; }
+      if (S) {
+        s.shedMove = S.move; s.shedU = clampN(S.t / 0.24, 0, 1); s.shedder = !!p.shed;
+        // (He goes by on one side of his man: to the right of the one is to the left of the other.)
+        // (Known by the moment it began: online every packet brings the same move as a new object.)
+        const t0 = lp.t - S.t;
+        if (!a.free || a.free.lp !== lp || Math.abs(a.free.t0 - t0) > 0.1) a.free = { lp, t0, move: p.shed ? S.move : 'beaten', side: (p.shed ? 1 : -1) * (this.lateralOf(a, _v.set(a.pos.x + this.dir * S.sx, 0, a.pos.z + this.dir * S.sy)) > 0 ? -1 : 1) };
+      }
     }
+    // Getting off a block runs on past the moment they come apart.
+    if (a.free) { const u = (lp.t - a.free.t0) / 0.5; if (a.free.lp !== lp || u >= 1 || u < 0 || lp.phase !== 'live') a.free = null; else { s.freeU = u; s.freeMove = a.free.move; s.freeSide = a.free.side; } }
     const holding = lp.ball.state === 'held' && lp.ball.holder === p && lp.phase !== 'pre';
     s.carrier = holding;
     s.qbHold = holding && p.slot === 'QB' && p.side === 'off' && lp.kind === 'pass' && !lp.carrierSet && lp.t > 0.25;
@@ -905,13 +992,17 @@ export class Stage {
         case 'secure': s.carrier = true; s.reach = Math.max(0, 1 - u * 2); break;
         case 'miss': s.stun = Math.sin(u * Math.PI) * 0.6; break;
         case 'impact': s.hit = Math.sin(Math.min(1, u * 2.5) * Math.PI * 0.5) * (1 - u) * A.k; s.brace = !!A.brace; break;
+        // (sideOf: 1 when the man who hit him is on his left, who is then rocked to his right.)
+        case 'stagger': if (!(p.juke > 0 || p.spin > 0 || p.truck > 0)) { s.staggerU = u; s.staggerSide = A.side; } break;
         default: break;
       }
     }
     if (p.act === 'STUMBLE' || (A?.kind === 'whiff' && p.stun > 0)) {
-      const u = 1 - clampN(p.stun / 0.9, 0, 1), k = u < 0.3 ? u / 0.3 : u < 0.65 ? 1 : 1 - (u - 0.65) / 0.35;
+      // (By as long as he is out of it for: one who was only brushed off reels for half a second.)
+      a.stun0 = Math.max(p.stun, a.stunLp === lp ? a.stun0 ?? 0 : 0); a.stunLp = lp;
+      const u = 1 - clampN(p.stun / Math.max(0.3, a.stun0), 0, 1), k = u < 0.25 ? u / 0.25 : u < 0.65 ? 1 : 1 - (u - 0.65) / 0.35;
       s.fall = k * (p.stunFall ? 1 : 0.42); s.fallDir = a.fallDir;
-    }
+    } else if (!(p.stun > 0)) a.stun0 = 0;
     // Off his feet and back on them, all on the simulation's own clock: how far over he is
     // (p.fallU, then p.downed and the time since he hit the turf), which way his head goes (p.lie,
     // settled at contact so the pair comes down side by side and not in one heap), and how far up
@@ -925,16 +1016,24 @@ export class Stage {
       let L = p.lie;
       if (!L && T) { const o = T.c === p ? T.q : T.c, k = T.c === p ? 1 : -1, l = Math.hypot(p.x - o.x, p.y - o.y) || 1; L = { x: (k * (p.x - o.x)) / l, y: (k * (p.y - o.y)) / l, a: 1.42 }; }
       L ??= { x: p.fx, y: p.fy, a: 1.42 };
-      // Stood up by the hit first, then over faster and faster, flat a moment before the whistle.
-      const over = fu >= 1 ? 1 : fu < 0.18 ? 0 : Math.min(1, ((fu - 0.18) / 0.74) ** 1.9);
-      s.fall = over; s.fallA = L.a ?? 1.42; s.fallSim = true; s.fallDir = this.localDir(a, L.x * this.dir, L.y * this.dir, 1);
       s.rise = up ? 1 - clampN(p.recover / 0.9, 0, 1) : null;
       s.flatT = p.flatT ?? (down ? 9 : 0); s.impact = T ? clampN((T.impact ?? 4) / 9, 0.3, 1) : 0.4;
+      // The hit starts him over, the harder the faster, and his weight does the rest: flat a moment
+      // before the whistle.
+      const lag = inT ? this.hitLag ?? 0 : 0, off = lag / Math.max(0.3, T?.T ?? 0.5);
+      const x = clampN((fu - off) / (0.94 - off), 0, 1), push = inT ? 0.08 + 0.42 * s.impact : 0.1, over = fu >= 1 ? 1 : push * x + (1 - push) * x ** 2.2;
+      // (A man who dived for him comes down once, on his front, and stays there.)
+      if (T && T.q === p && T.dove) a.dived = lp;
+      const front = a.dived === lp;
+      s.fall = over; s.fallA = L.a ?? 1.42; s.fallSim = true; s.fallDir = front ? [0, 1] : this.localDir(a, L.x * this.dir, L.y * this.dir, 1);
+      if (inT) s.hitT = Math.max(0, now - T.t0 - lag);
       a.fallWant = over;
       if (T && T.q === p) {
         // The tackler: arms round him and driving, down after him, and still holding on.
         s.wrap = Math.max(s.wrap ?? 0, 1 - over); s.grab = 1; s.pounce = true; s.leap = down || up ? 0 : 1;
-        if (T.dove && !down && !up) s.dive = Math.min(1, (lp.t - T.t0) / 0.2) * (1 - over);
+        // (Laid out until he is down for good: let go of at the whistle, a dive cut short by it came up
+        // off the turf again before it was finished.)
+        if (T.dove && !up && (!down || now - T.t0 < T.T + 0.35)) s.dive = Math.min(1, (now - T.t0) / 0.2);
       }
       s.carrier = s.carrier && !(up && p.recover < 0.2);
     }
@@ -942,7 +1041,7 @@ export class Stage {
     if (p.dive != null && p.dive > -0.6 && !inT) s.dive = clampN((0.3 - p.dive) / 0.5, 0, 1) * (p.dive > -0.3 ? 1 : (p.dive + 0.6) / 0.3);
     // Reaching for a pass that is about to arrive (the target, and a defender playing it).
     const F = lp.thrown;
-    if (p.act === 'REACH' && F) { const left = F.t0 + F.T - lp.t; s.reach = clampN(1 - left / 0.5, 0, 1); s.reachHigh = lp.ball.z > p.h * 0.9 ? 0.35 : 0; }
+    if (p.act === 'REACH' && F) { const left = F.t0 + F.T - lp.t; s.reach = clampN(1 - left / 0.5, 0, 1); s.reachHigh = lp.ball.z > p.h * 0.9 ? 0.35 : 0; s.ballAt = this.meets(lp, p, a, F); }
     // The kick, on a clock that starts three tenths of a second before the foot meets the ball: the
     // plant and the backswing come first (gait of the run up, distance to the tee, or the time the
     // simulation kicks at, K.due).
@@ -959,10 +1058,13 @@ export class Stage {
       s.mesh = clampN((1.7 - (Math.hypot(back.x - Q.x, back.y - Q.y) - back.r - Q.r)) / 0.9, 0, 1); s.give = p === Q; s.meshSide = this.sideOf(a, s.give ? back : Q);
     }
     if (p.slot === 'C' && p.side === 'off' && lp.phase === 'live' && lp.t < 0.34) s.snapU = lp.t / 0.34;
-    if (KK && !KK.punt && p === lp.holder && lp.phase === 'live' && !lp.carrierSet && (KK.kickedAt == null || lp.t - KK.kickedAt < 0.6)) { if (KK.stage === 'snap') s.reach = 0.4; else s.kneel = 1; }
+    if (KK && !KK.punt && p === lp.holder && lp.phase === 'live' && !lp.carrierSet && (KK.kickedAt == null || lp.t - KK.kickedAt < 0.6)) { if (KK.stage === 'snap') { s.reach = 0.4; s.ballAt = LOW_SNAP; } else s.kneel = 1; }
     // Going up for the ball: lifted off the ground on the jump's arc, arms up.
-    s.jumpZ = p.jump != null ? 4 * clampN(p.jump / p.jumpT, 0, 1) * (1 - clampN(p.jump / p.jumpT, 0, 1)) * p.jumpH : 0;
-    if (p.act === 'JUMP') { s.reach = Math.max(s.reach ?? 0, clampN(p.jump / (p.jumpT * 0.4), 0, 1)); s.reachHigh = 0; }
+    // (As high as the ball asks: he leaped clean over one that came in at his chest, and it met his knees.)
+    if (p.jump == null) a.leap = null;
+    else a.leap ??= F && lp.ball.state === 'air' && F.zc != null ? clampN((F.zc - this.shoulder(a) - 0.12 * this.shoulder(a)) / Math.max(0.1, p.jumpH), 0.32, 1) : 0.8;
+    s.jumpZ = this.leapAt(p, a, 0);
+    if (p.act === 'JUMP') { s.reach = Math.max(s.reach ?? 0, clampN(p.jump / (p.jumpT * 0.4), 0, 1)); s.reachHigh = 0; if (F && lp.ball.state === 'air' && F.t0 + F.T - lp.t < 0.5) s.ballAt = this.meets(lp, p, a, F); }
     if (p.act === 'CATCH') s.reach = Math.max(s.reach ?? 0, 1 - (lp.t - (p.caughtAt ?? lp.t)) / 0.4);
     // (Which way a juke goes is known a step after it starts.)
     if (p.juke > 0) { s.juke = Math.sin(clampN(p.juke / 0.35, 0, 1) * Math.PI) * (p.jukeSide ?? 1); if (p.jukeSide || a.anim.mv.juke) { s.jukeU = 1 - p.juke / 0.35; s.jukeSide = p.jukeSide ?? 1; } }
@@ -984,6 +1086,108 @@ export class Stage {
     return s;
   }
 
+  // Where a pass will be as it comes within reach of him, from where he will be himself by then: across
+  // him (to his left), over his shoulders and ahead of him, in yards. That is where his hands go.
+  meets(lp, p, a, F) {
+    const o = a.meet ??= { F: null, x: 0, y: 0, z: 0 }, e = lp.t - F.t0, at = F.T - 0.045;
+    if (o.F === F && e > at) return o;
+    const q = flightAt(F, Math.max(e, at)), d = Math.max(0, at - e), c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+    this.world(q.x - p.vx * d, q.y - p.vy * d, q.z, _v);
+    const dx = _v.x - a.pos.x, dz = _v.z - a.pos.z;
+    o.F = F; o.x = dx * c - dz * s; o.z = dx * s + dz * c; o.y = _v.y - this.shoulder(a) - this.leapAt(p, a, d);
+    return o;
+  }
+  // How high he is off the ground `d` seconds from now, in a leap for the ball.
+  leapAt(p, a, d) { if (p.jump == null) return 0; const u = clampN((p.jump + d) / p.jumpT, 0, 1); return 4 * u * (1 - u) * p.jumpH * (a.leap ?? 1); }
+  // How high his shoulders are, in yards.
+  shoulder(a) {
+    const f = a.fig, T = f?.template;
+    if (!T) return a.body.height * 0.75;
+    if (f.shoulder === undefined) { const up = f.rig?.bones.find((b) => b.upper); f.shoulder = up ? clampN((up.y + T.offset.y) * T.scale, T.height * 0.4, T.height) : T.height * 0.75; }
+    return f.shoulder;
+  }
+
+  // Between his two hands, just beyond the wrists, where a ball is caught; in the one it comes to, for
+  // arms that do not meet in front of him (settled once a catch: on a bird it went from wing to wing).
+  // False for a body with no hands to catch it in.
+  inHands(a, out, ball, t) {
+    const R = a?.fig?.rig, H = R && !R.quad ? R.hands : null;
+    if (!H?.L || !H?.R) return false;
+    bodyNow(a.fig);
+    H.L.getWorldPosition(out); H.R.getWorldPosition(_h);
+    const T = a.fig.template;
+    const one = a.one ??= { t: -9, right: true }, wide = Math.max(0.8, T.height * 0.5);
+    if (Math.abs(t - one.t) > 0.4) one.right = _h.distanceTo(ball) < out.distanceTo(ball) + 0.4;
+    one.t = t;
+    const apart = clampN(out.distanceTo(_h) / wide * 4 - 3.5, 0, 1);
+    if (one.right) out.lerp(_h, 0.5 + apart * 0.5); else out.lerp(_h, 0.5 - apart * 0.5);
+    // (Past the wrists, the way the arms go.)
+    _h.set(out.x - a.pos.x, out.y - T.height * 0.75, out.z - a.pos.z).normalize();
+    out.addScaledVector(_h, 0.1);
+    return true;
+  }
+
+  // What is left of the weight of a hit. The simulation has a tackled pair stopped by the time they are
+  // on the turf; they are drawn carried on through the fall, the way they were going, and sliding to a
+  // stop on the grass, the two of them together. It comes out again, unseen, as each gets up and walks
+  // off. (And two men locked in a block rock to and fro on one clock, see situation().)
+  momentum(lp, p, a, dt, t) {
+    const T = lp.tackle, o = a.off ?? (a.off = { x: 0, z: 0, t: 0 }), back = lp.t < o.t - 0.05;
+    o.t = lp.t;
+    if (back) o.x = o.z = 0;
+    if (T && (T.c === p || T.q === p) && !(p.recover > 0) && (lp.phase === 'live' || p.downed || p.fallU != null)) {
+      const on = Math.min(lp.t - T.t0, T.T), e = lp.t - T.t0 + (lp.phase === 'dead' ? lp.tDead ?? 0 : 0);
+      let S = this.shove;
+      if (S?.T !== T) {
+        const f = Math.exp(on * (T.big ? 7.4 : 5.15)), vx = T.vx * f, vy = T.vy * f, v = Math.hypot(vx, vy) || 1;
+        let far = Math.min(0.85, v * (T.big ? 0.075 : 0.1));
+        // (Never over a goal line he was stopped short of.)
+        const ux = vx / v, line = ux > 0 ? lp.goalX : lp.ownGoalX, room = line == null ? 9 : Math.abs(line - T.c.x) - T.c.r - 0.5;
+        if (Math.abs(ux) > 0.05) far = Math.min(far, Math.max(0, room / Math.abs(ux)));
+        S = this.shove = { T, x: ux * far, y: (vy / v) * far };
+      }
+      const u = clampN((e - 0.05) / (T.T + 0.27), 0, 1), h = u * u * (3 - 2 * u) * (reduceMotion ? 0.5 : 1);
+      o.x = this.dir * S.x * h; o.z = this.dir * S.y * h;
+      // On the hardest hits the two of them hang where they met for a twentieth of a second, and then
+      // everything goes at once: the eye takes the blow in.
+      const at = e - (this.hitLag ?? 0);
+      if ((T.big || T.sack) && !reduceMotion && at > -0.02 && at < 0.3) {
+        // (The same tackle, by the moment they met: online every packet brings it as a new object, and they never hung.)
+        if (!a.met || a.met.lp !== lp || a.met.t0 !== T.t0) a.met = { lp, t0: T.t0, x: a.pos.x, z: a.pos.z };
+        const g = at < 0.05 ? 1 : Math.exp(-(at - 0.05) * 26);
+        o.x += (a.met.x - a.pos.x) * g; o.z += (a.met.z - a.pos.z) * g;
+      }
+      // (The turf comes up where they skid.)
+      if (e > T.T && u < 0.95 && Math.hypot(S.x, S.y) > 0.3 && !reduceMotion) { a.dustT = (a.dustT ?? 0) - dt; if (a.dustT <= 0) { a.dustT = 0.06; this.dust(a.pos, this.dir * S.x, this.dir * S.y, 4); } }
+    } else if (p.eng && lp.phase === 'live' && !p.shed) {
+      // (And each stands off the other by as much as their real bodies are longer than the circles the
+      // simulation gives them: nose to nose, not one inside the other.)
+      const s = p.side === 'off' ? 1 : -1, dx = p.eng.x - p.x, dy = p.eng.y - p.y, l = Math.hypot(dx, dy) || 1, b = this.actorOf(p.eng);
+      const front = (q, r) => Math.min(1.9, reduceMotion ? 0 : (q?.body.foot?.front ?? r) * 0.8), room = clampN((front(a, p.r) * (p.fit ?? 1) + front(b, p.eng.r) * (p.eng.fit ?? 1) - l) / 2, 0, 0.6);
+      const m = jamOf(lp, p) * 0.16 * (reduceMotion ? 0.3 : 1) * s - room, g = 1 - Math.exp(-dt * 9);
+      o.x += ((this.dir * dx * m) / l - o.x) * g; o.z += ((this.dir * dy * m) / l - o.z) * g;
+    } else {
+      // A man just run over or missed: out to the side of the runner for as long as the two of them are
+      // as far along as each other, by as much as they are wide.
+      let wx = 0, wz = 0, on = 0;
+      const B = a.beat;
+      if (B && (t - B.t0 > 1.1 || lp.phase !== 'live')) a.beat = null;
+      else if (B && lp.carrier && this.actorOf(lp.carrier) === B.by) {
+        const C = lp.carrier, v = Math.hypot(C.vx, C.vy), ux = v > 0.5 ? (C.vx / v) * this.dir : B.ux ?? this.dir, uz = v > 0.5 ? (C.vy / v) * this.dir : B.uz ?? 0;
+        B.ux = ux; B.uz = uz;
+        const half = (q) => Math.max(q.body.r, (q.fig?.template.width ?? 0) * 0.42), long = (q) => Math.max(q.body.r, (q.fig?.template.depth ?? 0) * 0.42);
+        const dx = a.pos.x - B.by.pos.x, dz = a.pos.z - B.by.pos.z, along = Math.abs(dx * ux + dz * uz), across = dz * ux - dx * uz, len = long(a) + long(B.by) + 0.3;
+        if (B.way == null) B.way = Math.sign(across) || (this.seedOf(p) < 0.5 ? 1 : -1);
+        const need = clampN(half(a) + half(B.by) - across * B.way, 0, 0.9);
+        if (along < len) { on = 1; wx = -uz * B.way * need; wz = ux * B.way * need; }
+      }
+      const g = Math.exp(-dt * (on ? 14 : Math.hypot(p.vx, p.vy) > 0.8 ? 2.6 : 0.8));
+      o.x = wx + (o.x - wx) * g; o.z = wz + (o.z - wz) * g;
+    }
+    a.pos.x += o.x; a.pos.z += o.z;
+  }
+
+  seedOf(p) { const x = Math.sin((p.id ?? 1) * 12.9898) * 43758.5453; return x - Math.floor(x); }
   // Which side of him another player is on: 1 to his left, -1 to his right.
   sideOf(a, q) { const o = this.actorOf(q); return o ? Math.sign(this.lateralOf(a, o.pos)) || 1 : 1; }
   lateralOf(a, pt) { const c = Math.cos(a.yaw), s = Math.sin(a.yaw); return (pt.x - a.pos.x) * c - (pt.z - a.pos.z) * s; }
@@ -995,7 +1199,7 @@ export class Stage {
   handPoint(a, out) {
     const h = a.fig?.rig?.hands?.R ?? a.fig?.rig?.hands?.L;
     if (!h) return 0;
-    a.fig.pivot.updateMatrixWorld(true);
+    bodyNow(a.fig);
     h.getWorldPosition(out);
     const T = a.fig.template;
     const off = Math.hypot(out.x - a.pos.x, out.z - a.pos.z);
@@ -1006,7 +1210,7 @@ export class Stage {
   // A point on a model's body: fractions of its width (to its right), height and depth (forward).
   modelPoint(a, fx, fy, fz, out) {
     const T = a.fig.template;
-    a.fig.pivot.updateMatrixWorld(true);
+    bodyNow(a.fig);
     return out.set(-fx * Math.max(0.3, T.width / 2), fy * T.height, fz * Math.max(0.3, T.depth / 2)).applyMatrix4(a.fig.pivot.matrixWorld);
   }
 
@@ -1026,7 +1230,7 @@ export class Stage {
     const orient = (yaw, pitch, spin) => ball.rotation.set(spin, yaw, pitch, 'YZX');
     // Into somebody else's hands, or out of them onto the tee: it glides over the last few inches
     // from where it was drawn instead of popping. (A pass has its own, airOff.)
-    const at = holder ?? b.state;
+    const at = b.xfer ? 'exchange' : holder ?? b.state;
     if (this.prevHolder !== at) { this.glide = this.prevHolder === undefined || !this.lastBall || b.state === 'air' ? 0 : 1; this.glideOff = null; this.prevHolder = at; }
     const simAt = (out) => this.world((b.px ?? b.x) + (b.x - (b.px ?? b.x)) * k, (b.py ?? b.y) + (b.y - (b.py ?? b.y)) * k, (b.pz ?? b.z) + (b.z - (b.pz ?? b.z)) * k, out);
     if (holder?.fig && b.state === 'held' && !b.xfer) {
@@ -1043,6 +1247,9 @@ export class Stage {
         orient(holder.yaw - Math.PI / 2, 0.6, 0);
       } else if (M) {
         carryPoint(holder.fig, ball.position);
+        // (Just caught, it is in his two hands, and then goes in under his arm.)
+        const since = lp.t - (b.holder?.caughtAt ?? -9);
+        if (since >= 0 && since < 0.32 && this.inHands(holder, _v, this.lastBall ?? ball.position, t)) { const u = clampN((since - 0.08) / 0.24, 0, 1); ball.position.lerp(_v, 1 - u * u * (3 - 2 * u)); }
         // (On the turf with him it lies on the grass by his hand, not half under it.)
         ball.position.y = Math.max(ball.position.y, 0.15);
         orient(holder.yaw - Math.PI / 2, 0.35 * clampN((ball.position.y - 0.15) / 0.3, 0, 1), 0);
@@ -1063,6 +1270,14 @@ export class Stage {
         if (this.releasePos) {
           if (!this.airOff) this.airOff = this.releasePos.clone().sub(ball.position);
           ball.position.addScaledVector(this.airOff, Math.max(0, 1 - u / 0.25));
+        }
+        // The end of its flight is into his hands: the simulation has it come to the middle of him. (Unless it
+        // ends out of reach of his hands, and of him. That is asked of where it ends, not of where it is by now:
+        // with long arms, or in a leap, it was all but in them, and in the last picture it jumped back out.)
+        const left = Math.max(0, F.t0 + F.T - lp.t), p = left < 0.1 ? F.target : null, to = this.actorOf(p);
+        if (to && this.inHands(to, _v, ball.position, t)) {
+          const q = flightAt(F, F.T), E = this.world(q.x - p.vx * left, q.y - p.vy * left, q.z, _v2), off = Math.min(E.distanceTo(_v), 0.4 + Math.hypot(E.x - to.pos.x, E.y - _v.y, E.z - to.pos.z));
+          ball.position.lerp(_v, (1 - left / 0.1) ** 2 * clampN((1.6 - off) / 0.5, 0, 1));
         }
         this.ballSpin += dt * 26;
         const yaw = Math.atan2(-(F.ty - F.sy) * this.dir, (F.tx - F.sx) * this.dir);
@@ -1118,13 +1333,22 @@ export class Stage {
     // (Up above the lights it would be a black dot on the night sky: it is lit from below.)
     ball.material.emissive.set('#c77a45'); ball.material.emissiveIntensity = flying ? clampN((ball.position.y - 3) / 14, 0, 0.75) : 0;
     this.drawTrail(flying, ball.position, far, dt);
-    // Pass target and flight path, drawn from the same trajectory the simulation flies.
-    const F = lp.thrown;
-    const inAir = b.state === 'air' && !!F?.target;
-    this.target.visible = inAir;
+    // Where it comes down, a pass or a kick: the spot is settled as it leaves the hand or the foot,
+    // and this only draws it. (An onside kick is a short hop, not a landing. And a highlight is a
+    // picture, not a play: no marks in it.)
+    const F = lp.thrown, K = lp.kick, play = this.reel?.lp !== lp;
+    const inAir = b.state === 'air' && !!F?.target && play;
+    const kicked = b.state === 'air' && K?.stage === 'air' && !K.onside && (K.ko || K.punt) && play, land = inAir ? F : kicked ? K.F : null;
+    this.target.visible = !!land;
+    if (land) {
+      const left = 1 - clampN((lp.t - land.t0) / Math.max(0.05, land.T), 0, 1), man = this.actorOf(inAir ? F.target : K.returner);
+      this.world(land.tx, land.ty, 0.05, this.target.position);
+      // (Right under the lens, on a kick over your returner's head, it would fill the picture.)
+      const r = (man?.body.r ?? 0.7) * 2.1 + 0.15, near = Math.max(0, this.camera.position.distanceTo(this.target.position) * 0.2 - r);
+      this.target.scale.setScalar(r + Math.min(near, left * (kicked ? 2 : 1.3)));
+    }
     this.arc.visible = inAir && !reduceMotion;
     if (inAir) {
-      this.world(F.tx, F.ty, 0.04, this.target.position);
       for (let i = 0; i <= 40; i++) {
         const at = flightAt(F, (i / 40) * F.T);
         this.world(at.x, at.y, at.z, _v);
@@ -1132,18 +1356,6 @@ export class Stage {
       }
       this.arc.geometry.attributes.position.needsUpdate = true;
       this.arc.computeLineDistances();
-    }
-    // Kickoff and punt: the spot is already fixed when the foot hits the ball. This only draws it.
-    const K = lp.kick, Fk = K?.F;
-    const kickAir = !!(Fk && !K.onside && (K.ko || K.punt) && b.state === 'air' && K.stage === 'air');
-    this.kickRing.visible = kickAir;
-    if (kickAir) {
-      const u = clampN((lp.t - Fk.t0) / Math.max(0.05, Fk.T), 0, 1);
-      const ease = u * u * (3 - 2 * u);
-      const radius = 1.5 + (0.5 - 1.5) * ease;
-      this.world(Fk.tx, Fk.ty, 0.05, this.kickRing.position);
-      this.kickRing.scale.set(radius, radius, 1);
-      this.kickRing.material.opacity = 0.5 + 0.4 * (1 - ease);
     }
   }
 
@@ -1179,20 +1391,23 @@ export class Stage {
   }
 
   // The man you control, when the play has taken the picture away from him (the deep end of the
-  // field while a pass is in the air): an arrow at the edge, pointing at him, with his position.
+  // field while a pass is in the air): an arrow at the edge, pointing at him, with his name.
   edgeMarks(lp, dt) {
     const E = this.edges ?? (this.edges = ['#ffe14d', '#5fd4ff'].map((color) => {
       const el = document.createElement('div');
       el.setAttribute('aria-hidden', 'true');
-      el.style.cssText = `position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .15s;color:${color};font-weight:700;font-size:13px;letter-spacing:.06em;line-height:1`;
-      el.innerHTML = '<svg width="34" height="34" viewBox="-17 -17 34 34" style="position:absolute;left:-17px;top:-17px;overflow:visible"><path d="M15 0 L-6 -11 L-1 0 L-6 11 Z" fill="currentColor" stroke="#06140c" stroke-width="2.5" stroke-linejoin="round" paint-order="stroke"/></svg><b style="position:absolute;transform:translate(-50%,-50%);text-shadow:0 0 3px #06140c,0 0 3px #06140c,0 1px 2px #06140c"></b>';
+      el.style.cssText = `position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .15s;color:${color};font:700 15px/1 var(--f-data)`;
+      el.innerHTML = '<svg width="34" height="34" viewBox="-17 -17 34 34" style="position:absolute;left:-17px;top:-17px;overflow:visible"><path d="M15 0 L-6 -11 L-1 0 L-6 11 Z" fill="currentColor" stroke="#06140c" stroke-width="2.5" stroke-linejoin="round" paint-order="stroke"/></svg><b style="position:absolute;transform:translate(-50%,-50%);padding:.3em .5em .22em;background:rgba(8,16,24,.88);white-space:nowrap;text-transform:uppercase"></b>';
       this.el.appendChild(el);
-      return { el, arrow: el.querySelector('path'), tag: el.querySelector('b'), away: 0, text: '' };
+      return { el, arrow: el.querySelector('path'), tag: el.querySelector('b'), away: 0, text: '', w: 0, h: 0 };
     }));
     const W = this.el.clientWidth, H = this.el.clientHeight, who = [lp.control, lp.p2?.control];
     for (let i = 0; i < 2; i++) {
-      // (Not the passer once he has let it go: the next man you have is the one who catches it.)
-      const e = E[i], a = who[i] && lp.phase === 'live' && !lp.preview && !(lp.thrown && who[i] === lp.off.QB) ? this.actorOf(who[i]) : null;
+      // (Not the passer once he has let it go: the next man you have is the one who catches it. And before
+      // the snap too: the man who waits for a kick to you stands a long way behind the lens, and the switch
+      // button gives you a safety or a cornerback who is out of the picture at the line.)
+      const p = who[i], on = !p || lp.preview ? false : lp.phase === 'live' ? !(lp.thrown && p === lp.off.QB) : lp.phase === 'pre' && p.side === 'def';
+      const e = E[i], a = on ? this.actorOf(p) : null;
       let out = false, x = 0, y = 0;
       if (a) {
         this.camera.updateMatrixWorld();
@@ -1208,24 +1423,72 @@ export class Stage {
       const px = clampN(x, -1, 1) * (W / 2 - 34), py = clampN(-y, -0.62, 0.66) * (H / 2), an = Math.atan2(-y * H / 2 - py, x * W / 2 - px);
       e.el.style.transform = `translate(${(W / 2 + px).toFixed(1)}px,${(H / 2 + py).toFixed(1)}px)`;
       e.arrow.setAttribute('transform', `rotate(${(an * 180 / Math.PI).toFixed(1)})`);
-      const text = slotName(who[i], lp);
-      if (e.text !== text) e.tag.textContent = e.text = text;
-      e.tag.style.left = `${(-Math.cos(an) * 26).toFixed(1)}px`; e.tag.style.top = `${(-Math.sin(an) * 22).toFixed(1)}px`;
+      // His name on a plate like the one over his head and as large, on the arrow's inner side and
+      // whole: beside it at the left and right edge, over it at the bottom.
+      const name = PLAYERS[p.id].name, size = clampN(Math.min(H * 0.04, W * 0.066), 24, 48) / 2, text = `${name}:${size}`;
+      if (e.text !== text) { e.text = text; e.tag.textContent = name; e.tag.style.fontSize = `${size}px`; e.w = e.tag.offsetWidth; e.h = e.tag.offsetHeight; }
+      const side = Math.abs(x) >= 1, room = Math.max(0, W / 2 - 8 - e.w / 2);
+      e.tag.style.left = `${(side ? -Math.sign(x) * (18 + e.w / 2) : clampN(px, -room, room) - px).toFixed(1)}px`; e.tag.style.top = `${side ? 0 : Math.sign(y) * (18 + e.h / 2)}px`;
     }
   }
 
-  // Selection ring, carrier halo, throw keys and the name over your player.
+  // The yellow line, as thick in the picture from twenty yards behind it as from five. While a
+  // sentence on the screen talks about it (pointLine, from the rules in live3d.js) it swells twice,
+  // so that somebody who has never seen football knows which line is meant.
+  gainLine(now) {
+    const L = this.firstLine;
+    if (!L.visible) return;
+    const H = this.el.clientHeight, W = this.el.clientWidth, z = clampN(this.rig.look.z, -HALF_W, HALF_W);
+    _v.set(L.position.x - 0.17, 0, z).project(this.camera); _v2.set(L.position.x + 0.17, 0, z).project(this.camera);
+    const px = Math.max(0.1, Math.hypot((_v.x - _v2.x) * W, (_v.y - _v2.y) * H) / 2);
+    const t = (now - (this.pointed ?? -1e9)) / 1000, swell = t < 2.2 && !reduceMotion ? Math.sin(t / 2.2 * Math.PI * 2) ** 2 : 0;
+    L.scale.x = clampN(Math.max(4, H * 0.0066) / px, 1, 3) * (1 + swell * 1.2);
+  }
+  pointLine() { this.pointed = performance.now(); }
+
+  // The team rings, your own ring, the carrier's halo and the name over your player.
   markers(lp, now, dt) {
-    const c = lp.control;
+    const soon = runnerOf(lp), c = soon ?? lp.control, c2 = lp.p2?.control;
     const sel = c && lp.phase !== 'dead' && !lp.preview ? this.actorOf(c) : null;
-    this.selRing.visible = this.selArrow.visible = !!sel;
+    const sel2 = c2 && lp.phase !== 'dead' && !lp.preview ? this.actorOf(c2) : null;
+    // (The staged shots and the highlights are pictures, not play: they carry no marks of the game.)
+    const staged = !!this.frm?.hero || !!lp.after?.final;
+    // Whose side everybody is on, from the line-up to the whistle: bodies of every shape and color
+    // meet in a pile, and nothing else tells yours from theirs. The ring lies over a shadow in the
+    // same color, so it still shows where the feet cover it. (Not under a man you control, who has
+    // the yellow one, nor under those left on the ground when it is over.)
+    for (const p of lp.players) {
+      const a = this.actorOf(p);
+      if (!a) continue;
+      const on = a.base.visible = !!a.fig && a.root.visible && a !== sel && a !== sel2 && !staged && (this.showPips || this.rig.mode === 'tactical') && !(lp.phase === 'dead' && a.fallWant);
+      a.blob.material.color.copy(SHADE);
+      if (!on) continue;
+      // Its size on screen is capped: a disc on the turf right under the lens (the safety
+      // nearest a camera behind the defense) would otherwise fill the bottom of the frame.
+      a.base.position.set(a.pos.x, 0.035, a.pos.z);
+      const cd = this.camera.position.distanceTo(a.base.position), near = clampN((cd - 3) / 5, 0, 1);
+      a.base.scale.setScalar(Math.min(a.body.r * 1.55, cd * 0.05));
+      a.base.material.opacity = 0.75 * near;
+      // (White is left to the ring: on snow a white shadow is none.)
+      a.blob.material.color.lerp(a.base.material.color, (a.color === CHANGE ? 0.2 : 0.6) * near);
+    }
+    // His name points at him before the snap, with the ball in his hands, and all through the play
+    // if you like; an arrow does it when the name is not there.
+    const holder = lp.ball.state === 'held' && lp.phase === 'live' ? this.actorOf(lp.ball.holder) : null;
+    // (Told to go up for a pass he does so as it arrives: until then his plate says that he will.)
+    const goes = !!sel && !!lp.aggro && lp.ball.state === 'air' && lp.thrown?.target === c;
+    const showName = sel && (lp.phase === 'pre' || soon || goes || this.showNames || c.carrier);
+    const part = () => (goes ? 'goes up for it' : !soon ? slotName(c, lp) : c === lp.off.QB ? 'keeps the ball' : lp.play.rpo || lp.play.dir === 'read' ? 'may get the ball' : 'gets the ball');
+    // (Out of the picture he has the arrow at its edge, see edgeMarks, and that alone.)
+    const out = this.edges?.[0].away > 0.2;
+    this.nameOver(this.label, showName && !out ? sel : null, showName && { name: PLAYERS[c.id].name, what: part(), ball: holder === sel });
+    this.selRing.visible = !!sel;
+    this.selArrow.visible = !!sel && !showName;
     if (sel) {
       const k = 1 + Math.sin(now / 220) * 0.05;
       this.selRing.position.set(sel.pos.x, 0.045, sel.pos.z);
       this.selRing.scale.setScalar(sel.body.r * 1.75 * k);
       const h = (sel.fig?.template.height ?? 2) + (sel.fig ? sel.anim.lift : 0);
-      // (Before the snap his name is there instead.)
-      this.selArrow.visible = !(lp.phase === 'pre' && !lp.preview);
       this.selArrow.position.set(sel.pos.x, h + 0.75 + Math.sin(now / 180) * 0.1, sel.pos.z);
       this.selArrow.rotation.y += dt * 2.5;
     }
@@ -1238,11 +1501,15 @@ export class Stage {
     this.nextRing.visible = !!nx;
     if (nx) {
       this.nextRing.position.set(nx.pos.x, 0.04, nx.pos.z);
-      this.nextRing.scale.setScalar(nx.body.r * 1.6);
-      this.nextRing.rotation.z += dt * 1.5;
+      this.nextRing.scale.setScalar(nx.body.r * 1.8);
+      _v.set(nx.pos.x, 0.5, nx.pos.z).project(this.camera);
     }
-    const c2 = lp.p2?.control;
-    const sel2 = c2 && lp.phase !== 'dead' && !lp.preview ? this.actorOf(c2) : null;
+    // (With your man out of the picture and that one in it, the prompt says how to take him: see
+    // lesson() in live3d.js. It stays for as long as it takes to read, or while he is away.)
+    if (!nx) this.offerAt = null;
+    else if (!out) { if (now - this.offerAt > 2200) this.offerAt = null; }
+    else if (_v.z < 1 && Math.abs(_v.x) < 0.98 && Math.abs(_v.y) < 0.98) this.offerAt ??= now;
+    this.offerNext = this.offerAt != null;
     this.selRing2.visible = this.selArrow2.visible = !!sel2;
     if (sel2) {
       const k = 1 + Math.sin(now / 220 + 1.5) * 0.05;
@@ -1252,15 +1519,16 @@ export class Stage {
       this.selArrow2.position.set(sel2.pos.x, h + 0.75 + Math.sin(now / 180 + 1.5) * 0.1, sel2.pos.z);
       this.selArrow2.rotation.y += dt * 2.5;
     }
-    const holder = lp.ball.state === 'held' && lp.phase === 'live' ? this.actorOf(lp.ball.holder) : null;
-    // (A highlight is a picture, not a play: no marks in it.)
-    const showCarry = holder && this.reel?.lp !== lp && !(lp.kind === 'pass' && lp.ball.holder === lp.off.QB && !lp.thrown && lp.qbState !== 'run');
+    // A halo under whoever else runs with the ball. (Under your own man there is a ring already, and
+    // the ball is by his name. And a highlight is a picture, not a play: no marks in it.)
+    const showCarry = holder && !soon && holder !== sel && holder !== sel2 && this.reel?.lp !== lp && !(lp.kind === 'pass' && lp.ball.holder === lp.off.QB && !lp.thrown && lp.qbState !== 'run');
     this.carryRing.visible = !!showCarry;
     if (showCarry) { this.carryRing.position.set(holder.pos.x, 0.04, holder.pos.z); this.carryRing.scale.setScalar(holder.body.r * 1.35); this.carryRing.material.color.set(this.kit?.[lp.ball.holder.ti] ?? lp.g.teams[lp.ball.holder.ti].color).lerp(_c.set('#ffffff'), 0.55); }
-    // The quarterback before the snap; the football over the carrier once the play is on.
+    // The quarterback before the snap (not on a kick: he only holds the ball for it there); the football
+    // over the carrier once the play is on.
     const top = (a) => (a.fig?.template.height ?? a.body.height) + Math.max(0, a.fig ? a.anim.lift : 0);
     const qbA = lp.phase === 'pre' ? this.actorOf(lp.off.QB) : null;
-    this.qbMark.visible = !!qbA?.fig && sel !== qbA && sel2 !== qbA;
+    this.qbMark.visible = !!qbA?.fig && !lp.kick && !soon && sel !== qbA && sel2 !== qbA;
     if (this.qbMark.visible) {
       this.qbMark.position.set(qbA.pos.x, top(qbA) + 0.3, qbA.pos.z);
       const s = clampN(this.camera.position.distanceTo(this.qbMark.position) * 0.022, 0.5, 1.1);
@@ -1268,8 +1536,8 @@ export class Stage {
     }
     // On defense it is over the passer too, once a fake would be over: from behind your own line
     // he is often out of sight behind theirs.
-    const pocket = holder && !showCarry && !lp.preview && lp.user != null && lp.user !== lp.o && !lp.p2 && lp.t > 1.1;
-    this.ballMark.visible = (!!showCarry || !!pocket) && holder !== sel;
+    const pocket = holder && holder !== sel && !lp.preview && lp.user != null && lp.user !== lp.o && !lp.p2 && lp.t > 1.1;
+    this.ballMark.visible = !!showCarry || !!pocket;
     if (this.ballMark.visible) {
       this.ballMark.position.set(holder.pos.x, top(holder) + 0.6 + Math.sin(now / 200) * 0.06, holder.pos.z);
       const s = clampN(this.camera.position.distanceTo(this.ballMark.position) * 0.024, 0.55, 1.2);
@@ -1277,15 +1545,14 @@ export class Stage {
     }
     // Powers: a spinning ring of light in his type colour under anyone in the zone.
     const auras = this.auras ?? (this.auras = []);
-    // (Not in the staged shots, which carry no marks of the game.)
-    const staged = !!this.frm?.hero || !!lp.after?.final;
     let n = 0;
     for (const p of lp.players) {
       const a = p.power && !staged ? this.actorOf(p) : null;
       if (!a?.root.visible) continue;
       let m = auras[n];
       if (!m) {
-        m = new THREE.Mesh(AURA_GEO, new THREE.MeshBasicMaterial({ map: auraTexture(), transparent: true, depthWrite: false, depthTest: false, fog: false }));
+        // (On the turf like the other rings, behind whoever stands in front of it: painted over him it marked the wrong one.)
+        m = new THREE.Mesh(AURA_GEO, new THREE.MeshBasicMaterial({ map: auraTexture(), transparent: true, depthWrite: false, fog: false }));
         m.rotation.x = -Math.PI / 2; m.renderOrder = 4; this.scene.add(m);
         // And a bolt badge over his head.
         m.userData.bolt = new THREE.Sprite(new THREE.SpriteMaterial({ map: boltTexture(), depthTest: false, transparent: true, fog: false }));
@@ -1305,39 +1572,48 @@ export class Stage {
       b.position.set(a.pos.x, (a.fig?.template.height ?? a.body.height ?? 2) + 0.55 + (reduceMotion ? 0 : Math.sin(now / 260 + n) * 0.08), a.pos.z);
       const bs = clampN(this.camera.position.distanceTo(b.position) * 0.022, 0.4, 0.9);
       b.scale.set(bs, bs, 1);
+      // (Above the quarterback's plate or the ball that hangs over the same head.)
+      const plate = this.qbMark.visible && a === qbA ? this.qbMark : this.ballMark.visible && a === holder ? this.ballMark : null;
+      if (plate) b.position.y = Math.max(b.position.y, plate.position.y + (plate.scale.y + bs) * 0.5);
       n++;
     }
     for (; n < auras.length; n++) { auras[n].visible = false; auras[n].userData.bolt.visible = false; }
-    // Name and slot over your player before the snap, and over the ball carrier you control.
-    const showName = sel && (lp.phase === 'pre' || this.showNames || (c.carrier && lp.phase === 'live'));
-    this.label.visible = !!showName;
-    if (showName) {
-      const key = `${c.id}:${c.slot}`;
-      if (key !== this.labelKey) {
-        this.labelKey = key;
-        this.label.material.map?.dispose();
-        const { tex, aspect, share } = labelTexture(PLAYERS[c.id].name, slotName(c, lp));
-        this.label.material.map = tex; this.label.material.needsUpdate = true; this.labelAspect = aspect; this.label.userData.share = share;
-      }
-      // Above his head, and above anyone standing between him and the camera. (Not above the men
-      // behind him: raised over them it reads as their name.)
-      let top = (sel.fig?.template.height ?? 2);
-      const cx = this.camera.position.x, cz = this.camera.position.z, H = this.camera.position.y;
-      const tx = sel.pos.x - cx, tz = sel.pos.z - cz, tl = Math.hypot(tx, tz) || 1;
-      for (const o of this.actors.values()) {
-        if (o === sel || !o.root.visible) continue;
-        const ox = o.pos.x - cx, oz = o.pos.z - cz;
-        const along = (ox * tx + oz * tz) / tl;
-        if (along > tl - 0.5 || along < 1) continue;
-        const across = Math.abs(ox * tz - oz * tx) / tl;
-        // The height at his distance that lines up on screen with the top of this one.
-        if (across < o.body.r + 1.4) top = Math.max(top, H + ((o.fig?.template.height ?? 2) + 0.2 - H) * tl / along);
-      }
-      const h = top + 0.62;
-      this.label.position.set(sel.pos.x, h, sel.pos.z);
-      const s = clampN(this.camera.position.distanceTo(this.label.position) * 0.028, 0.4, 1);
-      this.label.scale.set(s * this.labelAspect, s, 1);
+  }
+
+  // A name on a plate over a man's head (none: it goes), as large on the screen near as far.
+  nameOver(label, a, say) {
+    label.visible = !!a;
+    if (!a) return;
+    const key = `${say.name}:${say.what}:${!!say.ball}`;
+    if (key !== label.userData.key) {
+      label.material.map?.dispose();
+      const { tex, aspect } = labelTexture(say);
+      label.material.map = tex; label.material.needsUpdate = true;
+      label.userData.key = key; label.userData.aspect = aspect;
     }
+    // Above his head, and above anyone standing between him and the camera. (Not above the men
+    // behind him: raised over them it reads as their name.)
+    let top = (a.fig?.template.height ?? 2) + (a.fig ? Math.max(0, a.anim.lift) : 0);
+    const cx = this.camera.position.x, cz = this.camera.position.z, H = this.camera.position.y;
+    const tx = a.pos.x - cx, tz = a.pos.z - cz, tl = Math.hypot(tx, tz) || 1;
+    for (const o of this.actors.values()) {
+      if (o === a || !o.root.visible) continue;
+      const ox = o.pos.x - cx, oz = o.pos.z - cz;
+      const along = (ox * tx + oz * tz) / tl;
+      if (along > tl - 0.5 || along < 1) continue;
+      const across = Math.abs(ox * tz - oz * tx) / tl;
+      // The height at his distance that lines up on screen with the top of this one.
+      if (across < o.body.r + 1.4) top = Math.max(top, H + ((o.fig?.template.height ?? 2) + 0.2 - H) * tl / along);
+    }
+    label.position.set(a.pos.x, top + 0.18, a.pos.z);
+    // (One pixel in yards, at his depth in the picture.)
+    _v.copy(label.position).applyMatrix4(this.camera.matrixWorldInverse);
+    const W = this.el.clientWidth, P = this.el.clientHeight, E = this.camera.projectionMatrix.elements, deep = Math.max(1, -_v.z), px = 2 * deep / (P * E[5]);
+    const s = clampN(Math.min(P * 0.04, W * 0.066), 24, 48) * px, w = s * label.userData.aspect;
+    label.scale.set(w, s, 1);
+    // At the edge of the picture it stays whole, beside him.
+    const over = Math.max(0, Math.abs(_v.x) + w / 2 + 6 * px - deep / E[0]);
+    if (over && over < w) label.position.addScaledVector(_v2.setFromMatrixColumn(this.camera.matrixWorld, 0), -Math.sign(_v.x) * over);
   }
 
   // What the camera should frame this frame. The camera's state machine: each frame the play
@@ -1359,7 +1635,7 @@ export class Stage {
     f.defView = f.fwd !== this.dir;
     f.pts.length = 0;
     f.nBox = 0;
-    f.tilt = 0; f.vx = f.vz = 0;
+    f.tilt = 0; f.vx = f.vz = 0; f.keep = f.ball = null; f.pace = f.out = f.close = f.side = f.own = null;
     let np = 0;
     const pt = (x, y, z) => { const v = f.pool[np] ?? (f.pool[np] = new THREE.Vector3()); np++; v.set(x, y, z); f.pts.push(v); return v; };
     // A player as two points: his feet and the top of his head, where he is drawn.
@@ -1372,6 +1648,27 @@ export class Stage {
       pt(x, 0, z); pt(x, h, z);
     };
     const near = (c, R, clampX = null) => { for (const p of lp.players) if (Math.hypot(p.x - c.x, p.y - c.y) < R) body(p, clampX); };
+    // The man you steer, where he will be when the lens gets there, and what he is to share the
+    // picture with (see CameraRig.hold).
+    const keep = (p, beside) => { const a = this.actorOf(p); if (a) { f.keep = (f.keepAt ??= new THREE.Vector3()).set(a.pos.x, 0, a.pos.z + this.dir * (p.vy ?? 0) * 0.5); f.beside = (f.besideAt ??= new THREE.Vector3()).copy(beside); } };
+    // The man you steer counts in the shot as well as what it is about (at), and the shot is centered
+    // between the two: up to `wide` yards of him across the picture (more when he is the farther one
+    // from the lens, where there is more room) and `deep` toward the lens. Past that he is let go of by
+    // degrees, or everybody would be a speck for his sake; the arrow at the edge says where he is.
+    // (f.own: where he begins among the points, and where the shot would be aimed without him.)
+    const beside = (p, at, wide, deep, go = true) => {
+      const a = this.actorOf(p);
+      if (!a) return;
+      const dx = a.pos.x - at.x, dz = a.pos.z - at.z, far = dx * f.fwd;
+      const d = far > 0 ? Math.abs(dz) : Math.hypot(dz, (far * wide) / deep), R = wide + 0.23 * clampN(far, 0, 20);
+      const k = d <= R ? 1 : (R / d) * Math.max(0, 1 - (d - R) / 8), x = at.x + dx * k, z = at.z + dz * k;
+      f.own = { n: f.pts.length, z: f.focus.z };
+      pt(x, 0, z); pt(x, (a.fig?.template.height ?? a.body.height) * (p.fit ?? 1) + 0.3, z);
+      let lo = Infinity, hi = -Infinity;
+      for (const v of f.pts) { lo = Math.min(lo, v.z); hi = Math.max(hi, v.z); }
+      f.focus.z = (lo + hi) / 2;
+      if (k > 0 && go) keep(p, at);
+    };
     // Who the player-focus view follows: your Pokémon, else the ball carrier, else the passer.
     // With two players on one screen it follows the ball instead.
     const ctl = (lp.p2 ? null : lp.control) ?? (lp.carrierSet ? lp.carrier : null) ?? lp.ball.holder ?? lp.off.QB;
@@ -1385,8 +1682,12 @@ export class Stage {
     // (And nothing of the shot before one is held on to: a kick caught or downed without a return ends
     // seventy yards from where the last ordinary shot was.)
     if (hero) { f.held = null; f.pre = false; f.star = null; f.focus.copy(hero.look); f.shot = 'post'; pt(hero.look.x, 0, hero.look.z); set(lp.kick ? 'PASS_FLIGHT' : 'POST_PLAY'); return f; }
-    if (this.gameState === 'PLAY_RESULT' && this.frmInit && f.held) {
+    // (Except when there is nothing to hold on but a man walking back from a kick he let go: the
+    // picture goes with him, or it is of the paint he stood on.)
+    const strolls = lp.phase === 'dead' && lp.end?.how === 'touchback' && !(lp.carrier ?? lp.ball.holder);
+    if (this.gameState === 'PLAY_RESULT' && this.frmInit && f.held && !strolls) {
       for (const v of f.held) pt(v.x, v.y, v.z);
+      if (f.heldZ != null) { f.focus.z = f.heldZ; f.close = 2; }
       if (this.orbit?.lp === lp) f.yaw = this.orbitFor(lp, f.focus);
       f.pre = false; f.shot = 'post'; set('POST_PLAY'); return f;
     }
@@ -1394,12 +1695,20 @@ export class Stage {
     f.yaw = 0; f.star = null;
     // The man the shot is about: the lens rises to see him over anyone in the way (camera3d.js).
     const star = (p, share = 0.6) => { const a = this.actorOf(p); if (a) f.star = f.starAt.set(a.pos.x, (a.fig?.template.height ?? a.body.height) * share, a.pos.z); };
-    f.pre = lp.phase === 'pre';
+    // (A flag before the snap ends the play where it stands: the lens stays there, too.)
+    f.pre = lp.phase === 'pre' || lp.end?.how === 'flag';
     const qb = this.actorOf(lp.off.QB);
     if (qb) f.qb.copy(qb.pos); else f.qb.copy(this.world(-5, 0));
     const b = lp.ball;
     const caught = lp.caught && lp.catchAt != null && lp.t - lp.catchAt < 0.7;
-    const los = this.world(0, 0);
+    const los = this.world(0, 0), tall = this.camera.aspect < 1.1;
+    // (How far apart the two of them may be: as far as a man of the middling size still stands about 28
+    // pixels tall on an upright phone.)
+    // (A replay from the side, on such a phone, is about the ball and the men around it.)
+    const tape = tall && !!lp.preview && this.rig.mode === 'broadcast', me = lp.p2 || tape ? null : lp.control, span = Math.min(26, 9.3 + 21 * this.camera.aspect), reach = tall ? 14 : 22;
+    // The ball is on its way or in the hands of a man your defense closes in on, with its back to the
+    // lens: an upright picture looks down on that from higher up (camera3d.js), to see him over them.
+    f.over = f.defView && !f.pre && !lp.kick && b.holder?.side !== 'def' && (lp.carrierSet || b.state !== 'held' || lp.phase === 'dead');
     if (f.pre) {
       // The box first: both lines, the quarterback, the backs, the linebackers and any
       // receiver or defender within a dozen yards of the ball across the field. The gameplay
@@ -1413,22 +1722,24 @@ export class Stage {
       // An upright phone has no width for the men split wide: it frames the middle of the field.
       // (With a pass of yours called it stands a little farther back, to see who you can throw to: the
       // men who still do not fit are numbered at the edges, see screens/targets.js.)
-      const tall = this.camera.aspect < 1.1, aim = !f.defView && !lp.kick && !lp.preview && !lp.p2 && lp.kind === 'pass', in2 = tall ? (aim ? 12 : 9.5) : aim ? 16 : 12.5;
+      const aim = !f.defView && !lp.kick && !lp.preview && !lp.p2 && lp.kind === 'pass', in2 = tall ? (aim ? 8 : 7) : aim ? 16 : 12.5;
       const inBox = lp.kick?.ko ? (p) => (p.side === 'off' || p.x < 22) && (!tall || Math.abs(p.y) < 15)
-        : f.defView ? (p) => p.side === 'def' && !tall || Math.abs(p.y) < in2
+        : f.defView ? (p) => p === lp.control || Math.abs(p.y) < in2
         : (p) => Math.abs(p.y) < in2 && (p.side === 'off' || p.x < 7.5);
-      const deep = lp.kick?.ko ? null : f.defView ? 16 : 7.5;
+      const deep = lp.kick?.ko ? null : f.defView ? 10 : 7.5;
       for (const p of lp.players) if (inBox(p)) body(p, p.side === 'def' && deep != null ? los.x + this.dir * deep : null);
       f.nBox = f.pts.length;
       for (const p of lp.players) if (!inBox(p)) body(p, p.side === 'def' ? los.x + this.dir * 11 : null);
       // Straight behind a passer under center a big back hides him, the ball and the snap: the lens
       // goes up as far as it takes to look over him.
       if (!f.defView && !lp.kick) {
-        const at = (p) => p.home ?? p, Q = at(lp.off.QB);
+        const at = (p) => p.home ?? p, Q = at(lp.off.QB), hq = (qb?.fig?.template.height ?? 1.5) * (lp.off.QB.fit ?? 1);
         for (const p of lp.players) {
           if (p.side !== 'off' || at(p).x > Q.x - 2 || Math.abs(at(p).y - Q.y) > 1) continue;
           const a = this.actorOf(p);
-          if (a) f.tilt = Math.max(f.tilt, 9 * clampN(((a.fig?.template.height ?? a.body.height) * (p.fit ?? 1) - 1.7) / 0.35, 0, 1));
+          // (Farther still when he towers over a small one. An upright phone looks down enough as it is.)
+          const h = (a?.fig?.template.height ?? a?.body.height ?? 0) * (p.fit ?? 1);
+          f.tilt = Math.max(f.tilt, 9 * clampN((h - 1.7) / 0.35, 0, 1) + (tall ? 0 : 3.5 * clampN((h - hq - 0.7) / 0.3, 0, 1)));
         }
       }
       this.world(-2, 0, 0, f.focus);
@@ -1436,21 +1747,42 @@ export class Stage {
       set('PRE_SNAP');
     } else if (lp.phase === 'dead') {
       const c = lp.carrier ?? lp.ball.holder;
-      const at = c ? { x: lp.spotX ?? c.x, y: c.y } : { x: b.x, y: b.y };
+      // A pass nobody caught: the two it was between, not the ball bouncing off to a bystander.
+      const to = !c && lp.end?.how === 'incomplete' ? lp.thrown?.target : null, by = to && lp.end.by && Math.hypot(lp.end.by.x - to.x, lp.end.by.y - to.y) < 6 ? lp.end.by : null;
+      // (The end of a long kick is a cut: the lens came flying over everybody's heads at fifty yards a
+      // second.)
+      if (lp.kick && f.state !== 'POST_PLAY' && !lp.tackle && Math.hypot(this.camera.position.x - this.world(b.x, b.y).x, this.camera.position.z - this.world(b.x, b.y).z) > 26) this.snapNext = true;
+      // (A ball that nobody has: the man who let the kick go, or whoever is nearest to it, and not the
+      // bare grass it lies on. After a touchback that was two seconds of end zone paint.)
+      let idle = null;
+      if (!c && !to) {
+        if (lp.end?.how === 'touchback' && lp.kick?.returner) idle = lp.kick.returner;
+        else { let d = 14; for (const p of lp.players) { const l = Math.hypot(p.x - b.x, p.y - b.y); if (l < d) { d = l; idle = p; } } }
+      }
+      const at = c ? { x: lp.spotX ?? c.x, y: c.y } : to ? { x: by ? (to.x + by.x) / 2 : to.x, y: by ? (to.y + by.y) / 2 : to.y } : idle ? { x: idle.x, y: idle.y } : { x: b.x, y: b.y };
       this.world(at.x, at.y, 0, f.focus);
-      near(at, 4.5);
+      // (He is on his way back to his own by then, so it goes by where he has got to and not by where
+      // the whistle found him.)
+      const walker = this.actorOf(idle);
+      if (walker) {
+        const { x, z } = walker.pos, h = walker.fig?.template.height ?? walker.body.height;
+        f.focus.set(x, 0, z); pt(x - 1.4, 0, z - 1.4); pt(x + 1.4, h, z + 1.4); star(idle, 0.6);
+      } else if (to) { body(to); if (by) body(by); star(to, 0.6); } else near(at, tall ? 3 : 4.5);
       pt(f.focus.x, 0, f.focus.z);
       // Down on the turf: the lens swings round to the clear side of the pile, with the stands
       // behind it, and looks over whoever is still in the way.
-      if (c) { star(c, 0.35); if (lp.tackle || lp.end?.how === 'slide') f.yaw = this.orbitFor(lp, f.focus); }
+      if (c) star(c, 0.35);
+      if (lp.tackle || lp.end?.how === 'slide' || by) f.yaw = this.orbitFor(lp, f.focus);
       f.shot = 'post';
       set('POST_PLAY');
-    } else if (lp.tackle) {
+    } else if (lp.tackle && lp.fumble?.state !== 'loose') {
       const k = lp.tackle.c;
       this.world(k.x, k.y, 0, f.focus);
-      near(k, 4.5);
+      near(k, tall ? 3 : 4.5);
       star(k, 0.5);
       f.yaw = this.orbitFor(lp, f.focus) * 0.5;
+      // (An upright phone comes in on it from farther off, so it does so sooner.)
+      if (tall && me && me !== k) { beside(me, f.focus, 9, 9, false); f.close = 2; }
       f.shot = 'run';
       set('TACKLE');
     } else if (b.state === 'air' && lp.kick?.F) {
@@ -1482,43 +1814,63 @@ export class Stage {
       near({ x: T.tx, y: T.ty }, fromReturn ? 6 : 9);
       if (K.returner) body(K.returner);
       // Your cover man: you are steering him, so he stays in the shot.
-      const me = lp.p2 ? null : lp.control;
       if (me && me !== K.returner) body(me);
       f.shot = 'pass';
       set('PASS_FLIGHT');
-    } else if (lp.kick && !lp.carrierSet && (b.state === 'loose' || b.state === 'onside')) {
-      this.world(b.x, b.y, 0, f.focus);
+    } else if (!lp.carrierSet && ((b.state === 'loose' && (lp.kick || lp.fumble)) || b.state === 'onside')) {
+      // Anybody's ball: the ball, where it is going, and everyone after it.
+      const loose = !lp.kick;
+      this.world(b.x + (loose ? (b.vx ?? 0) * 0.3 : 0), b.y + (loose ? (b.vy ?? 0) * 0.3 : 0), 0, f.focus);
       pt(f.focus.x, 0, f.focus.z);
-      near(b, 8);
+      // (From right behind it, and with a few yards of turf between it and the lower edge: one that
+      // bounces at the lens or off to the side was out of the picture before the lens had come along.)
+      if (loose) { const w = this.world(b.x, b.y); pt(w.x, 0, w.z); pt(w.x - f.fwd * 3.5, 0, w.z); f.side = 1; f.out = 5; }
+      near(b, loose ? (tall ? 4 : 6) : 8);
       f.shot = 'run';
       set('RUN');
     } else if (b.state === 'air' && lp.thrown) {
       const T = lp.thrown;
-      const u = clampN((lp.t - T.t0) / T.T, 0, 1);
+      // The lens trails what it follows by about half a second, and a short pass is not in the air
+      // much longer than that: it goes by where the ball will be by then, so that it is behind the
+      // receiver when the ball gets there and not a second later. (With reduced motion it does not trail.)
+      const u = clampN((lp.t + (this.rig.mode === 'gameplay' && !reduceMotion ? 0.5 : 0) - T.t0) / T.T, 0, 1), bx = T.sx + (T.tx - T.sx) * u, by = T.sy + (T.ty - T.sy) * u;
       this.world(T.sx + (T.tx - T.sx) * (0.35 + u * 0.65), T.sy + (T.ty - T.sy) * (0.35 + u * 0.65), 0, f.focus);
       // The ball, where it comes down, and the receiver and defenders around that spot. (A lens
       // this low can never fit a ball that is higher than it is in with them: it is counted near
       // the turf, and the lens tilts up as far as it takes to have it in the picture.)
       const bw = this.world(b.x, b.y, b.z), C = this.rig.cal.gameplay, L = this.rig.pos;
       const el = Math.atan2(bw.y - L.y, Math.max(4, Math.hypot(bw.x - L.x, bw.z - L.z))) * 180 / Math.PI;
-      f.tilt = clampN(C.fov * 0.43 - C.pitch - (f.defView ? 4 : 0) - el, -10, 0);
+      const most = f.defView ? 10 : 14;
+      f.tilt = clampN(C.fov * 0.43 - C.pitch - (f.defView ? 4 : 0) - el, -most, 0);
       // From behind your own defense it is coming toward the lens, which waits for it behind the
       // spot it comes down on, with the man you are steering there in the shot.
-      const me = lp.p2 ? null : lp.control;
-      if (!f.defView) pt(bw.x, Math.min(bw.y, 2.2), bw.z);
-      else if (me && Math.hypot(me.x - T.tx, me.y - T.ty) < 22) body(me);
+      // (Your own long throw climbed out of the picture over a lens that was right under it: while it is
+      // high the lens keeps as far behind it as it takes to see it, the lower edge two yards ahead of it.
+      // So does a replay from the side on an upright screen, whoever threw it.)
+      if (!f.defView || (tall && this.rig.mode === 'broadcast')) {
+        const w = this.world(bx, by), back = (bw.y - L.y) / Math.tan((C.fov * 0.43 - C.pitch + most) * Math.PI / 180) - 2;
+        pt(w.x, Math.min(bw.y, 2.2), w.z);
+        if (bw.y > L.y && back > (bw.x - w.x) * f.fwd) pt(bw.x - f.fwd * back, 0, w.z);
+      }
       const land = this.world(T.tx, T.ty);
       pt(land.x, 0, land.z);
-      near({ x: T.tx, y: T.ty }, 6);
+      near({ x: T.tx, y: T.ty }, tall ? 3.6 : 6);
       // The man it is thrown to, wherever he is: a pass never cuts to an empty patch of turf.
       if (T.target && Math.hypot(T.target.x - T.tx, T.target.y - T.ty) >= 6) body(T.target);
-      if (u < 0.35 && !f.defView) body(lp.off.QB);
+      // (Two players look at one picture: the one on defense sees his man in it as well, once he is anywhere near.)
+      if (lp.p2) { const foe = lp.user === lp.d ? lp.control : lp.p2.control; if (foe && Math.hypot(foe.x - T.tx, foe.y - T.ty) < 20) body(foe); }
+      // (Both have to be in it before the ball is there, so the lens is quicker about it.)
+      if (f.defView && me) { beside(me, land, span, reach); f.pace = tall ? 5.5 : 5; if (tall) f.out = 6; }
+      // (An upright picture is so narrow that the lens would leave the ball behind on the way there: it
+      // stays with it, with where it is a quarter of a second on.)
+      // (So does the lens of a replay, which stands farther off, for the passes of either side.)
+      if ((f.defView || this.rig.mode === 'broadcast') && tall) f.ball = (f.ballAt ??= new THREE.Vector3()).copy(bw).lerp(land, Math.min(1, 0.25 / Math.max(0.01, T.t0 + T.T - lp.t)));
       f.shot = 'pass';
       set('PASS_FLIGHT');
     } else if (caught && lp.carrier) {
       const c = lp.carrier;
       this.world(c.x + c.vx * 0.2, c.y + c.vy * 0.2, 0, f.focus);
-      near(c, 7);
+      near(c, tall ? 4 : 7);
       star(c);
       f.shot = 'run';
       set('CATCH');
@@ -1528,19 +1880,27 @@ export class Stage {
       if (c) {
         // A kick return runs at full speed through a field of blockers and cover men: it
         // leads further and frames a wider ring, so the lanes opening ahead of him show.
-        const ret = !!lp.kick;
-        this.world(c.x + c.vx * (ret ? 0.7 : 0.5), c.y + c.vy * 0.35, 0, f.focus);
+        // (A ball picked off or scooped up comes back at the lens, which stands behind the men who lost
+        // it: there he has his way in front of him, and only whoever can still stop him is worth the
+        // room. Kept seven yards of bare grass ahead of him, he was a speck over half a picture of it.)
+        const ret = !!lp.kick, back = !ret && c.side === 'def' && !f.defView;
+        this.world(c.x + c.vx * (ret ? 0.7 : back ? 0.2 : 0.5), c.y + c.vy * 0.35, 0, f.focus);
         // (From behind him, whoever he has left behind him is out of it, and would only push the lens
         // back: men close to it take up the most width.)
-        if (ret || f.defView) near(c, ret ? 11 : 7);
-        else for (const p of lp.players) if (Math.hypot(p.x - c.x, p.y - c.y) < (p.x < c.x - 1.6 ? 2.6 : 6.4)) body(p);
+        if (back) for (const p of lp.players) { const on = c.x - p.x; if (p === c || Math.hypot(on, p.y - c.y) < 3.4 || (p.side === 'off' && on > 0 && on < 11 && Math.abs(p.y - c.y) < 7)) body(p); }
+        else if (ret || f.defView) near(c, ret ? (tall ? 6 : 11) : tall ? 4.6 : 7);
+        else for (const p of lp.players) if (Math.hypot(p.x - c.x, p.y - c.y) < (p.x < c.x - 1.6 ? 2.6 : tall ? 4.4 : 6.4)) body(p);
         star(c);
         f.vx = this.dir * c.vx; f.vz = this.dir * c.vy;
-        const lead = this.world(c.x + c.vx * (ret ? 1.4 : 0.9), c.y + c.vy * 0.6);
+        const lead = this.world(c.x + c.vx * (ret ? 1.4 : back ? 0.35 : 0.9), c.y + c.vy * 0.6);
         pt(lead.x, 0, lead.z);
+        // Straight behind a big back there is nothing to see but him, neither the ball nor the hole he
+        // runs at: the lens goes up, and over to the side he has the ball on.
+        const own = this.actorOf(c), big = own && !ret && !f.defView && c.side === 'off' ? clampN(((own.fig?.template.height ?? own.body.height) - 1.6) / 0.4, 0, 1) : 0;
+        if (big) { f.tilt = 5 * big; f.focus.z += this.dir * 1.5 * big; }
         // Your own man chasing the play (a tackler you switched to) stays in the shot.
-        const me = lp.p2 ? null : lp.control;
-        if (me && me !== c && Math.hypot(me.x - c.x, me.y - c.y) < 22) body(me);
+        if (tall && me && me !== c && own) beside(me, own.pos, span - 1, reach);
+        else if (me && me !== c && Math.hypot(me.x - c.x, me.y - c.y) < reach) { body(me); if (own) keep(me, own.pos); }
       } else { this.world(b.x, b.y, 0, f.focus); pt(f.focus.x, 0, f.focus.z); }
       f.shot = 'run';
       set('RUN');
@@ -1554,18 +1914,54 @@ export class Stage {
       // your own defense a deep route runs at the lens, which would back off up the stands to
       // keep it: it is counted a dozen yards out, and may run past. On an upright phone the widest
       // run off the sides, or everyone would be a speck; the throw buttons say who is open.)
-      const wide = lp.kind === 'pass' ? 99 : 11, dx = f.defView ? 12 : 18, dz = this.camera.aspect < 1.1 ? (f.defView ? 9.5 : 12) : f.defView ? 14 : 18;
+      const wide = lp.kind === 'pass' ? 99 : tall ? 6.5 : 11, dx = f.defView ? 9 : 18, dz = tall ? (f.defView ? 7 : 8) : f.defView ? 13 : 15.5;
       for (const p of lp.players) {
-        if (p.side === 'off' && Math.abs(p.y) < wide || Math.abs(p.y) < 9 && p.x < 8) body(p, los.x + this.dir * dx, dz);
+        if (p.side === 'off' && Math.abs(p.y) < wide || Math.abs(p.y) < (tall ? 6.5 : 9) && p.x < 8) body(p, los.x + this.dir * dx, dz);
       }
+      // (He drops back toward the lens faster than it backs away: it goes by where he will be when
+      // it gets there.)
+      if (!f.defView && lp.kind === 'pass' && q.vx < 0) { const w = this.world(q.x + Math.max(-3.4, q.vx * 0.6), q.y); pt(w.x, 0, w.z); }
+      // An upright phone has not got the man he is throwing to in the picture: it takes the two of
+      // them in as his arm goes back, so that it is on its way there when the ball leaves.
+      const to = tall && !f.defView ? lp.windup?.r : null;
+      if (to) { f.pts.length = 0; body(q); const w = this.world(to.x + to.vx * 0.5, to.y + to.vy * 0.5, 1.5); pt(w.x, 0, w.z); pt(w.x, 1.5, w.z); this.world(q.x + 4, (q.y + to.y) / 2, 0, f.focus); }
       // From behind your own defense the passer is the man to watch, over your line, and the man
       // you are steering stays in it as he drops into coverage.
-      if (f.defView) { star(q); if (lp.control && !lp.p2) body(lp.control, los.x + this.dir * 17, 18); }
+      // (He too runs toward the lens faster than it backs away: on third and long he was under the lower
+      // edge of the picture for most of a second before the throw.)
+      if (f.defView) {
+        star(q);
+        if (me) {
+          body(me, los.x + this.dir * 14, tall ? 10 : 16);
+          if (me.vx > 0 && lp.kind === 'pass') { const w = this.world(Math.min(17, me.x + Math.min(3.4, me.vx * 0.6)), clampN(me.y, tall ? -10 : -16, tall ? 10 : 16)); pt(w.x, 0, w.z); }
+          if (f.star) keep(me, f.star);
+        }
+      }
+      // (And an upright phone sets out as his arm goes back here too: for where it is going, and your man.)
+      const goes = tall && f.defView && me ? lp.windup?.r : null;
+      if (goes) {
+        const w = this.world(goes.x + goes.vx * 0.5, goes.y + goes.vy * 0.5);
+        f.pts.length = 0; pt(w.x, 0, w.z); pt(w.x, 1.8, w.z);
+        this.world((q.x + goes.x) / 2, 0, 0, f.focus);
+        beside(me, w, span, reach); f.pace = 5.5; f.out = 6;
+        f.ball = this.world(b.x, b.y, 1, f.ballAt ??= new THREE.Vector3());
+      }
+      // (The passer or the runner behind his line, and once he throws the man he throws to: with every
+      // route in it a replay on an upright phone began with men the size of a thumbnail.)
+      if (tape) {
+        f.pts.length = 0; this.world((Math.min(q.x, -2) - 1) / 2, q.y / 2, 0, f.focus); body(q);
+        for (const p of lp.players) if (Math.abs(p.y - q.y / 2) < 5 && p.x < 3.5 && p.x > (p.side === 'off' ? -12 : q.x - 1.5)) body(p);
+        const r = lp.windup?.r;
+        if (r) { const w = this.world(r.x + r.vx * 0.5, r.y + r.vy * 0.5); pt(w.x, 0, w.z); }
+      }
       f.shot = lp.kind === 'pass' ? 'pass' : 'run';
       set(lp.kind === 'pass' ? 'DROPBACK' : 'RUN');
     }
-    // Remember the last live framing: the result holds on it.
-    if (!f.pre) { f.held ??= []; f.held.length = f.pts.length; f.pts.forEach((v, i) => { f.held[i] = (f.held[i] && f.held[i] !== v ? f.held[i] : new THREE.Vector3()).copy(v); }); }
+    // Remember the last live framing: the result holds on it. (Without the man you steer, where he was
+    // counted in from the side: it closes in on what the play was about.)
+    // (A flag before the snap ends a play that nobody ran: nothing of the one before is held on to.)
+    if (f.pre) f.held = null;
+    else { f.held ??= []; f.held.length = f.own?.n ?? f.pts.length; f.heldZ = f.own?.z ?? null; for (let i = 0; i < f.held.length; i++) f.held[i] = (f.held[i] && f.held[i] !== f.pts[i] ? f.held[i] : new THREE.Vector3()).copy(f.pts[i]); }
     return f;
   }
 
@@ -1578,6 +1974,8 @@ export class Stage {
     const c = lp.carrier, given = lp.scored ?? lp.end.how === 'td';
     if (lp.end.how === 'td') return given ? c : null;
     if (!(lp.tDead > 0.25 && lp.tDead < (given ? 2.2 : 1.5))) return null;
+    // (Nor does whoever came up with a ball that the officials gave back to the other side.)
+    if (!given && lp.ruling?.wrong) return null;
     // (Whoever is celebrating for the lens, see live/aftermath.js.)
     const p = given ? c : lp.after ? lp.after.star : lp.end.how === 'sack' ? lp.end.tackler : lp.result?.turnover && c?.side === 'def' ? c : null, a = this.actorOf(p);
     return a && !p.downed && !(a.anim.fallK > 0.15) ? p : null;
@@ -1605,11 +2003,13 @@ export class Stage {
       // running under it, and comes down with it on the returner.
       const T = K.F, D = this.dir, b = this.world(lp.ball.x, lp.ball.y, lp.ball.z ?? 0), land = this.world(T.tx, T.ty);
       const me = lp.p2 ? null : this.actorOf(lp.control), half = Math.tan((this.rig.cal.gameplay.fov * (this.camera.aspect < 1.1 ? 1.35 : 1) * Math.PI) / 360);
-      const y = 4.4 + clampN((b.y - 4) * 0.6, 0, 16), dn = Math.atan(0.86 * half), up = Math.atan(0.8 * half);
-      let lx = b.x - D * (12.5 + b.y * 0.36);
+      // (On a touch screen the ball stays below the score and the prompt, which stand along the top edge.)
+      const y = 4.4 + clampN((b.y - 4) * 0.6, 0, 16), dn = Math.atan(0.86 * half), up = Math.atan((!TOUCH ? 0.8 : this.camera.aspect < 1.1 ? 0.56 : 0.68) * half);
+      // (Farther back there, or it is the ball or your man, not both.)
+      let lx = b.x - D * (12.5 + b.y * (TOUCH ? 0.55 : 0.36));
       // Your cover man stays in it, if he is in the race at all (the kicker himself is not).
       const run = me && lp.control !== lp.kicker && (land.x - me.pos.x) * D > -4 ? me : null;
-      if (run) lx = D * Math.min(lx * D, run.pos.x * D - Math.max(6, y / Math.tan(dn + 0.2)));
+      if (run) lx = D * Math.min(lx * D, run.pos.x * D - Math.max(6, y / Math.tan(dn + (TOUCH ? 0.08 : 0.2))));
       const start = this.world(T.sx, T.sy);
       H.pos.set(clampN(D * Math.max(lx * D, start.x * D - 13), -19, 119), y, start.z * 0.3 + (b.z * 0.6 + land.z * 0.1));
       H.fov = this.rig.cal.gameplay.fov;
@@ -1626,23 +2026,33 @@ export class Stage {
       // He and the spot it comes down on stand at the bottom of the frame; the lens tilts up
       // only as far as it takes to keep the ball in the picture, so it rises with the kick, and
       // comes down with it to the view the return is run from.
-      const T = K.F, land = this.world(T.tx, T.ty), b = this.world(lp.ball.x, lp.ball.y, lp.ball.z ?? 0), D = this.dir, y = 3.1;
+      const T = K.F, land = this.world(T.tx, T.ty), b = this.world(lp.ball.x, lp.ball.y, lp.ball.z ?? 0), D = this.dir, y = 2.4;
       H.at.set((land.x + ret.pos.x) / 2, 0, (land.z + ret.pos.z) / 2);
-      H.fov = this.rig.cal.gameplay.fov;
+      // (A kick that comes down deep in the end zone leaves the lens no room behind him: it opens wider
+      // instead, or the ball was out of the picture for most of its flight.)
+      // (Not in an upright picture, which is high enough for it.)
+      H.fov = this.rig.cal.gameplay.fov + 6 + (this.camera.aspect < 1.1 ? 0 : 16) * clampN((Math.max(land.x - 100, -land.x) - 5) / 1.5, 0, 1);
       const half = Math.tan((H.fov * (this.camera.aspect < 1.1 ? 1.35 : 1) * Math.PI) / 360);
-      // As close behind him as leaves room for a ball at the top of its flight over his head.
+      // As close behind him as leaves room for a ball at the top of its flight over his head: he is
+      // the one it is about, and from far off the picture is mostly the paint of the end zone.
+      // (On a touch screen the score and the prompt stand along the top edge: there the ball stays
+      // below them, and his feet low enough that the paint does not fill the rest.)
+      const tight = TOUCH, upright = this.camera.aspect < 1.1, roof = tight ? (upright ? 0.46 : 0.6) : 0.76, sole = upright ? 0.5 : 0.62;
       let lx = 0, feet = 0, far = 0, most = 0, need = 0;
-      for (let back = 10.5; back < 21; back += 0.5) {
-        lx = clampN(H.at.x + D * (back + Math.hypot(land.x - ret.pos.x, land.z - ret.pos.z) * 0.7), -19, 119);
+      // (Nor any farther back than the photographers behind the end line, unless it is out by the pylon,
+      // where there are none: see offLimits.)
+      const end = 13.8 + 5.2 * clampN((Math.abs(H.at.z) - 19) / 4, 0, 1);
+      for (let back = 7.5; back < 15; back += 0.5) {
+        lx = clampN(H.at.x + D * (back + Math.hypot(land.x - ret.pos.x, land.z - ret.pos.z) * 0.7), -end, 100 + end);
         // (Not in among the goalposts: just in front of them, or well behind.)
         const past = D > 0 ? lx - 108.6 : -8.6 - lx;
         if (past > 0 && past < 3.4) lx -= D * past;
         feet = Math.max(4, Math.min(Math.abs(lx - land.x), Math.abs(lx - ret.pos.x))); far = Math.max(3, Math.abs(lx - b.x));
-        most = Math.atan(0.8 * half) - Math.atan(y / feet); need = Math.atan((b.y - y) / far) - Math.atan(0.78 * half);
+        most = Math.atan(0.9 * half) - Math.atan(y / feet); need = Math.atan((b.y - y) / far) - Math.atan(roof * half);
         if (need <= most) break;
       }
       H.pos.set(lx, y, H.at.z * 0.94);
-      const el = Math.min(most, Math.max(-0.16, need));
+      const el = Math.min(most, Math.max(tight ? Math.atan(sole * half) - Math.atan(y / feet) : -0.16, need));
       const br = Math.atan2(ret.pos.z - H.pos.z, Math.abs(ret.pos.x - H.pos.x)), bb = Math.atan2(b.z - H.pos.z, far);
       const turn = clampN((br + bb) / 2, br - 0.3, br + 0.3);
       H.look.set(H.pos.x - D * Math.cos(el) * Math.cos(turn) * 20, y + Math.sin(el) * 20, H.pos.z + Math.cos(el) * Math.sin(turn) * 20);
@@ -1658,14 +2068,15 @@ export class Stage {
       // The ball where it is drawn, giving way to the posts as it reaches them.
       const b = this.world(lp.ball.x, lp.ball.y, Math.max(1.2, lp.ball.z ?? 1)), w = clampN((u - 0.45) / 0.4, 0, 1);
       H.look.set(b.x + (post - b.x) * w, b.y + (6 - b.y) * w, b.z * (1 - w));
-      H.fov = 46 + (clampN((2 * Math.atan(11.5 / far)) / (Math.PI / 180), 17, 40) - 46) * k;
+      // (Close enough that the posts are what the picture is about: is it good or not.)
+      H.fov = 46 + (clampN((2 * Math.atan(Math.max(8, 4.8 / this.camera.aspect) / far)) / (Math.PI / 180), 13, 40) - 46) * k;
       H.runOn = false;
       return H;
     }
     if (lp.phase !== 'dead' || !this.heroNow || this.hero?.lp !== lp) return null;
     const c = this.actorOf(this.hero.p);
     if (!c) return null;
-    const t = this.last / 1000 - this.hero.t0 + 0.55, h = c.fig?.template.height ?? c.body.height;
+    const t = this.clock - this.hero.t0 + 0.55, h = c.fig?.template.height ?? c.body.height;
     const corner = () => Math.atan2((c.pos.z >= 0 ? 37 : -37) - H.at.z, (c.pos.x > 50 ? 124 : -24) - H.at.x);
     if (H.lp !== lp) {
       H.lp = lp; H.at.copy(c.pos);
@@ -1678,7 +2089,7 @@ export class Stage {
       for (const off of [0, 0.35, -0.35, 0.75, -0.75, 1.15, -1.15, 1.6, -1.6, 2.1, -2.1, 2.6, -2.6]) {
         const a = corner() + off, hx = Math.cos(a), hz = Math.sin(a), px = c.pos.x - hx * R0, pz = c.pos.z - hz * R0;
         // (On the grass, and out of the goalposts.)
-        if (off && (px < -20 || px > 120 || Math.abs(pz) > 28 || (Math.abs(pz) < 4.5 && (Math.abs(px - 110) < 2.4 || Math.abs(px + 10) < 2.4)))) continue;
+        if (off && offLimits(px, pz)) continue;
         let cost = Math.abs(off) * 0.55;
         for (const o of this.actors.values()) {
           if (o === c || !o.root.visible) continue;
@@ -1716,40 +2127,97 @@ export class Stage {
     if (!a || !R.tape.length) return;
     const near = R.tape.reduce((q, s) => (Math.abs(s.t) < Math.abs(q.t) ? s : q)), at = this.world(near.at[R.who][0], near.at[R.who][1], 0, new THREE.Vector3());
     const way = this.dir * R.face > 0 ? 0 : Math.PI, pos = new THREE.Vector3(), from = new THREE.Vector3(), to = new THREE.Vector3();
-    const wide = R.lp.players.map((q) => this.actorOf(q)?.body.r ?? 0.6);
+    // (As wide as they are with their wings or their tails: one flew by right in front of him.)
+    const who = R.lp.players.map((q) => this.actorOf(q)), wide = who.map((q) => Math.max(q?.body.r ?? 0.6, q?.body.foot?.side ?? 0)), tall = who.map((q) => q?.fig?.template.height ?? q?.body.height ?? 1.6);
+    const h = tall[R.who], low = 0.95 + h * 0.2, t0 = R.tape[0].t;
+    // (On an upright phone a long body or a wide pair of wings needs a lens farther off to be in it whole.
+    // Nor may he run past so close that he is cut off.)
+    const F = a.body.foot, least = Math.max(F.front, F.back, F.side) / (0.52 * this.camera.aspect), room = Math.max(3.2, least, h * 2.1);
     let best = Infinity;
-    for (const turn of [0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2]) for (const back of [8, 10, 6.5]) {
-      const x = at.x + Math.cos(way + turn) * back, z = at.z + Math.sin(way + turn) * back;
+    // (Ahead of him, beside him or behind him: on a run up the middle everything ahead of him is the
+    // backs of two lines, and from behind the lens sees him go in with the stands before him.)
+    const last = R.tape[R.tape.length - 1], flight = R.tape.filter((s) => s.ball).length;
+    for (const turn of [0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2, 1.55, -1.55, 1.94, -1.94, 2.24, -2.24, 2.54, -2.54, 2.84, -2.84]) for (const far of [8, 10, 6.5]) {
+      const back = Math.max(far, least), x = at.x + Math.cos(way + turn) * back, z = at.z + Math.sin(way + turn) * back;
       // (On the grass, off the benches and out of the goalposts.)
-      if (x < -21 || x > 121 || Math.abs(z) > 28.5 || Math.abs(z) < 4.5 && (Math.abs(x - 110) < 2.6 || Math.abs(x + 10) < 2.6)) continue;
-      let cost = Math.abs(turn) + Math.abs(back - 8) * 0.12;
-      for (const s of R.tape) {
-        const w = Math.abs(s.t) < 0.8 ? 0.5 : 0.2;
-        this.world(s.at[R.who][0], s.at[R.who][1], 0, to);
-        const hx = to.x - x, hz = to.z - z, L = Math.hypot(hx, hz) || 1;
-        if (L < 3.2) cost += w * 4;
-        for (let i = 0; i < s.at.length; i++) {
-          if (i === R.who) continue;
-          this.world(s.at[i][0], s.at[i][1], 0, from);
-          const ox = from.x - x, oz = from.z - z, along = (ox * hx + oz * hz) / L;
-          if (Math.hypot(ox, oz) < wide[i] + 1.3) cost += w * 4;
-          else if (along > 0.5 && along < L - 0.6 && Math.abs(ox * hz - oz * hx) / L < wide[i] + 0.25) cost += w * (along < 5 ? 2.4 : 1);
+      if (offLimits(x, z)) continue;
+      // (Down on the grass, or on a man's shoulder when that is what it takes to see over the rest.)
+      for (const up of [0, 1.3]) {
+        let cost = Math.min(Math.abs(turn), Math.PI - Math.abs(turn)) + Math.abs(far - 8) * 0.06 + up * 0.35;
+        for (const s of R.tape) {
+          // (The last picture is held for a second and a half: that one counts the most, and then the
+          // moment itself and the first look at him.)
+          const w = s === last ? 3 : Math.abs(s.t) < 0.8 ? 0.5 : s.t - t0 < 0.7 ? 0.45 : 0.35;
+          this.world(s.at[R.who][0], s.at[R.who][1], 0, to);
+          const hx = to.x - x, hz = to.z - z, L = Math.hypot(hx, hz) || 1;
+          if (L < room) cost += w * 4;
+          // (A pass on its way to him is half of the story: rather from where it is seen to come.)
+          if (s.ball && !(this.passIn(s.ball, x, low + up, z, to, L, h, wide[R.who])?.need <= 1)) cost += 1.6 / flight;
+          for (let i = 0; i < s.at.length; i++) {
+            if (i === R.who) continue;
+            this.world(s.at[i][0], s.at[i][1], 0, from);
+            const ox = from.x - x, oz = from.z - z, along = (ox * hx + oz * hz) / L;
+            if (Math.hypot(ox, oz) < wide[i] + 1.3) cost += w * 4;
+            else if (along > 0.5 && along < L - 0.6 && Math.abs(ox * hz - oz * hx) / L < wide[i] + 0.25 && tall[i] > low + up + (h * 0.45 - low - up) * (along / L)) cost += w * (along < 5 ? 2.4 : 1);
+          }
         }
+        if (cost < best) { best = cost; pos.set(x, up, z); }
       }
-      if (cost < best) { best = cost; pos.set(x, 0, z); }
     }
     if (best === Infinity) return;
     // (The main light comes from over the lens's shoulder.)
     const o = this.stadium.sunOffset, sun = Math.atan2(o.z, o.x), lens = Math.atan2(pos.z - at.z, pos.x - at.x), off = Math.atan2(Math.sin(sun - lens), Math.cos(sun - lens));
     this.stadium.turn = clampN(off, -0.75, 0.75) - off;
-    this.reel = { lp: R.lp, a, pos, look: null };
+    // For a pass that comes to him the lens stands open from the start, and from there it only closes in:
+    // wide: how far it must be open from each moment of the clip on.
+    const wideFrom = []; let open = 0;
+    for (const s of [...R.tape].reverse()) {
+      this.world(s.at[R.who][0], s.at[R.who][1], 0, to);
+      const L = Math.hypot(to.x - pos.x, to.z - pos.z) || 1, P = s.ball && this.passIn(s.ball, pos.x, low + pos.y, pos.z, to, L, h, wide[R.who]);
+      if (P) open = Math.max(open, P.open / L);
+      wideFrom.unshift({ t: s.t - t0, open });
+    }
+    this.reel = { lp: R.lp, a, pos, look: null, from: R.lp.t, wide: wideFrom, pass: open > 0 ? R.tape.find((s) => s.ball).ball : null };
+  }
+  // A ball beside the man it flies to, as a lens at (x, y, z) sees them, L from him: how far to his side
+  // it stands and how high, as if it were as far off as he is, and how far the lens must open for them both
+  // (half the height of the picture there; need: of the most it can). A ball too far out is let go of, and
+  // so is one from behind the lens (null).
+  passIn(ball, x, y, z, man, L, h, wide) {
+    const b = this.world(ball[0], ball[1], 0, _v2), hx = (man.x - x) / L, hz = (man.z - z) / L, along = (b.x - x) * hx + (b.z - z) * hz;
+    if (along < L * 0.6) return null;
+    const C = this.camera.aspect, most = Math.tan((46 * (C < 1.1 ? 1.35 : 1) * Math.PI) / 360) * L, side = (((b.z - z) * hx - (b.x - x) * hz) / along) * L, high = y + (((ball[2] ?? 1) - y) / along) * L;
+    const base = h / 0.72, open = Math.max(base, (Math.abs(side) + 0.35 + wide) / (1.76 * C), (high + 0.35) / 1.8), need = open / most, k = clampN((2 - need) / 0.6, 0, 1) * clampN((along / L - 0.6) / 0.3, 0, 1);
+    return { need, side: side * k, high: high * k, open: base + (Math.min(open, most) - base) * k };
   }
   reelShot(H) {
-    const R = this.reel, a = R.a, h = a.fig?.template.height ?? a.body.height, y = 0.95 + h * 0.2, d = Math.hypot(a.pos.x - R.pos.x, a.pos.z - R.pos.z);
+    const R = this.reel, a = R.a, h = a.fig?.template.height ?? a.body.height, y = 0.95 + h * 0.2 + R.pos.y, d = Math.hypot(a.pos.x - R.pos.x, a.pos.z - R.pos.z);
     const want = _v.set(a.pos.x, h * 0.62 + Math.min(0.9, d * 0.03), a.pos.z);
-    if (!R.look) R.look = want.clone(); else R.look.lerp(want, 1 - Math.exp(-(this.rig.dt ?? 0.016) * 11));
+    // As close as shows him whole: by his height, and by how far he reaches to either side as he stands
+    // to the lens, with his tail or his wings, which on an upright phone is the tighter of the two.
+    // (The rig opens a staged shot by a third there.)
+    const F = a.body.foot, C = this.camera.aspect, more = C < 1.1 ? 1.35 : 1, dt = this.rig.dt ?? 0.016, lx = (a.pos.x - R.pos.x) / Math.max(0.1, d), lz = (a.pos.z - R.pos.z) / Math.max(0.1, d), side = Math.abs(Math.cos(a.yaw) * lx - Math.sin(a.yaw) * lz);
+    const wide = side * Math.max(F.front, F.back) + Math.sqrt(Math.max(0, 1 - side * side)) * F.side, deg = (k) => (2 * Math.atan(k / Math.max(1, d)) * 180) / Math.PI;
+    // While a ball lies loose the shot is about it as much as about the man who gets it: the lens looks
+    // at the middle of the two and opens up for both, as far as he stays whole.
+    const b = this.lp.ball, by = this.dir * b.y * lx - (this.los + this.dir * b.x) * lz - (a.pos.z * lx - a.pos.x * lz);
+    R.loose = (R.loose ?? 0) + ((this.lp.fumble?.state === 'loose' ? clampN(by / 2, -3, 3) : 0) - (R.loose ?? 0)) * (1 - Math.exp(-dt * 7));
+    const room = Math.max(0, Math.tan((46 * more * Math.PI) / 360) * C * d * 0.9 - wide), off = clampN(R.loose, -room, room);
+    want.x -= lz * off; want.z += lx * off;
+    // Up to a pass that comes to him the picture is of them both, the ball and him (and he stays whole).
+    const air = this.lp.thrown && b.state === 'air', P = R.pass && (air || !this.lp.thrown) ? this.passIn(air ? [b.x, b.y, b.z] : R.pass, R.pos.x, y, R.pos.z, a.pos, d, h, wide) : null;
+    const open = R.pass ? (R.wide.find((s) => s.t >= this.lp.t - R.from)?.open ?? 0) * d : 0;
+    const fov = clampN(Math.max(deg(h / 0.72), deg((wide + Math.abs(off)) / (0.86 * C)) / more, deg(open) / more), 15, 46);
+    H.fov = R.fov = R.fov == null ? fov : R.fov + (fov - R.fov) * (1 - Math.exp(-dt * 7));
+    if (R.pass) {
+      const half = Math.tan((R.fov * more * Math.PI) / 360) * d, side = Math.max(0, 0.88 * C * half - wide), ease = 1 - Math.exp(-dt * 7);
+      R.lean = R.lean == null ? (P?.side ?? 0) / 2 : R.lean + ((P?.side ?? 0) / 2 - R.lean) * ease; R.lift = R.lift == null ? P?.high ?? 0 : R.lift + ((P?.high ?? 0) - R.lift) * ease;
+      const lean = clampN(R.lean, -side, side); want.x -= lz * lean; want.z += lx * lean; want.y = clampN(R.lift + 0.35 - 0.92 * half, want.y, Math.max(want.y, 0.88 * half));
+    }
+    // (The yard the lens lags behind a man at full speed is half of an upright picture: it keeps up
+    // with him there, and wherever he stands near the edge.)
+    if (!R.look) R.look = want.clone(); else R.look.lerp(want, 1 - Math.exp(-dt * (C < 1.1 || P ? 40 : 11)));
     H.pos.set(R.pos.x, y, R.pos.z); H.look.copy(R.look);
-    H.fov = clampN((2 * Math.atan(h / (0.72 * Math.max(1, d)))) / (Math.PI / 180), 15, 46);
     H.steady = true; H.runOn = false; H.easeIn = false;
     return H;
   }
@@ -1814,17 +2282,21 @@ export class Stage {
   }
 
   // ---------- effects ----------
-  updateFx(t, dt) {
+  // late: words that are kept inside the picture. They are placed once the lens has moved, or they are
+  // where the picture was one frame ago, and a long one hangs over its edge. (They are up for as long
+  // as it takes to read them, however slowly the play goes: by the clock.)
+  updateFx(t, dt, late = false) {
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const f = this.fx[i], u = (t - f.t0) / f.dur;
+      if (f.late !== late) continue;
       if (u >= 1) { this.scene.remove(f.obj); f.dispose?.(); this.fx.splice(i, 1); continue; }
       f.update(u, dt);
     }
   }
 
-  addFx(obj, dur, update, dispose) {
+  addFx(obj, dur, update, dispose, late = false) {
     this.scene.add(obj); update(0, 0);
-    this.fx.push({ obj, t0: performance.now() / 1000, dur, update, dispose });
+    this.fx.push({ obj, t0: late ? performance.now() / 1000 : this.clock ?? 0, dur, update, dispose, late });
     if (this.fx.length > 140) { const f = this.fx.shift(); this.scene.remove(f.obj); f.dispose?.(); }
   }
 
@@ -1885,7 +2357,9 @@ export class Stage {
   // A line of text that rises and fades over a spot on the field.
   floatText(pos, text, color, size = 1) {
     if (!pos) return;
-    const tex = floatTexture(text, color);
+    // (The same words twice at once, two men having a go at him, say no more than once.)
+    if (this.words.some((o) => o.text === text && o.u < 0.75)) return;
+    const tex = floatTexture(text, wordColor(color));
     const m = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, fog: false }));
     m.renderOrder = 20;
     // Sized for the lens: the same share of the picture up close as from across the field, and
@@ -1897,37 +2371,43 @@ export class Stage {
     const x0 = pos.x, z0 = pos.z;
     m.position.set(x0, y0, z0);
     const rise = reduceMotion ? 0 : 1.1;
-    // Two at one spot (a tackle broken, and the next man's) would print over each other: the
-    // older one makes room and moves up a line.
-    const w = { x: x0, z: z0, up: 0, lift: 0, u: 0 }; for (const o of this.words) if (Math.hypot(o.x - x0, o.z - z0) < 8) o.up += h * 0.95;
+    const w = { up: 0, lift: 0, u: 0, text, dim: 1, out: false };
+    // Whole, and clear of the scorebug and the badges at the top, wherever the lens has gone: the size
+    // and the place (in the picture, from -1 to 1) of a word that hangs so high. (Come closer, the lens
+    // has less room for it.) k: how many yards of the field the picture is high there.
+    const lay = (y, pop) => {
+      _v2.set(x0, y, z0);
+      w.k = 2 * C.position.distanceTo(_v2) * Math.tan((C.fov * Math.PI) / 360);
+      w.pop = Math.min(pop, (0.84 * w.k * C.aspect) / (h * 6));
+      w.hw = (h * 6 * w.pop) / (w.k * C.aspect); w.hh = (h * w.pop) / w.k;
+      _v2.project(C);
+      w.px = clampN(_v2.x, Math.min(0, w.hw - 0.96), Math.max(0, 0.96 - w.hw)); w.py = Math.min(_v2.y, 0.58 - w.hh);
+      return _v2.z < 1 && (w.px !== _v2.x || w.py !== _v2.y);
+    };
+    // Two that would print over each other (a tackle broken, and the next man's): the older one makes
+    // room and moves up a line, or goes, when there is no room above it.
+    lay(y0, 1);
+    const below = [w]; w.to = w.py;
+    for (let i = this.words.length - 1; i >= 0; i--) {
+      const o = this.words[i]; o.to = o.py + ((o.up - o.lift) * 2) / o.k;
+      for (const b of below) if (Math.abs(o.px - b.px) < o.hw + b.hw && Math.abs(o.to - b.to) < o.hh + b.hh) o.to = b.to + b.hh + o.hh;
+      if (o.to > o.py) o.up = o.lift + ((o.to - o.py) * o.k) / 2;
+      if (o.to > 0.6 - o.hh) o.out = true; else below.push(o);
+    }
     this.words.push(w);
     this.addFx(m, 1.05, (u) => {
-      w.lift += (w.up - w.lift) * Math.min(1, (u - w.u) * 16); w.u = u;
+      const on = u - w.u;
+      w.lift += (w.up - w.lift) * Math.min(1, on * 16); w.u = u; if (w.out) w.dim = Math.max(0, w.dim - on * 9);
       m.position.y = y0 + u * rise + w.lift;
-      const pop = reduceMotion ? 1 : u < 0.12 ? 0.6 + (u / 0.12) * 0.5 : 1.1 - Math.min(0.1, (u - 0.12));
-      m.scale.set(h * 6 * pop, h * pop, 1);
-      // Whole, and clear of the scorebug and the badges at the top, wherever the lens has gone.
-      _v2.set(x0, m.position.y, z0);
-      const k = 2 * C.position.distanceTo(_v2) * Math.tan((C.fov * Math.PI) / 360), hw = (h * 6 * pop) / (k * C.aspect), hh = (h * pop) / k;
-      _v2.project(C);
-      const px = clampN(_v2.x, Math.min(0, hw - 0.96), Math.max(0, 0.96 - hw)), py = Math.min(_v2.y, 0.7 - hh);
-      if (_v2.z < 1 && (px !== _v2.x || py !== _v2.y)) m.position.copy(_v2.set(px, py, _v2.z).unproject(C)); else { m.position.x = x0; m.position.z = z0; }
-      m.material.opacity = u > 0.7 ? (1 - u) / 0.3 : 1;
-    }, () => { m.material.dispose(); tex.dispose(); const i = this.words.indexOf(w); if (i >= 0) this.words.splice(i, 1); });
+      const moved = lay(m.position.y, reduceMotion ? 1 : u < 0.12 ? 0.6 + (u / 0.12) * 0.5 : 1.1 - Math.min(0.1, (u - 0.12)));
+      m.scale.set(h * 6 * w.pop, h * w.pop, 1);
+      if (moved) m.position.copy(_v2.set(w.px, w.py, _v2.z).unproject(C)); else { m.position.x = x0; m.position.z = z0; }
+      m.material.opacity = (u > 0.7 ? (1 - u) / 0.3 : 1) * w.dim;
+    }, () => { m.material.dispose(); tex.dispose(); const i = this.words.indexOf(w); if (i >= 0) this.words.splice(i, 1); }, true);
   }
 
-  dust(pos, vx, vy) {
-    if (!pos || reduceMotion) return;
-    const m = new THREE.Mesh(DUST_GEO, new THREE.MeshBasicMaterial({ color: '#cfc3a4', transparent: true, depthWrite: false }));
-    const l = Math.hypot(vx, vy) || 1, side = (Math.random() - 0.5) * 0.5;
-    // Behind the feet, drifting back and up. World x is field x, world z is field y.
-    const x0 = pos.x - (vx / l) * 0.5 + (vy / l) * side, z0 = pos.z - (vy / l) * 0.5 - (vx / l) * side;
-    this.addFx(m, 0.5, (u) => {
-      m.position.set(x0 - (vx / l) * u * 0.6, 0.12 + u * 0.45, z0 - (vy / l) * u * 0.6);
-      m.scale.setScalar(0.7 + u * 1.6);
-      m.material.opacity = 0.5 * (1 - u);
-    }, () => m.material.dispose());
-  }
+  // Turf kicked up behind the feet, or from under a body that slides on it.
+  dust(pos, vx, vy, n = 2) { if (pos && !reduceMotion) this.turf?.scuff(pos, vx, vy, n); }
 
   confetti(pos, color) {
     if (!pos || reduceMotion) return;
@@ -1953,6 +2433,9 @@ export class Stage {
   // RESULT and the players stay down until NEXT_DOWN.
   setState(st) { this.gameState = st; }
   setInset(px) { this.insetWant = Math.max(0, px || 0); }
+  // Controls lying over the bottom of the picture while the ball is live (the receivers' numbers on a
+  // phone): nobody a shot is about stands under them.
+  setFloor(px) { this.floorWant = Math.max(0, px || 0); }
   // A panel over the right of the view (the menu): the picture slides left by half its width.
   setSideInset(px) { this.sideWant = Math.max(0, px || 0); }
   setCameraMode(m) { this.rig.setMode(m); if (this.lp?.phase === 'pre') this.drawArt(); }
@@ -2052,39 +2535,73 @@ function standIn(id) { const e = SPRITE_INDEX[id]; if (e) loadChunk(e[0]); retur
 
 // The two teams' marker colors. When the clubs' colors are close (two reds, a magenta and a
 // red), the visitors switch to white, like an away jersey, so the sides never blur together.
-// They sit on green turf, so a green (or a dark, dull one) is lifted to a shade that shows.
+// They sit on green turf, so a green (or a dark, dull one) is lifted to a shade that shows. (A blue
+// has to be lighter than a red to look as bright.)
 function onTurf(color) {
   const c = new THREE.Color(color), h = {};
   c.getHSL(h, THREE.SRGBColorSpace);
   const green = h.h > 0.22 && h.h < 0.47 && h.s > 0.2;
   if (green) c.setHSL(0.3, 0.85, 0.72, THREE.SRGBColorSpace);
-  else if (h.l < 0.45) c.setHSL(h.h, h.s, 0.45, THREE.SRGBColorSpace);
+  else c.setHSL(h.h, h.s, Math.max(h.l, h.h > 0.5 && h.h < 0.8 ? 0.62 : 0.55), THREE.SRGBColorSpace);
   return `#${c.getHexString()}`;
 }
-const teamKit = (teams) => sidesOf(teams).map((t) => (t.color === CHANGE ? t.color : onTurf(t.color)));
+const teamKit = (teams, snow) => sidesOf(teams, snow).map((t) => (t.color === CHANGE || (snow && t.color === DARK) ? t.color : onTurf(t.color)));
+
+// The man your run is for. Until he has the ball he is the one to look at and the one you will
+// steer, not the quarterback who hands it to him. (Two players share the screen: there it would tell
+// the defense that a run is coming.)
+const runnerOf = (lp) => (lp.kind === 'run' && lp.user === lp.o && lp.control && !lp.p2 && !lp.carrierSet ? lp.trick?.man ?? lp.carrier : null);
 
 // What a player on the field is called: his position, or the returner under a kick.
-const slotName = (p, lp) => (lp?.kick?.returner === p ? (lp.kick.punt ? 'PR' : 'KR') : SLOT_LABEL[p.slot] ?? p.slot);
+const slotName = (p, lp) => (lp?.kick ? (lp.kick.returner === p ? 'returner' : 'tackler') : SLOT_LABEL[p.slot] ?? p.slot);
 const SLOT_LABEL = { LE: 'DE', DT1: 'DT', DT2: 'DT', OLB: 'LB', MLB: 'LB', FS: 'S', SS: 'S', CB1: 'CB', CB2: 'CB', CB3: 'CB', WR1: 'WR', WR2: 'WR', WR3: 'WR' };
+// The line to gain: a strip with a dark, see-through one along each side.
+const GAIN = '#ffd21a';
+function gainGeometry(w, len) {
+  const pos = [], col = [], a = w / 2, b = w * 0.8, h = len / 2;
+  for (const [x1, x2, c] of [[-b, -a, [0, 0, 0, 0.4]], [a, b, [0, 0, 0, 0.4]], [-a, a, [1, 1, 1, 1]]]) for (const [x, y] of [[x1, -h], [x2, -h], [x2, h], [x1, -h], [x2, h], [x1, h]]) { pos.push(x, y, 0); col.push(...c); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  return g;
+}
+// A white band between two dark, see-through ones, which show on snow and on painted letters: the
+// ring a falling ball comes down in, and the one round the man you would switch to. (ticks: four marks
+// from that far out to the band.)
+function bandGeometry(a0, a1, a2, a3, ticks = null) {
+  const pos = [], col = [], N = 64, dark = [0, 0, 0, 0.45], white = [1, 1, 1, 0.95];
+  const quad = (a, b, c, d, k) => { for (const q of [a, b, c, a, c, d]) { pos.push(...q); col.push(...k); } };
+  for (const [r1, r2, c] of [[a0, a1, dark], [a1, a2, white], [a2, a3, dark]]) for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2, b = ((i + 1) / N) * Math.PI * 2, p = (r, t) => [Math.cos(t) * r, Math.sin(t) * r, 0];
+    quad(p(r1, a), p(r2, a), p(r2, b), p(r1, b), c);
+  }
+  if (ticks != null) for (const [w, r, c] of [[0.09, ticks - 0.05, dark], [0.045, ticks, white]]) for (let i = 0; i < 4; i++) {
+    const s = Math.sin(i * Math.PI / 2), k = Math.cos(i * Math.PI / 2), p = (u, v) => [k * u - s * v, s * u + k * v, 0];
+    quad(p(r, -w), p(a1, -w), p(a1, w), p(r, w), c);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  return g;
+}
 const BLOB_GEO = new THREE.PlaneGeometry(2, 2);
-const BASE_OFF_GEO = new THREE.RingGeometry(0.86, 1, 40);
+const BASE_OFF_GEO = new THREE.RingGeometry(0.78, 1, 48);
 const BASE_DEF_GEO = (() => {
   // Eight dashes around the ring.
   const parts = [];
-  for (let i = 0; i < 8; i++) parts.push(new THREE.RingGeometry(0.86, 1, 6, 1, (i / 8) * Math.PI * 2 + 0.12, Math.PI / 4 - 0.24));
+  for (let i = 0; i < 8; i++) parts.push(new THREE.RingGeometry(0.78, 1, 6, 1, (i / 8) * Math.PI * 2 + 0.12, Math.PI / 4 - 0.24));
   return mergeGeometries(parts);
 })();
 const BURST_GEO = new THREE.RingGeometry(0.5, 0.7, 32);
 const FLAG_GEO = new THREE.PlaneGeometry(0.45, 0.45);
-const DUST_GEO = new THREE.SphereGeometry(0.22, 7, 5);
 const CONFETTI_GEO = new THREE.PlaneGeometry(0.22, 0.12);
 
+// A soft round shadow, drawn white so that the material's color makes it (SHADE, or a team's).
+const SHADE = new THREE.Color('#0b120d');
 let blobTex = null;
 function blobTexture() {
   if (blobTex) return blobTex;
   const c = document.createElement('canvas'); c.width = c.height = 64;
   const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 2, 32, 32, 32);
-  g.addColorStop(0, 'rgba(0,0,0,0.72)'); g.addColorStop(0.45, 'rgba(0,0,0,0.42)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  g.addColorStop(0, 'rgba(255,255,255,0.72)'); g.addColorStop(0.45, 'rgba(255,255,255,0.42)'); g.addColorStop(1, 'rgba(255,255,255,0)');
   x.fillStyle = g; x.fillRect(0, 0, 64, 64);
   blobTex = new THREE.CanvasTexture(c);
   return blobTex;
@@ -2128,17 +2645,6 @@ function haloTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-function pipTexture(diamond) {
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const x = c.getContext('2d');
-  x.beginPath();
-  if (diamond) { x.moveTo(32, 6); x.lineTo(56, 32); x.lineTo(32, 58); x.lineTo(8, 32); }
-  else { x.moveTo(8, 14); x.lineTo(56, 14); x.lineTo(32, 52); }
-  x.closePath();
-  x.lineWidth = 7; x.strokeStyle = 'rgba(8,16,12,0.85)'; x.stroke();
-  x.fillStyle = '#ffffff'; x.fill();
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
 
 function slotTexture(slot, color) {
   const c = document.createElement('canvas'); c.width = 128; c.height = 56;
@@ -2152,6 +2658,9 @@ function slotTexture(slot, color) {
 
 
 // The floating type-theater line: bold outlined text on a clear background.
+// Where a lens down on the grass cannot stand: in the seats or on a bench, in the goalposts, and behind
+// the photographers at either end (press in arena/sideline.js), whose backs filled the picture.
+const offLimits = (x, z) => x < -20.5 || x > 120.5 || Math.abs(z) > 28.2 || (Math.abs(z) < 4.5 && (Math.abs(x - 110) < 2.6 || Math.abs(x + 10) < 2.6)) || (Math.abs(z) < 18 && (x < -13.8 || x > 113.8));
 function floatTexture(text, color) {
   const c = document.createElement('canvas'); c.width = 768; c.height = 128;
   const x = c.getContext('2d');
@@ -2160,6 +2669,13 @@ function floatTexture(text, color) {
   x.strokeText(text, 384, 66, 740);
   x.fillStyle = color; x.fillText(text, 384, 66, 740);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+// A football, drawn flat around the canvas's origin.
+function football(x) {
+  x.fillStyle = '#8a4b23'; x.beginPath(); x.ellipse(0, 0, 26, 15, 0, 0, Math.PI * 2); x.fill();
+  x.strokeStyle = '#ffffff'; x.lineWidth = 3; x.beginPath(); x.moveTo(-11, 0); x.lineTo(11, 0); x.stroke();
+  for (let i = -8; i <= 8; i += 4) { x.beginPath(); x.moveTo(i, -4); x.lineTo(i, 4); x.stroke(); }
 }
 
 // Small marker badges: 'QB' in gold, or a football.
@@ -2172,27 +2688,25 @@ function markTexture(kind) {
     x.fillStyle = '#ffd23f'; x.font = '700 34px "Barlow Condensed", Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
     x.fillText('QB', 48, 33);
   } else {
-    x.save(); x.translate(48, 32); x.rotate(-0.35);
-    x.fillStyle = '#8a4b23'; x.beginPath(); x.ellipse(0, 0, 26, 15, 0, 0, Math.PI * 2); x.fill();
-    x.strokeStyle = '#ffffff'; x.lineWidth = 3; x.beginPath(); x.moveTo(-11, 0); x.lineTo(11, 0); x.stroke();
-    for (let i = -8; i <= 8; i += 4) { x.beginPath(); x.moveTo(i, -4); x.lineTo(i, 4); x.stroke(); }
-    x.restore();
+    x.save(); x.translate(48, 32); x.rotate(-0.35); football(x); x.restore();
   }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
-function labelTexture(name, slot) {
-  const c = document.createElement('canvas'); c.width = 320; c.height = 64;
-  const x = c.getContext('2d');
-  x.font = '700 30px "Barlow Condensed", Arial, sans-serif';
-  const text = `${name.toUpperCase()}  ·  ${slot}`;
-  const w = Math.min(316, x.measureText(text).width + 28);
-  x.fillStyle = 'rgba(10,22,16,0.82)';
-  const x0 = (320 - w) / 2;
-  x.beginPath(); x.roundRect(x0, 10, w, 44, 8); x.fill();
-  x.fillStyle = '#ffffff'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 160, 33);
+// The plate with a man's name: what he is, a football in front of it while he has the ball, and a
+// tip in the yellow of the ring that points at him.
+function labelTexture({ name, what, ball }) {
+  const c = document.createElement('canvas'), font = '700 42px "Barlow Condensed", Arial, sans-serif';
+  let x = c.getContext('2d'); x.font = font;
+  const text = `${name.toUpperCase()}  ·  ${what}`, in0 = ball ? 74 : 20;
+  c.width = Math.ceil(x.measureText(text).width) + in0 + 20; c.height = 84;
+  x = c.getContext('2d'); x.font = font;
+  x.fillStyle = 'rgba(8,16,24,0.88)'; x.fillRect(0, 0, c.width, 62);
+  if (ball) { x.save(); x.translate(42, 31); x.scale(0.9, 0.9); x.rotate(-0.35); football(x); x.restore(); }
+  x.fillStyle = '#ffffff'; x.textBaseline = 'middle'; x.fillText(text, in0, 33);
+  x.fillStyle = '#ffe14d'; x.beginPath(); x.moveTo(c.width / 2 - 17, 62); x.lineTo(c.width / 2 + 17, 62); x.lineTo(c.width / 2, 82); x.fill();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  return { tex: t, aspect: 5, share: w / 320 };
+  return { tex: t, aspect: c.width / c.height };
 }
 
 // A flat ribbon along points on the turf, with an arrowhead or a block at the end.

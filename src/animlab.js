@@ -40,12 +40,16 @@ export const LAB_STATES = {
   give: { speed: 0.2, s: (u) => ({ mode: 'live', mesh: u % 1.4 > 0.5 && u % 1.4 < 1.1 ? 1 : 0, give: true, meshSide: 1, carrier: u % 1.4 < 0.9 }) },
   take: { speed: 0.5, s: (u) => ({ mode: 'live', mesh: u % 1.4 > 0.5 && u % 1.4 < 1.1 ? 1 : 0, give: false, meshSide: -1, carrier: u % 1.4 > 0.9 }) },
   catch: { speed: 0.6, s: (u) => { const k = (u % 1.6) / 1.6; return { mode: 'live', reach: k < 0.5 ? k * 2 : 0, carrier: k >= 0.5 }; } },
-  block: { speed: 0.3, s: () => ({ mode: 'live', engaged: true, pushSide: 0 }) },
+  block: { speed: 0.12, s: (u) => ({ mode: 'live', engaged: true, pushSide: 1, jam: Math.sin(u * 5.6), twist: Math.sin(u * 3 + 1.9), pop: Math.exp(-u * 8) }) },
   tackle: { speed: 0.7, s: (u) => { const k = (u % 2) / 2; return { mode: 'live', dive: k < 0.6 ? Math.min(1, k / 0.15) : Math.max(0, 1 - (k - 0.6) / 0.2) }; } },
   tackled: { speed: 0, s: (u) => { const k = (u % 2.4) / 2.4; return { mode: 'live', fall: k < 0.25 ? k / 0.25 : k < 0.7 ? 1 : Math.max(0, 1 - (k - 0.7) / 0.3), fallDir: [0, -1] }; } },
   juke: { speed: 0.7, s: (u) => { const k = (u % 1.2) / 0.35, side = Math.floor(u / 1.2) % 2 ? 1 : -1; return { mode: 'live', carrier: true, juke: k < 1 ? Math.sin(k * Math.PI) * side : 0, jukeU: k < 1 ? k : null, jukeSide: side }; } },
   truck: { speed: 0.8, s: (u) => { const k = (u % 1.2) / 0.4; return { mode: 'live', carrier: true, truck: k < 1 ? Math.sin(k * Math.PI) : 0, truckU: k < 1 ? k : null }; } },
   spin: { speed: 0.6, s: (u) => { const k = (u % 1.4) / 0.45; return { mode: 'live', carrier: true, spin: k < 1 ? k * Math.PI * 2 : null, spinU: k < 1 ? k : null }; } },
+  // A blow taken on the run, and the ways off a block: under his arm, over his shoulder, straight
+  // through him; and the man they are done to.
+  stagger: { speed: 0.75, s: (u) => { const k = (u % 1.2) / 0.55; return { mode: 'live', carrier: true, staggerU: k < 1 ? k : null, staggerSide: Math.floor(u / 1.2) % 2 ? 1 : -1 }; } },
+  ...Object.fromEntries(['rip', 'swim', 'bull', 'beaten'].map((m) => [`shed-${m}`, { speed: m === 'beaten' ? 0.15 : 0.5, s: (u) => { const k = (u % 1.2) / 0.5; return { mode: 'live', freeU: k < 1 ? k : null, freeMove: m, freeSide: 1 }; } }])),
   celebrate: { speed: 0, s: () => ({ mode: 'dead', celebrate: 1 }) },
   // Brought down and up again the way the simulation times it (Animator.lie): onto his front, his
   // back and his side, and the tackler who goes down with him.
@@ -53,24 +57,24 @@ export const LAB_STATES = {
   'down-back': { speed: 0, s: (u) => fallen(u, [0, -1]) },
   'down-side': { speed: 0, s: (u) => fallen(u, [1, 0.1]) },
   'down-tackler': { speed: 0, s: (u) => ({ ...fallen(u, [0.2, 1]), grab: 1, pounce: true, fallA: 1.34 }) },
+  // Coming about on the spot, as they do between plays: half round, a moment, and back.
+  turn: { speed: 0, turn: (u) => { const k = u % 1.8; return (k < 0.85 ? 3.4 * Math.min(1, k / 0.12, (0.85 - k) / 0.12) : 0) * (Math.floor(u / 1.8) % 2 ? -1 : 1); }, s: () => ({ mode: 'dead' }) },
   // A hard start, a stop and a cut, for the weight of the body.
   'start-stop': { speed: 0, v: (u) => { const k = u % 3; return k < 0.7 ? k / 0.7 : k < 1.7 ? 1 : Math.max(0, 1 - (k - 1.7) / 0.35); }, s: () => ({ mode: 'live' }) },
   ...Object.fromEntries(['joy', 'cheer', 'roar', 'flex', 'pump', 'bump', 'point', 'clap', 'wag', 'help', 'slump'].map((m) => [`mood-${m}`, { speed: 0, s: (u) => ({ mode: 'dead', mood: m, moodT: u }) }])),
 };
 // u seconds after contact: down in half a second, on the turf for one, up in 0.8, then standing.
 function fallen(u0, fallDir) {
-  const u = u0 % 3.4, k = u / 0.5, fall = u > 2.3 ? 0 : k >= 0.92 ? 1 : k < 0.18 ? 0 : ((k - 0.18) / 0.74) ** 1.9;
-  return { mode: 'dead', fall, fallA: 1.5, fallDir, fallSim: true, flatT: Math.max(0, u - 0.5), impact: 0.7, rise: u > 1.5 && u < 2.3 ? (u - 1.5) / 0.8 : null };
+  const u = u0 % 3.4, k = Math.min(1, u / 0.47), fall = u > 2.3 ? 0 : 0.37 * k + 0.63 * k ** 2.2;
+  return { mode: 'dead', fall, fallA: 1.5, fallDir, fallSim: true, hitT: u, flatT: Math.max(0, u - 0.5), impact: 0.7, rise: u > 1.5 && u < 2.3 ? (u - 1.5) / 0.8 : null };
 }
 
 // ---------- measuring the rendered mesh ----------
 // A sample of the model's vertices, each tagged with the body part its strongest bone belongs
 // to (the rig's part for that bone or the nearest ancestor that has one).
 function sampleMesh(fig, n = 900) {
-  const parts = new Map();
-  for (const e of fig.rig?.bones ?? []) e.bone.traverse((c) => { if (c.isBone && !parts.has(c)) parts.set(c, e.part); });
-  // Rig entries deeper in a chain take over their own subtree.
-  for (const e of fig.rig?.bones ?? []) parts.set(e.bone, e.part);
+  const own = new Map((fig.rig?.bones ?? []).map((e) => [e.bone, e.part])), parts = new Map();
+  fig.root.traverse((b) => { if (b.isBone) for (let p = b; p && !parts.has(b); p = p.parent) if (own.has(p)) parts.set(b, own.get(p)); });
   const meshes = [];
   fig.root.traverse((o) => { if (o.isMesh && o.visible) meshes.push(o); });
   const total = meshes.reduce((a, o) => a + o.geometry.attributes.position.count, 0);
@@ -233,12 +237,12 @@ export function runState(fig, id, state, secs = 2, dt = 1 / 30, meter = null, an
   let yaw = 0, x = 0, z = 0, u = 0;
   const warm = 0.6;
   for (let f = 0; u < secs + warm; f++, u += dt) {
-    const turn = L.zig ? Math.cos(u * 2.6) * 2.2 : 0, speed = (L.v ? L.v(u) : L.speed) * top;
+    const turn = L.turn ? L.turn(u) : L.zig ? Math.cos(u * 2.6) * 2.2 : 0, speed = (L.v ? L.v(u) : L.speed) * top;
     yaw += turn * dt;
     const dir = L.back ? -1 : 1;
     if (L.side) { x += Math.cos(yaw) * speed * dt; z -= Math.sin(yaw) * speed * dt; } else { x += Math.sin(yaw) * speed * dt * dir; z += Math.cos(yaw) * speed * dt * dir; }
     fig.group.position.set(x, 0, z); fig.group.rotation.y = yaw + (anim.yawOffset ?? 0);
-    const s = { top, height: H, speed, turn, set: true, hover: anim.style === 'flyer', ...(L.side && { vf: 0, vs: speed }), ...L.s(u) };
+    const s = { top, height: H, speed, turn, course: yaw, set: true, hover: anim.style === 'flyer', ...(L.side && { vf: 0, vs: speed }), ...L.s(u) };
     anim.update(dt, s);
     driveModel(fig, anim, s, dt);
     fig.group.rotation.y = yaw + (anim.yawOffset ?? 0);
@@ -349,12 +353,12 @@ export function startLab(root = document.body) {
     L.u += dt;
     const S = LAB_STATES[L.state], H = L.fig.template.height, speed = (S.v ? S.v(L.u) : S.speed) * TOP;
     // Back and forth over twelve yards, so the camera keeps it framed.
-    const turn = S.zig ? Math.cos(L.u * 2.6) * 2.2 : 0;
+    const turn = S.turn ? S.turn(L.u) : S.zig ? Math.cos(L.u * 2.6) * 2.2 : 0;
     L.yaw += turn * dt;
     const dir = S.back ? -1 : 1;
     if (S.side) { L.x += Math.cos(L.yaw) * speed * dt; L.z -= Math.sin(L.yaw) * speed * dt; } else { L.x += Math.sin(L.yaw) * speed * dt * dir; L.z += Math.cos(L.yaw) * speed * dt * dir; }
     if (Math.hypot(L.x, L.z) > 12) { L.x = L.z = 0; L.meter.havePrev = false; }
-    const s = { top: TOP, height: H, speed, turn, set: true, hover: L.anim.style === 'flyer', ...(S.side && { vf: 0, vs: speed }), ...S.s(L.u) };
+    const s = { top: TOP, height: H, speed, turn, course: L.yaw, set: true, hover: L.anim.style === 'flyer', ...(S.side && { vf: 0, vs: speed }), ...S.s(L.u) };
     L.anim.update(dt, s);
     L.fig.group.position.set(L.x, 0, L.z);
     driveModel(L.fig, L.anim, s, dt);

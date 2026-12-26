@@ -5,7 +5,7 @@ import * as THREE from 'three';
 const KINDS = {
   rain: { n: 4200, box: [46, 26, 46], vel: [2.2, -27, 1.2], swirl: 0, size: [0.013, 0.95], color: '#c6d6f4', alpha: 0.42, near: 2.2 },
   hail: { n: 2600, box: [44, 22, 44], vel: [1.1, -2.7, 0.5], swirl: 0.7, size: [0.055, 0], color: '#f3f8ff', alpha: 0.95, near: 1.2 },
-  sand: { n: 1500, box: [52, 15, 52], vel: [13, -0.35, 2.5], swirl: 0.5, size: [0.018, 0.7], color: '#e6c48a', alpha: 0.34, near: 2 },
+  sand: { n: 1500, box: [52, 15, 52], vel: [7.5, -0.4, 16], swirl: 0.5, size: [0.018, 0.9], color: '#efd3a2', alpha: 0.4, near: 2 },
 };
 
 export class Weather {
@@ -42,21 +42,21 @@ export class Weather {
       fragmentShader: 'varying vec2 vQ; varying float vL; void main() { float r = length(vQ), k = smoothstep(0.55, 0.85, r) * (1.0 - smoothstep(0.88, 1.0, r)) + (1.0 - smoothstep(0.0, 0.3, r)) * step(vL, 0.25); gl_FragColor = vec4(0.86, 0.92, 1.0, k * (1.0 - vL) * 0.5); }' }));
     m.frustumCulled = false; m.renderOrder = 3; this.group.add(m);
   }
-  // Dust: sheets of it rolling low across the field, thin where the lens is among the players, and
-  // great banks that go slowly round over the stands with the lamps behind them.
+  // Dust: great thin banks of it that go slowly round over the stands with the lamps behind them.
+  // (What blows over the field itself is drawn on the grass: see uDrift in turf.js. Hung in the air
+  // there it stood in front of the play as brown lumps.)
   dust(U) {
-    const n = 58, far = 14, S = new Float32Array(n * 4), g = new THREE.InstancedBufferGeometry(); for (let i = 0; i < n; i++) { for (let k = 0; k < 3; k++) S[i * 4 + k] = Math.random(); if (i < far) S[i * 4] = (i + 0.6 * Math.random()) / far; S[i * 4 + 3] = i < far ? 1 : 0; }
-    g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]); g.setAttribute('s', new THREE.InstancedBufferAttribute(S, 4)); g.instanceCount = n;
+    const n = 14, S = new Float32Array(n * 3), g = new THREE.InstancedBufferGeometry(); for (let i = 0; i < n; i++) { S[i * 3] = (i + 0.6 * Math.random()) / n; S[i * 3 + 1] = Math.random(); S[i * 3 + 2] = Math.random(); }
+    g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]); g.setAttribute('s', new THREE.InstancedBufferAttribute(S, 3)); g.instanceCount = n;
     const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { uTime: U.uTime, uNight: U.uNight, uNoise: U.uGrass }, transparent: true, depthWrite: false,
       vertexShader: /* glsl */`
-        attribute vec4 s; uniform float uTime; varying vec2 vQ; varying float vA, vS;
+        attribute vec3 s; uniform float uTime; varying vec2 vQ; varying float vA, vS;
         void main() {
-          float z = fract(s.z * 17.0) - 0.5, a = s.x * 6.2832 + uTime * 0.018; vec3 at = vec3(mod(s.x * 180.0 + uTime * (3.0 + 3.0 * s.y), 180.0) - 40.0, 0.9 + s.z * 1.5, z * 76.0); vec2 size = vec2(17.0, 2.2 + s.y * 1.8);
-          if (s.w > 0.5) { at = vec3(50.0 + cos(a) * (124.0 + 26.0 * s.z), 21.0 + 13.0 * s.y, sin(a) * (84.0 + 26.0 * s.z)); size = vec2(58.0, 13.0 + 6.0 * s.z); }
-          vec4 mv = viewMatrix * vec4(at, 1.0); float d = -mv.z; mv.xy += position.xy * size; vQ = position.xy; vS = s.x * 9.0 + uTime * (s.w > 0.5 ? 0.008 : 0.02);
-          vA = s.w > 0.5 ? smoothstep(50.0, 95.0, d) * 0.95 : 0.7 * smoothstep(18.0, 46.0, d); gl_Position = projectionMatrix * mv; if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          float a = s.x * 6.2832 + uTime * 0.018; vec3 at = vec3(50.0 + cos(a) * (124.0 + 26.0 * s.z), 21.0 + 13.0 * s.y, sin(a) * (84.0 + 26.0 * s.z));
+          vec4 mv = viewMatrix * vec4(at, 1.0); mv.xy += position.xy * vec2(58.0, 13.0 + 6.0 * s.z); vQ = position.xy; vS = s.x * 9.0 + uTime * 0.008;
+          vA = smoothstep(50.0, 95.0, -mv.z) * 0.5; gl_Position = projectionMatrix * mv; if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
-      fragmentShader: 'uniform sampler2D uNoise; uniform float uNight; varying vec2 vQ; varying float vA, vS; void main() { float a = texture2D(uNoise, vQ * vec2(0.34, 0.15) + vS).b, b = texture2D(uNoise, vQ * vec2(0.9, 0.4) - vS * 1.7).b, k = smoothstep(0.36, 0.62, a * 0.62 + b * 0.38) * smoothstep(1.0, 0.35, length(vQ)), lit = smoothstep(0.32, 0.7, b); gl_FragColor = vec4(mix(mix(vec3(0.72, 0.56, 0.35), vec3(0.93, 0.79, 0.55), lit), mix(vec3(0.33, 0.215, 0.125), vec3(0.74, 0.52, 0.31), lit), uNight), vA * k); }' }));
+      fragmentShader: 'uniform sampler2D uNoise; uniform float uNight; varying vec2 vQ; varying float vA, vS; void main() { float a = texture2D(uNoise, vQ * vec2(0.34, 0.15) + vS).b, b = texture2D(uNoise, vQ * vec2(0.9, 0.4) - vS * 1.7).b, k = smoothstep(0.36, 0.62, a * 0.62 + b * 0.38) * smoothstep(1.0, 0.35, length(vQ)), lit = smoothstep(0.32, 0.7, b); gl_FragColor = vec4(mix(mix(vec3(0.72, 0.56, 0.35), vec3(0.93, 0.79, 0.55), lit), mix(vec3(0.46, 0.33, 0.21), vec3(0.80, 0.60, 0.39), lit), uNight), vA * k); }' }));
     m.frustumCulled = false; m.renderOrder = 5; this.group.add(m);
   }
   dispose() { this.scene.remove(this.group); this.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); }

@@ -12,7 +12,7 @@ export const BIND = {
   truck: { codes: ['KeyE'], kb: 'E', pad: 'X', p2: 'L', does: 'Truck' },
   spin: { codes: ['KeyR'], kb: 'R', pad: 'B', p2: 'K', does: 'Spin' },
   switch: { codes: ['KeyQ', 'Tab'], kb: 'Q', pad: 'Y', p2: '.', does: 'Switch player' },
-  switchBack: { codes: [], kb: 'Shift + Q', pad: 'LB', p2: null, does: 'Previous defender' },
+  switchBack: { codes: [], kb: 'Shift + Q', pad: 'LB', p2: null, does: 'Switch back to the one before' },
   switchAim: { codes: [], kb: 'Click', pad: 'Right stick', p2: null, does: 'Switch to the player that way' },
   throw: { codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'], kb: '1-5', pad: 'A B X Y RB', p2: null, does: 'Throw to that receiver' },
   lob: { codes: [], kb: 'Shift + 1-5', pad: 'LB + button', p2: null, does: 'Lob' },
@@ -22,7 +22,7 @@ export const BIND = {
   hot: { codes: ['KeyB'], kb: 'B', pad: null, p2: null, does: 'New route for a receiver' },
   motion: { codes: ['KeyN'], kb: 'N', pad: null, p2: null, does: 'Move a man' },
   change: { codes: ['Escape'], kb: 'Esc', pad: 'B', p2: null, does: 'Back to the plays' },
-  fits: { codes: ['Enter', 'NumpadEnter'], kb: 'Enter', pad: 'A', p2: null, does: 'Call the gold one, the best play here' },
+  fits: { codes: ['Enter', 'NumpadEnter'], kb: 'Enter', pad: 'A', p2: null, does: 'Make the best call, the one that is marked' },
   again: { codes: ['KeyR'], kb: 'R', pad: null, p2: null, does: 'Call your last play again' },
   pick: { codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'], kb: '1-9', pad: 'D-pad + A', p2: '1-9', does: 'Pick' },
   card: { codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], kb: '1-3', pad: 'D-pad + A', p2: '1-3', does: 'Pick a card' },
@@ -53,56 +53,50 @@ export const BIND = {
 export const isKey = (id, code) => BIND[id].codes.includes(code);
 
 // The controls for each moment of play, in the order they are shown. Each entry is a binding
-// and what it does right then. live3d.js decides which moment it is (controlContext).
+// and what it does right then. live3d.js decides which moment it is (controlContext). (The moments
+// at the line are not here: the buttons of the strip that is up there carry their own keys.)
 export const CONTEXTS = {
   select: [['card', 'Pick'], ['fits', 'Best call'], ['all', 'Every play']],
   select1: [['pick', 'Pick a category'], ['fits', 'Best call'], ['all', 'Every play'], ['back', 'Back']],
   selectPage: [['pick', 'Pick'], ['fits', 'Best call'], ['page', 'More plays'], ['back', 'Back']],
   selectAll: [['all', 'Back'], ['fits', 'Best call']],
   select2p: [['pick', 'Pick'], ['page', 'More plays'], ['back', 'Back']],
-  lining: [['action', 'Hurry to the line']],
-  preOff: [['action', 'Snap'], ['audible', 'Switch play'], ['hot', 'New route'], ['motion', 'Move a man'], ['change', 'Back to plays']],
-  preOffRun: [['action', 'Snap'], ['audible', 'Switch play'], ['flip', 'Flip the run'], ['motion', 'Move a man'], ['change', 'Back to plays']],
-  preDef: [['action', 'Start'], ['switch', 'Next defender'], ['switchAim', 'Pick one'], ['audible', 'Guard deep or short'], ['hot', 'Fake a blitz'], ['motion', 'Hide the blitz'], ['change', 'Back to plays']],
-  preKick: [['action', 'Snap'], ['change', 'Back to plays']],
-  preKickoff: [['action', 'Kick off'], ['change', 'Back to plays']],
-  preReturn: [['action', 'Start']],
-  preOff2p: [['action', 'Snap'], ['change', 'Back to plays']],
-  preCoach: [['action', 'Snap now'], ['change', 'Back to plays']],
-  preDef2p: [['switch', 'Pick a defender']],
+  preDef2p: [['switch', 'Switch player']],
   qb: [['throw', 'Throw (tap touch, hold bullet)'], ['lob', 'Lob'], ['move', 'Place the ball'], ['away', 'Throw away']],
-  air: [['move', 'Adjust'], ['action', 'Go up for it']],
+  air: [['action', 'Go up for it']],
   carrier: [['move', 'Run'], ['sprint', 'Sprint'], ['action', 'Juke'], ['spin', 'Spin'], ['truck', 'Truck']],
   carrierQB: [['move', 'Run'], ['sprint', 'Sprint'], ['action', 'Juke'], ['spin', 'Spin'], ['truck', 'Truck'], ['away', 'Slide']],
-  defense: [['move', 'Pursue'], ['sprint', 'Sprint'], ['action', 'Dive / tackle'], ['switch', 'Best man (tap again: next)'], ['switchAim', 'Pick one']],
+  defense: [['move', 'Pursue'], ['sprint', 'Sprint'], ['action', 'Dive / tackle'], ['switch', 'Switch player'], ['switchAim', 'Pick one']],
   returner: [['move', 'Get under it'], ['sprint', 'Sprint'], ['fair', 'Fair catch']],
   kickReturner: [['move', 'Get under it'], ['sprint', 'Sprint']],
-  coverKick: [['move', 'Cover'], ['sprint', 'Sprint'], ['action', 'Dive'], ['switch', 'Best man'], ['switchAim', 'Pick one']],
+  coverKick: [['move', 'Cover'], ['sprint', 'Sprint'], ['action', 'Dive'], ['switch', 'Switch player'], ['switchAim', 'Pick one']],
   blocker: [['move', 'Move'], ['sprint', 'Sprint']],
-  picker: [['choice', 'Pick one'], ['change', 'Close']],
   dead: [['skip', 'Next play']],
   final: [['next', 'Continue'], ['details', 'Box score']],
 };
 
 // The first-time prompts: what matters most at a moment, two or three keys at the most, for
-// someone who has never played. The ones before a snap say what comes after it too, while there
-// is still time to read. live3d.js shows each only the first times its moment comes up. `touch`
+// someone who has never played. The ones before a snap say what comes after it, while there is
+// still time to read: the red button under them says the rest. live3d.js shows each only the first
+// times its moment comes up. `touch`
 // says the same for the buttons on a touch screen.
 export const LESSONS = {
-  pick: { keys: [['card', 'Pick a play'], ['fits', 'Call the gold one']], touch: 'Tap a play to call it. Gold is the best call.' },
-  pickDef: { keys: [['card', 'Pick a defense'], ['fits', 'Call the gold one']], touch: 'Tap a defense to call it. Gold is the best call.' },
-  snapPass: { keys: [['action', 'Snap'], ['throw', 'Then throw to that number']], touch: 'Tap Snap, then tap a number to throw to him' },
-  snapRun: { keys: [['action', 'Snap'], ['move', 'Then run with the ball']], touch: 'Tap Snap, then run with the stick' },
-  snap: { keys: [['action', 'Snap']], touch: 'Tap Snap when you are ready' },
-  start: { keys: [['action', 'Start the play'], ['move', 'Then chase the ball']], touch: 'Tap Start, then chase the ball with the stick' },
+  pick: { keys: [['card', 'Pick a play'], ['fits', 'Best call']], touch: 'Tap a play to call it. The best call is marked.' },
+  pickDef: { keys: [['card', 'Pick a defense'], ['fits', 'Best call']], touch: 'Tap a defense to call it. The best call is marked.' },
+  snapPass: { keys: [['throw', 'Then throw to that number']], touch: 'Tap Snap, then tap a number to throw to him' },
+  snapRun: { keys: [['move', 'Then run with the ball']], touch: 'Tap Snap, then run with the stick' },
+  snap: { keys: [], touch: 'Tap Snap when you are ready' },
+  start: { keys: [['move', 'Then chase the ball']], touch: 'Tap Start, then chase the ball with the stick' },
   startPick: { keys: [['switch', 'Pick your defender'], ['move', 'Then chase the ball']], touch: '' },
-  kick: { keys: [['action', 'Kick']], touch: 'Tap Kick when you are ready' },
-  return: { keys: [['action', 'Ready'], ['move', 'Then catch the kick and run']], touch: 'Tap Ready, then catch the kick and run' },
-  throw: { keys: [['throw', 'Throw to that number'], ['move', 'Move']], touch: 'Tap a number to throw to him' },
+  kick: { keys: [], touch: 'Tap Kick when you are ready' },
+  return: { keys: [['move', 'Then catch the kick and run']], touch: 'Tap Ready, then catch the kick and run' },
+  throw: { keys: [['throw', 'Throw to that number: green is open'], ['move', 'Move, behind the blue line']], touch: 'Stay behind the blue line and tap a number. Green is open.' },
   catch: { keys: [['action', 'Jump for the ball']], touch: 'Tap Jump to go up for the ball' },
-  run: { keys: [['move', 'Run'], ['sprint', 'Sprint'], ['action', 'Juke']], touch: 'Run with the stick, hold Sprint for speed' },
+  run: { keys: [['move', 'Run'], ['sprint', 'Sprint'], ['action', 'Juke']], touch: 'Run with the stick. Push it to the rim to sprint.' },
   defend: { keys: [['move', 'Chase'], ['action', 'Dive at him'], ['switch', 'Switch player']], touch: 'Chase with the stick, tap Dive to tackle' },
+  defendAway: { keys: [['switch', 'Take the man in the white ring'], ['move', 'Chase']], touch: 'Tap Switch to take the man in the white ring' },
   cover: { keys: [['move', 'Chase the returner'], ['action', 'Dive at him']], touch: 'Chase the returner with the stick' },
+  loose: { keys: [['move', 'The ball is loose: get to it first']], touch: 'The ball is loose: get to it first' },
   next: { keys: [['skip', 'Next play']], touch: 'Tap the field for the next play' },
 };
 // What the game is about, for someone who has never seen football: one line over the prompt while
@@ -117,9 +111,10 @@ export const RULES = {
   fourthGoal: 'Last try. Get into the end zone, or they get the ball right here',
   stop: 'Keep them short of the yellow line for four tries and the ball is yours',
   stopGoal: 'Keep them out of the end zone for four tries and the ball is yours',
+  count: 'They start when the red button is full',
 };
 // The lesson a moment of play (a context above) calls for.
-export const LESSON_OF = { select: 'pick', select1: 'pick', select2p: 'pick', selectAll: 'pick', preOff: 'snapPass', preOffRun: 'snapRun', preOff2p: 'snap', preDef: 'start', preDef2p: 'startPick',
+export const LESSON_OF = { select: 'pick', select1: 'pick', select2p: 'pick', selectAll: 'pick', preOff: 'snapPass', preOffRun: 'snapRun', preOff2p: 'snap', preDef: 'start', liningDef: 'start', preDef2p: 'startPick',
   preKick: 'kick', preKickoff: 'kick', preReturn: 'return', qb: 'throw', air: 'catch', carrier: 'run', carrierQB: 'run', defense: 'defend', coverKick: 'cover', dead: 'next' };
 
 // A binding's key as printed for a device: 'kb' (player one's keyboard), 'pad' or 'p2'.
@@ -155,7 +150,7 @@ const worded = (label, device) => (device === 'pad' ? label.replace('that number
 // keyboard, gamepad and player-two keys side by side.
 const SECTIONS = [
   ['Calling a play', ['pick', 'fits', 'page', 'back', 'again', 'all', 'formation', 'flip', 'scout', 'fold', 'timeout', 'kneel']],
-  ['At the line', [['action', 'Snap (on defense: start)'], ['audible', 'Switch play, an audible (defense: guard deep, short, inside or outside)'], ['hot', 'New route for a receiver; flip a run (defense: fake a blitz)'], ['motion', 'Send a man in motion (defense: hide the blitz)'], ['switch', 'Next defender'], ['switchBack', 'Previous defender'], ['switchAim', 'The defender you click, or that way'], ['change', 'Back to the plays']]],
+  ['At the line', [['action', 'Snap (on defense: start)'], ['audible', 'Switch play, an audible (defense: guard deep, short, inside or outside)'], ['hot', 'New route for a receiver; flip a run (defense: fake a blitz)'], ['motion', 'Send a man in motion (defense: hide the blitz)'], ['switch', 'Switch player'], ['switchBack', 'Switch back to the one before'], ['switchAim', 'The defender you click, or that way'], ['change', 'Back to the plays']]],
   ['Throwing', ['throw', 'lob', ['move', 'Hold a direction to place the ball'], 'away', ['action', 'Go up for a ball in the air']]],
   ['With the ball', [['move', 'Run'], 'sprint', ['action', 'Juke'], 'spin', 'truck', ['away', 'Slide (quarterback)']]],
   ['On defense', [['move', 'Pursue'], ['action', 'Dive to tackle'], ['switch', 'Switch to the man best placed to make the play (tap again for the next)'], ['switchAim', 'Switch to the player you click, or that way on screen']]],

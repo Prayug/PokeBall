@@ -1,5 +1,5 @@
 // Small view helpers shared by every screen: escaping, sprites, type chips, overall badges.
-import { PLAYERS, roleLabel } from './ratings.js';
+import { PLAYERS } from './ratings.js';
 import { SPRITES } from './sprites.js';
 import { ABILITIES, TYPE_COLORS, bestMatchup, effectLabel } from './types.js';
 import { S } from './state.js';
@@ -18,6 +18,8 @@ const POS_JOB = {
   K: 'Kicker: field goals, extra points and kickoffs', P: 'Punter: kicks the ball away on fourth down',
 };
 export const posJob = (slot) => POS_JOB[posName(slot)] ?? '';
+// The name alone: "Linebacker".
+export const posWord = (slot) => posJob(slot).split(':')[0];
 
 // ---------- small view helpers ----------
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -31,12 +33,7 @@ export function typeChips(types) {
 }
 function ovrTone(v) { return v >= 90 ? 'elite' : v >= 78 ? 'good' : v >= 62 ? 'ok' : 'low'; }
 export function ovr(v) { return `<span class="ovr ${ovrTone(v)}">${v}</span>`; }
-// Primary group, and Flex or Wildcard when the player is more than one job.
-export function roleHtml(p) {
-  if (!p) return '';
-  const cls = p.wildcard ? 'wild' : p.flex ? 'flex' : '';
-  return `<span class="role ${cls}">${esc(roleLabel(p))}</span>`;
-}
+
 // Letters that read on a team's color at the size of a badge: dark on gold, white on navy.
 const badgeInk = (color) => (luma(color) > 0.2 ? '#10161c' : '#ffffff');
 // A team in a line of text: its crest and its abbreviation on a strip of its color.
@@ -52,7 +49,6 @@ export function pageHead({ kicker = '', title, line = '', main = '', side = '', 
     ${main || side ? `<div class="ph-do">${side}${main}</div>` : ''}</header>`;
 }
 export function abilityText(id) { const a = ABILITIES[P(id).ability]; return a ? a.text : 'No football effect'; }
-export function bar(v) { return `<span class="bar"><span style="width:${Math.max(4, v)}%"></span></span>`; }
 
 // One matchup as one verdict (who has the edge), with the type effects behind it underneath,
 // rather than two effect labels to weigh against each other.

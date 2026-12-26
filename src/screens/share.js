@@ -3,8 +3,9 @@
 // have played, the link is a challenge to beat your first season, and a league that took one on
 // keeps score against it on the season screen.
 import { parkQuick, render, setScreen } from '../app.js';
-import { S, loadSaved, save } from '../state.js';
-import { FINISH_SHORT, SHARE_URL, attachChallenge, challengeRecord, challengeText, decodeLeague, encodeLeague, leagueFromShare, recordText, settleChallenge } from '../share.js';
+import { S, firstFreeSlot, save, savedSlots } from '../state.js';
+import { slotSelect } from './home.js';
+import { FINISH_SHORT, SHARE_URL, attachChallenge, challengeRecord, challengeText, decodeLeague, draftRecord, encodeLeague, leagueFromShare, recordText, settleChallenge } from '../share.js';
 import { esc } from '../ui.js';
 
 export function shareLink(code) {
@@ -13,11 +14,14 @@ export function shareLink(code) {
   return `${base}#league=${code}`;
 }
 
+// (A league no code can be made of keeps nobody from the page its card stands on.)
+function codeOf(L) { try { return encodeLeague(L); } catch (e) { console.warn('no share code:', e); return null; } }
+
 // The share box: a button that opens the link and the code, each with a copy button.
 export function shareCardHtml(L) {
-  const code = S.shareOpen ? encodeLeague(L) : null;
+  const code = S.shareOpen ? codeOf(L) : null;
   if (!S.shareOpen) return `<button class="btn" data-act="share">Share this league</button>`;
-  if (!code) return `<p class="small muted">This league was drafted before sharing existed, so its draft can't be shared.</p>`;
+  if (!code) return `<p class="small muted">${draftRecord(L) ? "This league's draft can't be shared." : "This league was drafted before sharing existed, so its draft can't be shared."}</p>`;
   const ch = challengeRecord(L);
   const picks = L.pickIndex != null && L.phase === 'draft' && (L.season ?? 1) === 1 ? `the first ${L.pickIndex} picks` : 'every pick';
   return `<div class="sharebox">
@@ -31,7 +35,7 @@ export function shareCardHtml(L) {
 }
 
 export function copyShare(L, what) {
-  const code = encodeLeague(L);
+  const code = codeOf(L);
   if (!code) return;
   const text = what === 'code' ? code : shareLink(code);
   const done = (ok) => { S.shareMsg = ok ? (what === 'code' ? 'Code copied.' : 'Link copied.') : 'Copy failed. Select the link and copy it by hand.'; render(); };
@@ -61,7 +65,7 @@ export function readShareFromUrl() {
 export function openSharedText(text) {
   const D = decodeLeague(text);
   if (!D) return false;
-  S.shareIn = D; S.importMsg = '';
+  S.shareIn = D; S.importMsg = ''; S.menuPanel = null;
   render();
   window.scrollTo(0, 0);
   return true;
@@ -71,9 +75,10 @@ export function sharedInHtml() {
   const D = S.shareIn;
   if (!D) return '';
   const total = D.rounds * D.numTeams;
-  const saved = loadSaved()?.league;
+  // (It goes into a free slot. Only with every slot taken does it cost a franchise, and you say which.)
+  const pick = firstFreeSlot() == null ? `<label class="share-slot">Every save slot is taken. Replace ${slotSelect('share-slot', savedSlots(), null)}</label>` : '';
   const opts = [`${D.rounds} rounds`, `${D.numTeams} teams`, D.legendaries ? 'legendaries in' : 'no legendaries', D.typeCap ? 'type cap on' : 'no type cap'];
-  const replaces = saved ? ' Either one replaces the league saved in this browser.' : '';
+
   const err = S.shareErr ? `<p class="small bad">${esc(S.shareErr)}</p>` : '';
   const C = D.challenge;
   if (C) {
@@ -83,10 +88,10 @@ export function sharedInHtml() {
     <p class="eyebrow">Challenge #${esc(C.id)}</p>
     <h2>${esc(D.name)} (${esc(D.abbr)}) challenges you to beat ${esc(challengeText(C))}</h2>
     <p>Their first season: ${recordText(C)}, ${C.pf} points scored and ${C.pa} allowed. ${opts.join(' · ')}.</p>
-    <div class="actions"><button class="btn primary" data-act="shareload" data-replay="0" data-challenge="1">Draft your own team</button>
+    ${pick}<div class="actions"><button class="btn primary" data-act="shareload" data-replay="0" data-challenge="1">Draft your own team</button>
       <button class="btn" data-act="shareload" data-replay="1" data-challenge="1">Play their team</button>
       <button class="btn" data-act="sharedismiss">Not now</button></div>
-    <p class="small muted">Draft your own team: the same draft order and AI drafters, and every pick for your team is yours. Play their team: their draft as it went, and you coach their roster through the same schedule. ${rule}${replaces}</p>
+    <p class="small muted">Draft your own team: the same draft order and AI drafters, and every pick for your team is yours. Play their team: their draft as it went, and you coach their roster through the same schedule. ${rule}</p>
     ${err}
   </div>`;
   }
@@ -94,10 +99,10 @@ export function sharedInHtml() {
     <p class="eyebrow">Shared league</p>
     <h2>${esc(D.name)} (${esc(D.abbr)}) sent you their draft</h2>
     <p>${opts.join(' · ')}. ${D.picks.length >= total ? 'The draft is complete.' : `${D.picks.length} of ${total} picks made.`}</p>
-    <div class="actions"><button class="btn primary" data-act="shareload" data-replay="1">Load their draft</button>
+    ${pick}<div class="actions"><button class="btn primary" data-act="shareload" data-replay="1">Load their draft</button>
       <button class="btn" data-act="shareload" data-replay="0">Draft it yourself</button>
       <button class="btn" data-act="sharedismiss">Not now</button></div>
-    <p class="small muted">Load their draft: every pick as they made it, and their team becomes yours${D.picks.length < total ? '; you make the rest of their picks' : ''}. Draft it yourself: the same draft order and AI drafters, and you make every pick for your own team.${replaces}</p>
+    <p class="small muted">Load their draft: every pick as they made it, and their team becomes yours${D.picks.length < total ? '; you make the rest of their picks' : ''}. Draft it yourself: the same draft order and AI drafters, and you make every pick for your own team.</p>
     ${err}
   </div>`;
 }
@@ -105,6 +110,9 @@ export function sharedInHtml() {
 export function loadShared(replay, challenge = false) {
   const D = S.shareIn;
   if (!D) return;
+  const at = document.getElementById('share-slot');
+  if (at && !at.reportValidity()) return;
+  const slot = firstFreeSlot() ?? (Number(at?.value) || S.slot);
   let L;
   try { L = leagueFromShare(D, { replay, teamName: S.setup.name, abbr: S.setup.abbr }); } catch (e) { S.shareErr = `That code doesn't rebuild a draft: ${e.message}.`; render(); return; }
   if (challenge) {
@@ -115,6 +123,7 @@ export function loadShared(replay, challenge = false) {
   }
   S.shareIn = null; S.shareErr = '';
   parkQuick();
+  S.slot = slot;
   S.league = L; S.game = null; S.gameMeta = null;
   S.draft = { search: '', type: '', rate: 'fit', sort: 'fit', sel: null, clock: 60, autoAll: false, needs: false, queueAuto: false };
   save();

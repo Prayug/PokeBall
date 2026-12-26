@@ -16,6 +16,7 @@ import { S } from '../state.js';
 import { L3, closeHelp, cycleCamera, inputFor, padKey, recall, skipBeat, skipIntro, stage, stopReplay, togglePause } from './live3d.js';
 import { csBack, csMove } from './callsheet.js';
 import { twoPlayer } from './game.js';
+import { closeViewer, padView, viewing } from '../viewer3d.js';
 
 const A = 0, B = 1, X = 2, Y = 3, LB = 4, RB = 5, LT = 6, RT = 7, BACK = 8, START = 9, RS = 11, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
 const DEAD = 0.25;
@@ -28,7 +29,7 @@ export function initPads() {
   window.addEventListener('gamepaddisconnected', (e) => { releaseAll(e.gamepad.index); state.delete(e.gamepad.index); });
   start();
 }
-function pads() {
+export function pads() {
   try { return [...navigator.getGamepads()].filter((p) => p && p.connected); } catch { return []; }
 }
 function start() { if (!raf && pads().length) raf = requestAnimationFrame(tick); }
@@ -90,14 +91,17 @@ function poll(gp, who) {
   if (lp && !L3.paused) {
     src.padStick = { up: upv, right };
     const ti = twoPlayer() ? who : lp.user;
-    // A pass not yet thrown, by this player's quarterback: the face buttons pick the receiver.
-    const throwing = lp.phase === 'live' && lp.kind === 'pass' && !lp.thrown && !lp.windup && lp.qbState !== 'run' && lp.ball.holder === lp.off.QB && ti === lp.o;
+    // A pass not yet thrown, by this player's quarterback: the face buttons pick the receiver, from the snap on.
+    // (One pressed while the ball is still on its way back to him waits until he has it, as a number does. But
+    // not A: that is the second tap of the button that snapped it.)
+    const inHand = lp.ball.holder === lp.off.QB;
+    const throwing = lp.phase === 'live' && lp.kind === 'pass' && !lp.thrown && !lp.windup && lp.qbState !== 'run' && (inHand || lp.t < 1) && ti === lp.o;
     const map = throwing ? { [A]: 'Digit1', [B]: 'Digit2', [X]: 'Digit3', [Y]: 'Digit4', [RB]: 'Digit5', [RS]: 'KeyT' }
       : { [A]: 'Space', [B]: 'KeyR', [X]: 'KeyE', [Y]: 'KeyQ', [RS]: 'KeyT' };
     // Before the snap, B goes back to the call sheet (one-player games).
     if (lp.phase === 'pre' && down(B) && !twoPlayer() && !S.coachDown) { recall(); return; }
     for (const [i, code] of Object.entries(map)) {
-      if (!down(Number(i))) continue;
+      if (!down(Number(i)) || (throwing && !inHand && Number(i) === A)) continue;
       // The throw keys belong to whoever has the ball (two players share them on the keyboard).
       const into = code.startsWith('Digit') || code === 'KeyT' ? inputFor(lp.o) : src;
       if (code.startsWith('Digit') && pressed[LB]) into.lob = code;
@@ -116,6 +120,9 @@ function poll(gp, who) {
     else if (rm < 0.3) st.flicked = false;
     return;
   }
+  // Looking at a Pokémon from every side: the right stick turns him, the triggers come closer, B closes.
+  if (viewing() && down(B)) { closeViewer(); return; }
+  padView(ax(2), ax(3), (pressed[RT] ? 1 : 0) - (pressed[LT] ? 1 : 0));
   // Off the field (or between plays): move between buttons and press them. B closes the menu.
   if (inGame && (S.menuOpen || S.detailsOpen) && down(B)) { S.menuOpen = false; S.detailsOpen = false; render(); return; }
   if (inGame && L3.paused && down(B)) { togglePause(); return; }
@@ -137,7 +144,7 @@ function navigate(st, upv, right, now, press) {
   let step = 0;
   if (dir && (dir !== N.dir || now >= N.next)) { step = dir; N.next = now + (dir === N.dir ? 140 : 380); }
   N.dir = dir;
-  const scope = document.querySelector('.ov-pause:not([hidden])') ?? document.querySelector('.gpanel') ?? document.querySelector('.callsheet:not(.folded)') ?? document.getElementById('app');
+  const scope = document.querySelector('.vw') ?? document.querySelector('.ov-pause:not([hidden])') ?? document.querySelector('.gpanel') ?? document.querySelector('.callsheet:not(.folded)') ?? document.getElementById('app');
   if (!scope) return;
   const items = [...scope.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), summary')]
     .filter((el) => el.offsetParent !== null);

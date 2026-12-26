@@ -5,8 +5,10 @@
 // AI teams weigh a deal by how much it changes their best lineup, the Pokémon their coach
 // likes, and the picks, which a rebuilding team values more and a contender less. An AI team
 // also brings the user an offer after the draft and, now and then, after a week's games.
-import { PLAYERS, SLOT, SLOT_KEYS, autoDepthChart } from './ratings.js';
+// Their lineup is the one their coach would set; the user's is his best one, counted exactly.
+import { PLAYERS, SLOT, SLOT_KEYS, autoDepthChart, bestLineup, lineupValue } from './ratings.js';
 import { kickingUnit } from './engine.js';
+import { posName } from './broadcast.js';
 import { aiLikes, available, keepValue, leagueRng, teamStrength } from './league.js';
 import { powerRanking } from './weekly.js';
 import { leagueCap, salary } from './freeagency.js';
@@ -64,7 +66,7 @@ export function pickLabel(L, key) {
 
 // The league ordered best to worst by the power ranking (record and margin once games are
 // played, roster strength before that).
-function ranking(L) { return powerRanking(L).map((x) => x.id); }
+export function ranking(L) { return powerRanking(L).map((x) => x.id); }
 
 // Contending teams (the top third) want help now; rebuilding ones (the bottom third) want picks.
 export function teamStance(L, teamId, order = ranking(L)) {
@@ -90,9 +92,10 @@ export function pickValue(L, key, order = ranking(L)) {
 // `skip` are Pokémon that can't be signed.
 export function settle(L, team, roster, size, skip = [], keep = []) {
   roster = roster.slice();
+  const set = team.user ? bestLineup : autoDepthChart, worth = (ids) => lineupValue(set(ids).lineup);
   const released = [], signed = [];
   while (roster.length > size) {
-    const tmp = { lineup: autoDepthChart(roster).lineup, coach: team.coach, favTypes: team.favTypes };
+    const tmp = { lineup: set(roster).lineup, coach: team.coach, favTypes: team.favTypes };
     const out = roster.filter((id) => !keep.includes(id)).reduce((a, b) => (keepValue(tmp, b) < keepValue(tmp, a) ? b : a));
     roster = roster.filter((x) => x !== out);
     released.push(out);
@@ -101,15 +104,15 @@ export function settle(L, team, roster, size, skip = [], keep = []) {
     const blocked = new Set([...skip, ...released]);
     const typeOk = (id, ids) => !L.settings.typeCap || ids.filter((x) => PLAYERS[x].types[0] === PLAYERS[id].types[0]).length < 4;
     // Shortlist by the biggest upgrade over a starter (or the best overall), then try each.
-    const lineup = autoDepthChart(roster).lineup;
+    const { lineup } = set(roster);
     const lift = (id) => Math.max(...SLOT_KEYS.map((k) => SLOT[k].value * (PLAYERS[id].ovr[k] - (lineup[k] != null ? PLAYERS[lineup[k]].ovr[k] : 0))));
     const pool = available(L).filter((id) => !blocked.has(id)).map((id) => [id, lift(id)]).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id]) => id);
     while (roster.length < size) {
-      const base = teamStrength(roster);
+      const base = worth(roster);
       let best = null, bestGain = -Infinity;
       for (const id of pool) {
         if (signed.includes(id) || !typeOk(id, roster)) continue;
-        const gain = teamStrength([...roster, id]) - base + topOvr(id) * 0.001;
+        const gain = worth([...roster, id]) - base + topOvr(id) * 0.001;
         if (gain > bestGain) { best = id; bestGain = gain; }
       }
       if (best == null) break;
@@ -124,9 +127,28 @@ export function normalizeDeal(d) {
   return { team: d.team, send: [...(d.send ?? [])], get: [...(d.get ?? [])], sendPicks: [...(d.sendPicks ?? [])], getPicks: [...(d.getPicks ?? [])] };
 }
 
+// What is different between two lineups, position by position, whatever counts most first:
+// { job: 'LB', from: 99, to: 72 }. Somebody who only moves from one receiver spot to another is no
+// change; what counts is who leaves a position and who takes over. An open spot is null.
+export function lineupChanges(was, now) {
+  const jobs = {};
+  for (const k of SLOT_KEYS) (jobs[posName(k)] ??= []).push(k);
+  const out = [];
+  for (const [job, keys] of Object.entries(jobs)) {
+    const ovr = (lu, k) => PLAYERS[lu[k]].ovr[k];
+    const only = (a, b) => keys.filter((k) => a[k] != null && !keys.some((x) => b[x] === a[k])).sort((x, y) => ovr(a, y) - ovr(a, x));
+    const left = only(was, now), came = only(now, was);
+    for (let i = 0; i < Math.max(left.length, came.length); i++) {
+      const from = left[i] ? ovr(was, left[i]) : null, to = came[i] ? ovr(now, came[i]) : null;
+      if (from !== to) out.push({ job, from, to, counts: SLOT[came[i] ?? left[i]].value * Math.abs((to ?? 0) - (from ?? 0)) });
+    }
+  }
+  return out.sort((a, b) => b.counts - a.counts);
+}
+
 // Everything about a deal from both sides. you/them: roster after, released, signed, lineup
-// change. value: what it's worth to the AI team; verdict 'yes', 'close' or 'no'. problems:
-// reasons it can't happen at all.
+// change (yours with the lineup itself and the spots that change). value: what it's worth to the
+// AI team; verdict 'yes', 'close' or 'no'. problems: reasons it can't happen at all.
 export function evaluateTrade(L, deal, order = ranking(L)) {
   deal = normalizeDeal(deal);
   const me = userTeam(L), ai = L.teams[deal.team];
@@ -143,11 +165,13 @@ export function evaluateTrade(L, deal, order = ranking(L)) {
   const involved = [...deal.send, ...deal.get];
   const aiSide = settle(L, ai, [...ai.roster.filter((x) => !deal.get.includes(x)), ...deal.send], ai.roster.length, involved, deal.send);
   const meSide = settle(L, me, [...me.roster.filter((x) => !deal.send.includes(x)), ...deal.get], me.roster.length, [...involved, ...aiSide.signed], deal.get);
-  const side = (team, s) => {
-    const before = teamStrength(team.roster), after = teamStrength(s.roster);
-    return { ...s, before, after, gain: Math.round((after - before) * 10) / 10 };
-  };
-  const you = side(me, meSide), them = side(ai, aiSide);
+  const side = (s, before, after) => ({ ...s, before, after, gain: Math.round((after - before) * 10) / 10 });
+  // The gain is your best lineup now against your best one then, so no deal gets the praise for what
+  // Auto-arrange does anyway. The lineup and its changes are what you have once you accept.
+  const was = bestLineup(me.roster, me.lineup).lineup, best = bestLineup(meSide.roster, was).lineup;
+  const then = bestLineup(meSide.roster, me.lineup, 1).lineup;
+  const you = { ...side(meSide, lineupValue(was), lineupValue(best)), lineup: then, changes: lineupChanges(me.lineup, then) };
+  const them = side(aiSide, teamStrength(ai.roster), teamStrength(aiSide.roster));
 
   // Hard rules: the cap, the type cap and injuries. The cap holds from week 1: the first trade
   // looked at sets it (the biggest payroll plus some room), and free agency resets it each year.
@@ -215,18 +239,15 @@ export function counterOffer(L, deal) {
 
 // ---------- making a trade ----------
 
-// Puts a new Pokémon into every starting slot a departed one left, from what's left on the
-// roster; everyone else is on the bench.
+// Your lineup after a deal: the newcomers go where they help most and the others move only when it
+// is worth a point, so you get what the deal promised with your own choices left alone. (Filling
+// just the empty spot put a new receiver at linebacker when it was a linebacker who had left.)
+// Returns who plays a different position now, as [id, slot].
 function refillLineup(team) {
-  const on = new Set(team.roster);
-  const used = new Set(Object.values(team.lineup).filter((id) => on.has(id)));
-  for (const k of SLOT_KEYS) {
-    if (on.has(team.lineup[k])) continue;
-    const pick = team.roster.filter((id) => !used.has(id)).reduce((a, b) => (a == null || PLAYERS[b].ovr[k] > PLAYERS[a].ovr[k] ? b : a), null);
-    if (pick == null) delete team.lineup[k]; else { team.lineup[k] = pick; used.add(pick); }
-  }
-  team.bench = team.roster.filter((id) => !used.has(id));
-  team.slots = { ...team.lineup };
+  const was = Object.fromEntries(Object.entries(team.lineup).map(([k, id]) => [id, posName(k)]));
+  const { lineup, bench } = bestLineup(team.roster, team.lineup, 1);
+  team.lineup = lineup; team.bench = bench; team.slots = { ...lineup };
+  return SLOT_KEYS.filter((k) => lineup[k] != null && was[lineup[k]] !== posName(k)).map((k) => [lineup[k], k]);
 }
 
 // Carries out an evaluated deal. by: 'you' (a proposal) or 'them' (their offer).
@@ -247,9 +268,9 @@ export function executeTrade(L, ev, by = 'you') {
   }
   const { lineup, bench } = autoDepthChart(ai.roster);
   ai.lineup = lineup; ai.bench = bench; ai.slots = { ...lineup };
-  refillLineup(me);
+  const spots = refillLineup(me);
   const entry = { season: L.season ?? 1, week: L.phase === 'season' ? L.week : null, team: ai.id, by, ...deal,
-    released: { you: ev.you.released, them: ev.them.released }, signed: { you: ev.you.signed, them: ev.them.signed }, gain: ev.you.gain };
+    released: { you: ev.you.released, them: ev.them.released }, signed: { you: ev.you.signed, them: ev.them.signed }, gain: ev.you.gain, spots };
   (L.tradeLog ??= []).push(entry);
   return entry;
 }
@@ -277,15 +298,14 @@ export function declineTrade(L) {
   if (L.trade?.status === 'open') L.trade.status = 'declined';
 }
 
-// How your kicker and punter change if a deal goes through and the depth chart is auto-arranged
-// (the lineup the gain is measured on). Null when neither changes.
-export function tradeKicking(L, deal = L.trade) {
+// How your kicker and punter change if a deal goes through. Null when neither changes.
+export function tradeKicking(L, deal = L.trade, ev = null) {
   const me = userTeam(L);
   if (!deal || !me) return null;
-  const ev = evaluateTrade(L, deal);
+  ev ??= evaluateTrade(L, deal);
   if (!ev.you) return null;
   const before = kickingUnit(me.lineup);
-  const after = kickingUnit(autoDepthChart(ev.you.roster).lineup);
+  const after = kickingUnit(ev.you.lineup);
   const touched = [...ev.deal.send, ...ev.deal.get];
   const k = before.k?.id !== after.k?.id && (touched.includes(before.k?.id) || touched.includes(after.k?.id));
   const p = before.p?.id !== after.p?.id && (touched.includes(before.p?.id) || touched.includes(after.p?.id));
@@ -398,11 +418,13 @@ export function makeTradeOffer(L, teams = null) {
     }
   }
   save();
-  // The best-scoring deal that clears every rule (the cap, the type cap) and that they'd still
-  // say yes to when counted exactly.
+  // The best-scoring deal that clears every rule (the cap, the type cap), that they'd still say
+  // yes to when counted exactly, and that really does help you. (Past the best dozen the search
+  // goes on only while none of them held up.)
   found.sort((a, b) => b.score - a.score);
   let best = null;
-  for (const c of found.slice(0, 12)) {
+  for (const [i, c] of found.entries()) {
+    if (best && i >= 12) break;
     const e = evaluateTrade(L, c.deal, order);
     if (e.verdict !== 'yes' || e.yours <= 0.5) continue;
     const score = Math.min(e.yours, e.value) + (c.score - Math.floor(c.score));

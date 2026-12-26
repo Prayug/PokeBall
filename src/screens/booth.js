@@ -8,7 +8,7 @@ import { afterLines, createBooth, fillerLine, liveLine, openLines, presnapLines,
 import { setBooth, stopTalking, talk, talking } from '../speech.js';
 import { chant, cry, crowdReact, preloadCries, setCrowdMood, setTension, sfx, stinger } from '../audio.js';
 
-const BT = { B: null, g: null, opened: false, presnapFor: null, seen: 0, lp: null, fillerT: 0, selAt: 0, lastTalk: 0, crowdAt: 0 };
+const BT = { B: null, g: null, opened: false, presnapFor: null, seen: 0, lp: null, fillerT: 0, selAt: 0, lastTalk: 0, crowdAt: 0, stops: [] };
 
 // The settings from the menu (and saved prefs).
 export function applyBoothPrefs() {
@@ -21,7 +21,7 @@ export function boothReset(g) {
   stopTalking();
   dropCaption();
   clearTimeout(BT.fillerT);
-  Object.assign(BT, { B: g ? createBooth(g.seed ?? 1) : null, g, opened: false, presnapFor: null, seen: 0, lp: null, crowdAt: 0 });
+  Object.assign(BT, { B: g ? createBooth(g.seed ?? 1) : null, g, opened: false, presnapFor: null, seen: 0, lp: null, crowdAt: 0, stops: [] });
   setCrowdMood(null); setTension(0);
   if (g) preloadCries(g.teams.flatMap((t) => Object.values(t.lineup)));
 }
@@ -59,6 +59,8 @@ export function boothFlow(st, g, lp) {
   if ((st === 'FORMATION_SETUP' || st === 'PRE_SNAP') && lp && !lp.preview && BT.presnapFor !== lp) {
     BT.presnapFor = lp; BT.lp = lp; BT.seen = 0;
     nextBeat();
+    // (Only what is still the news: a drive may have been simulated since.)
+    for (const e of BT.stops.splice(0)) if (g.log.slice(-4).some((x) => x.text === e.text)) send(afterLines(BT.B, g, e));
     send(presnapLines(BT.B, g, lp));
     // The home crowd: quiet for its own offense's cadence, loud for its defense (louder on
     // third and fourth down); either way about even at a neutral site.
@@ -68,6 +70,10 @@ export function boothFlow(st, g, lp) {
   if (st === 'SNAP') nextBeat();
   if (st === 'SNAP' || st === 'LIVE_PLAY') setCrowdMood(null);
 }
+
+// The clock was stopped after a call was in (a timeout, the two-minute warning): the crew has it as
+// the teams line up, before the down.
+export function boothStops(entries) { BT.stops.push(...entries); }
 
 // ---------- during the play ----------
 // Every frame of the live play: the new events called and reacted to, the run into the open

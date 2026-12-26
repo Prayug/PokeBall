@@ -7,6 +7,7 @@
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import { createGame, runPlay, runLivePlay, snapClock, aiOffenseCall, aiDefenseCall, OFF_PLAYS } from '../src/engine.js';
 import { createLivePlay, snap, step, playSeconds } from '../src/live.js';
+import { PLAYERS } from '../src/ratings.js';
 import { liveKick } from '../src/live/kicks.js';
 import { afterLines, createBooth, fillerLine, liveLine, openLines, presnapLines, progressLine, tension } from '../src/commentary.js';
 
@@ -23,6 +24,7 @@ const check = (ln, where) => {
   if (!ln) return;
   if (typeof ln.text !== 'string' || !ln.text.trim()) bad.push(`${where}: empty line`);
   else if (/undefined|NaN|null|\[object|nobody|\$\{/.test(ln.text)) bad.push(`${where}: ${ln.text}`);
+  if (/\ba (?:8\d*|11|18)\b|\ban (?!8|11\b|18\b)\d/i.test(ln.text)) bad.push(`${where}: a or an: ${ln.text}`);
   if (!['pbp', 'color'].includes(ln.who)) bad.push(`${where}: bad speaker ${ln.who}`);
   if (all.length && ln.text === all[all.length - 1]) bad.push(`back to back: ${ln.text}`);
   all.push(ln.text);
@@ -30,10 +32,26 @@ const check = (ln, where) => {
   if (PRINT) console.log(`${ln.who === 'pbp' ? 'PBP  ' : 'COLOR'} [${ln.pri}${'!'.repeat(ln.hype)}] ${ln.text}`);
 };
 
+// What a line says has to have happened: the crew once praised a quarterback's own run as a catch, a
+// tackle after a ball that fell to the grass, and a knee as a stuffed run. (e: the play in the record,
+// whose `way` says what it was.)
+const CLAIMS = [
+  [/right on the money|only his guy could get it|won the one-on-one|just beat his guy|sat down right|makes the catch|hauls it in|Complete to/, (e) => e.way === 'catch'],
+  [/plugs the hole|stacked the box|gap sound|Penetration up front|shoots the gap|on the carry|grinds out|off tackle/, (e) => e.way === 'run'],
+  [/Great tackling|drags him down|wrapped up|brings him down/, (e) => !['inc', 'kneel', 'spike'].includes(e.way)],
+  [/[Ii]ncomplete|to the grass|broken up/, (e) => e.way === 'inc'],
+  [/sat down right/, (e, lp) => /^(curl|hitch|stick|comeback|snag)$/.test(lp.players.find((p) => p.side === 'off' && p.id === e.carrier)?.routeName)],
+  [/\b1 (?:yards|seconds|points|plays|carries|catches|minutes)\b|\b[01] yards? the other way/, () => false],
+];
+const truth = (ln, e, lp) => { for (const [says, so] of CLAIMS) if (says.test(ln.text) && !so(e, lp)) bad.push(`it was ${e.way ?? e.kind} (${e.text}): ${ln.text}`); };
+const ranOut = new Set();
+
 for (let i = 0; i < N; i++) {
   const a = i % 8, b = (a + 3) % 8;
   const g = createGame({ home: teamForGame(L.teams[a]), away: teamForGame(L.teams[b]), seed: 900 + i });
   g.liveKicks = true;
+  // (A team somebody named himself may be short for anything: the crew says its name.)
+  if (i === 0) g.teams[0].abbr = ':-)';
   const B = createBooth(g.seed);
   for (const ln of openLines(B, g)) check(ln, 'open');
   let n = 0;
@@ -61,7 +79,10 @@ for (let i = 0; i < N; i++) {
       const fresh = g.log.slice(before.logN);
       for (const e of fresh) {
         const lines = afterLines(B, g, e, before, e === entry ? lp : null);
-        for (const ln of lines) check(ln, `after:${e.kind}`);
+        for (const ln of lines) { check(ln, `after:${e.kind}`); if (e === entry && e.kind !== 'penalty' && !e.conversion) truth(ln, e, lp); }
+        // (A quarter runs out once.)
+        for (const ln of lines) if (/time runs out/.test(ln.text)) { const q = `${i} ${before.quarter}`; if (ranOut.has(q)) bad.push(`it ran out twice: ${ln.text}`); ranOut.add(q); }
+        if (e.turnover === 'fumble' && e.returner != null && lines.length && !lines.some((ln) => ln.text.includes(PLAYERS[e.returner].name))) bad.push(`who took the ball: ${e.text} / ${lines.map((l) => l.text).join(' ')}`);
         const txt = lines.map((l) => l.text).join(' ');
         if (e.highlight === 'td' && !e.conversion) { counts.td++; if (/Touchdown|Pick six|to the house/i.test(txt)) counts.tdCalled++; else console.log('MISS TD', JSON.stringify(e).slice(0, 300), txt); }
         if (e.turnover || e.kind === 'turnover') { counts.to++; if (/Intercept|Fumble|ball is out|downs|Picked|Pick six/i.test(txt + (lp.events.some((x) => x.kind === 'int') ? ' Intercept' : ''))) counts.toCalled++; else console.log('MISS TO', JSON.stringify(e).slice(0, 300), '=>', txt); }

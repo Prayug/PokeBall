@@ -184,7 +184,13 @@ function tone(t0, dur, freq, peak, type = 'sine', to = null, out = OUT) {
 }
 const ready = () => ctx && enabled && ctx.state === 'running';
 
-export function sfx(kind) {
+// (level: how loud, for a sound that comes in all sizes: two lines meeting.)
+// How loud they are against each other was measured, each by itself through these buses (the loudest
+// 0.4 s, weighted for the ear): a touchdown stands on top at -22 dB, then the roar, a big hit and the
+// whistle at -28, a tackle and an "ooh" at -33. What happens to the ball (snap, throw, catch) is a short
+// knock of about -35, clear of the murmur of the stands at -39. (Before, an "ooh" was louder than a
+// touchdown, and a catch was lost in the murmur.)
+export function sfx(kind, level = 1) {
   if (!ready()) return;
   const t = ctx.currentTime + 0.01;
   OUT = fxBus;
@@ -194,21 +200,22 @@ export function sfx(kind) {
       const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = 2900;
       const lfo = ctx.createOscillator(); lfo.frequency.value = 38;
       const lg = ctx.createGain(); lg.gain.value = 140; lfo.connect(lg).connect(o.frequency);
-      const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.09, t + 0.02); g.gain.setValueAtTime(0.09, t + 0.32); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.42);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.055, t + 0.02); g.gain.setValueAtTime(0.055, t + 0.32); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.42);
       o.connect(g).connect(fxBus); o.start(t); lfo.start(t); o.stop(t + 0.45); lfo.stop(t + 0.45);
       break;
     }
-    case 'snap': noise(t, 0.12, 'bandpass', 420, 1.2, 0.35); tone(t, 0.12, 180, 0.08, 'triangle', 120); break;
+    case 'snap': noise(t, 0.12, 'bandpass', 420, 1.2, 0.62); tone(t, 0.12, 180, 0.15, 'triangle', 120); break;
     case 'hit': noise(t, 0.22, 'lowpass', 500, 0.8, 0.55); tone(t, 0.2, 95, 0.3, 'sine', 45); noise(t, 0.05, 'bandpass', 2400, 2, 0.12); break;
     case 'bighit': noise(t, 0.35, 'lowpass', 700, 0.8, 0.8); tone(t, 0.3, 80, 0.45, 'sine', 38); noise(t, 0.06, 'bandpass', 2600, 2, 0.22); noise(t + 0.03, 0.08, 'bandpass', 1700, 1.5, 0.16); crowd(0.5); break;
-    case 'catch': noise(t, 0.07, 'bandpass', 1500, 2, 0.3); tone(t, 0.08, 320, 0.08, 'triangle', 220); break;
-    case 'throw': noise(t, 0.18, 'highpass', 1800, 0.7, 0.12, 0.04); noise(t + 0.05, 0.35, 'bandpass', 900, 3, 0.05, 0.12); break;
+    case 'catch': noise(t, 0.07, 'bandpass', 1500, 2, 0.75); tone(t, 0.08, 320, 0.2, 'triangle', 220); break;
+    case 'throw': noise(t, 0.18, 'highpass', 1800, 0.7, 0.2, 0.04); noise(t + 0.05, 0.35, 'bandpass', 900, 3, 0.09, 0.12); break;
     // Out of a Poké Ball: the click of the catch and a short rising shimmer (soft: they come in a run).
     case 'release': noise(t, 0.03, 'highpass', 3200, 0.8, 0.09); tone(t + 0.01, 0.22, 520, 0.03, 'sine', 1560); noise(t + 0.02, 0.26, 'bandpass', 2600, 1.2, 0.045, 0.03); break;
     // The boot of a kick: a deep thump and the leather.
     case 'kick': tone(t, 0.18, 120, 0.5, 'sine', 50); noise(t, 0.09, 'bandpass', 900, 1.2, 0.5); noise(t, 0.04, 'highpass', 3000, 0.7, 0.18); break;
-    case 'pads': noise(t, 0.14, 'bandpass', 700, 1.4, 0.18); noise(t + 0.04, 0.1, 'bandpass', 1100, 1.6, 0.12); break;
-    case 'juke': noise(t, 0.12, 'highpass', 2500, 0.8, 0.12, 0.02); tone(t, 0.07, 240, 0.05, 'triangle', 380); break;
+    // The lines meet: the clap of the pads and the weight behind it.
+    case 'pads': noise(t, 0.14, 'bandpass', 700, 1.4, 0.3 * level); noise(t + 0.03, 0.09, 'bandpass', 1250, 1.6, 0.2 * level); tone(t, 0.12, 100, 0.2 * level, 'sine', 55); break;
+    case 'juke': noise(t, 0.12, 'highpass', 2500, 0.8, 0.22, 0.02); tone(t, 0.07, 240, 0.09, 'triangle', 380); break;
     case 'cheer': crowdReact('roar'); break;
     case 'groan': crowdReact('groan'); break;
     // Type theater: a rising chime and a big hit for super effective, a dull thud for not very
@@ -218,9 +225,10 @@ export function sfx(kind) {
     case 'power': tone(t, 0.14, 440, 0.1, 'square', 660); tone(t + 0.08, 0.14, 660, 0.1, 'square', 880); tone(t + 0.16, 0.3, 880, 0.12, 'triangle', 1760); noise(t, 0.5, 'bandpass', 900, 0.6, 0.25, 0.1); crowd(0.4); break;
     case 'weak': noise(t, 0.18, 'lowpass', 300, 0.8, 0.4); tone(t, 0.18, 140, 0.15, 'sine', 90); break;
     case 'immune': tone(t, 0.35, 880, 0.08, 'sine', 330); tone(t, 0.35, 1320, 0.04, 'triangle', 500); break;
-    // The stadium horn for a home touchdown: a big detuned chord.
+    // The stadium horn for a home touchdown: a big detuned chord. (In G, the key of the touchdown
+    // stinger, which plays at the same moment: in A the two rubbed against each other.)
     case 'horn':
-      for (const [f, d] of [[110, 0], [138.6, 4], [164.8, -4], [220, 7]]) {
+      for (const [f, d] of [[98, 0], [123.5, 4], [146.8, -4], [196, 7]]) {
         const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = d;
         const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400;
         const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.06, t + 0.05); g.gain.setValueAtTime(0.06, t + 1.1); g.gain.exponentialRampToValueAtTime(0.0008, t + 1.6);
@@ -237,7 +245,7 @@ export function bark(word = 'hut', level = 1) {
   const t = ctx.currentTime + 0.01;
   const [f1, f2, dur, f0] = word === 'set' ? [530, 1840, 0.22, 150] : word === 'blue' ? [325, 900, 0.26, 140] : [640, 1190, 0.14, 165];
   const out = ctx.createGain();
-  out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.16 * level, t + 0.02); out.gain.setValueAtTime(0.16 * level, t + dur * 0.6); out.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.26 * level, t + 0.02); out.gain.setValueAtTime(0.26 * level, t + dur * 0.6); out.gain.exponentialRampToValueAtTime(0.0008, t + dur);
   const bands = [[f1, 7, 1], [f2, 9, 0.45]].map(([f, q, w]) => { const b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = f; b.Q.value = q; const bg = ctx.createGain(); bg.gain.value = w; b.connect(bg).connect(out); return b; });
   for (const d of [-8, 8]) {
     const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(f0 * 1.08, t); o.frequency.exponentialRampToValueAtTime(f0 * 0.86, t + dur); o.detune.value = d;
@@ -266,13 +274,13 @@ export function crowdReact(kind, level = 1) {
       shout(t + 0.05, 'ah', 210, 1.8, 0.09 * level, 260);
       break;
     case 'cheer': crowd(0.6); noise(t, 1.4, 'bandpass', 1200, 0.5, 0.17 * level, 0.15); shout(t, 'eh', 220, 0.9, 0.05 * level, 260); if (Math.random() < 0.5) whistleFan(t + 0.4, level * 0.7); break;
-    case 'ooh': crowd(0.4); shout(t, 'oo', 180, 0.9, 0.12 * level, 150); noise(t, 0.8, 'bandpass', 500, 0.8, 0.07 * level, 0.1); break;
+    case 'ooh': crowd(0.4); shout(t, 'oo', 180, 0.9, 0.04 * level, 150); noise(t, 0.8, 'bandpass', 500, 0.8, 0.1 * level, 0.1); break;
     case 'groan': crowd(0.3); shout(t, 'oh', 175, 1.0, 0.07 * level, 120); noise(t, 1.0, 'lowpass', 400, 0.7, 0.16 * level, 0.15); break;
-    case 'boo': crowd(0.35); shout(t, 'oo', 128, 1.6, 0.13 * level, 112); shout(t + 0.15, 'oo', 112, 1.4, 0.09 * level, 100); break;
+    case 'boo': crowd(0.35); shout(t, 'oo', 128, 1.6, 0.08 * level, 112); shout(t + 0.15, 'oo', 112, 1.4, 0.055 * level, 100); break;
     case 'applause': {
       crowd(0.25);
       const n = Math.round(26 * level);
-      for (let i = 0; i < n; i++) noise(t + Math.random() * 1.4, 0.07, 'bandpass', 1200 + Math.random() * 1300, 1.2, 0.05 * level, 0.002);
+      for (let i = 0; i < n; i++) noise(t + Math.random() * 1.4, 0.07, 'bandpass', 1200 + Math.random() * 1300, 1.2, 0.11 * level, 0.002);
       break;
     }
     case 'away': noise(t, 1.2, 'bandpass', 1600, 0.9, 0.06 * level, 0.15); shout(t, 'eh', 240, 0.7, 0.025 * level, 270); break;
@@ -330,9 +338,10 @@ export function stinger(kind) {
       noise(t + 1.1, 0.6, 'highpass', 6000, 0.7, 0.05, 0.01);
       [0, 0.18, 0.36, 0.54].forEach((d) => kickDrum(t + d, 0.5));
       break;
+    // (Louder than the others: it has the roar and the horn against it, and was lost under them.)
     case 'td':
-      [0, 4, 7, 12, 16].forEach((n, i) => brass(t + i * 0.09, N(n - 5), 0.2));
-      [0, 4, 7, 12].forEach((n) => brass(t + 0.5, N(n - 5), 1.1, 0.05));
+      [0, 4, 7, 12, 16].forEach((n, i) => brass(t + i * 0.09, N(n - 5), 0.2, 0.12));
+      [0, 4, 7, 12].forEach((n) => brass(t + 0.5, N(n - 5), 1.1, 0.085));
       noise(t + 0.5, 0.9, 'highpass', 5000, 0.7, 0.07, 0.01);
       kickDrum(t + 0.5, 0.8);
       break;
@@ -340,7 +349,7 @@ export function stinger(kind) {
       [[0, 7], [0.16, 6], [0.32, 3]].forEach(([d, n]) => organ(t + d, N(n), 0.15, 0.06));
       [0, 3, 7].forEach((n) => organ(t + 0.5, N(n - 12), 0.7, 0.045));
       break;
-    case 'fg': organ(t, N(12), 0.14, 0.05); organ(t + 0.16, N(16), 0.14, 0.05); organ(t + 0.32, N(19), 0.5, 0.05); break;
+    case 'fg': organ(t, N(12), 0.14, 0.08); organ(t + 0.16, N(16), 0.14, 0.08); organ(t + 0.32, N(19), 0.5, 0.08); break;
     case 'quarter': [[0, 16], [0.35, 12], [0.7, 7]].forEach(([d, n]) => tone(t + d, 0.9, N(n), 0.06, 'sine')); break;
     case 'final':
       [[0, 0], [0.2, 4], [0.4, 7], [0.6, 12]].forEach(([d, n]) => brass(t + d, N(n - 12), 0.22));
@@ -349,7 +358,7 @@ export function stinger(kind) {
       break;
     // The stadium organ's "charge!" for a big home moment.
     case 'charge':
-      [[0, 7], [0.14, 12], [0.28, 16], [0.42, 19], [0.7, 16], [0.84, 19]].forEach(([d, n], i) => organ(t + d, N(n), i === 5 ? 0.5 : 0.12, 0.05));
+      [[0, 7], [0.14, 12], [0.28, 16], [0.42, 19], [0.7, 16], [0.84, 19]].forEach(([d, n], i) => organ(t + d, N(n), i === 5 ? 0.5 : 0.12, 0.08));
       break;
     default: break;
   }
@@ -392,7 +401,7 @@ export function chant(key, { times = 2, level = 1 } = {}) {
   if (!ready()) return false;
   const c = key === 'defense' ? DEFENSE : CHANTS[key];
   if (!c || ctx.currentTime < chantUntil) return false;
-  const beat = 60 / c.bpm, t0 = ctx.currentTime + 0.05, peak = 0.1 * level;
+  const beat = 60 / c.bpm, t0 = ctx.currentTime + 0.05, peak = 0.17 * level;
   OUT = crowdBus;
   for (let r = 0; r < times; r++) {
     const base = t0 + r * c.beats * beat;
