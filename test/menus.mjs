@@ -3,14 +3,20 @@
 //   - Enter on a menu item opens its panel and puts you in it: the name box of New franchise with
 //     its text selected, the first tile of Quick play; the item stays lit while Tab goes through
 //     the panel, and Escape hands you back to it
+//   - U mutes there without emptying the form
 //   - Enter twice on Quick play is a game
 //   - the browser's Back closes an open panel, goes back a page, opens the menu of a running game,
 //     and only then leaves the field; the game is still there after that and after a reload
+//   - a snap waits while somebody is still in his Poké Ball
 //   - Escape right after a play (nothing left to pause) opens the game menu, and closes it
 //   - the hint on what a down is about names the yellow line, and the end zone when it is that near
 //   - T on the call sheet asks before it spends a timeout: a slip of the key costs nothing
-//   - Escape and a click on the field close the sound panel
-//   - the game menu shows the controls, the sound and the way out without scrolling
+//   - Escape and a click on the field close the sound panel; U mutes, whatever was last used in it, but
+//     not in the middle of a name
+//   - a box in it keeps the keys only when it was ticked with them
+//   - the game menu shows the controls, the sound and the way out without scrolling, and a double click opens
+//     it once
+//   - practice begun from the opening card of a game keeps nobody in his Poké Ball
 //   - a gamepad's A opens the lit item and B closes the panel again
 //   - with every save slot taken, a new franchise starts only in the slot you pick for it
 //   - no errors in the page
@@ -53,11 +59,16 @@ await page.keyboard.press('Enter');
 await until(() => window.__pb.S.menuPanel === 'new');
 let s = await now();
 check(s.panel === 'new' && s.focus === 'f-name', 'Enter on New franchise opens it with the cursor in the name box', s);
-await page.keyboard.type('Zed');
-check(await page.inputValue('#f-name') === 'Zed', 'typing replaces the suggested name', await page.inputValue('#f-name'));
+await page.keyboard.type('Zulu');
+check(await page.inputValue('#f-name') === 'Zulu' && await page.evaluate(() => window.__pb.S.sound !== false), 'typing replaces the suggested name, and a U in it mutes nothing', await page.inputValue('#f-name'));
 await page.keyboard.press('Tab');
 s = await now();
 check(s.inPanel && s.lit === 'new' && s.panel === 'new', 'Tab moves on inside the panel and its menu item stays lit', s);
+await page.locator('label:has(input[name="teams"][value="12"])').click();
+await page.keyboard.press('KeyU');
+const form = await page.evaluate(() => ({ name: document.getElementById('f-name').value, teams: document.querySelector('input[name="teams"]:checked').value, sound: window.__pb.S.sound, says: document.querySelector('.mm-mute').textContent }));
+await page.keyboard.press('KeyU');
+check(form.name === 'Zulu' && form.teams === '12' && !form.sound && form.says === 'Muted', 'U mutes and says so, and the form keeps what is in it', form);
 await page.keyboard.press('Escape');
 await until(() => !window.__pb.S.menuPanel);
 s = await now();
@@ -91,7 +102,17 @@ check(await until(() => window.__pb.S.screen === 'game' && window.__pb.S.game), 
 // (While the result card is up there is no play left to pause: it opens the game menu, and closes it.)
 await page.evaluate(() => { const pb = window.__pb, g = pb.S.game; pb.S.helpOpen = false; pb.S.seenHelp = true; g.phase = 'play'; g.poss = 0; g.down = 1; g.toGo = 10; g.spot = 40; });
 await until(() => window.__pb.stage?.compiled !== false && window.__pb.L3.flow === 'PLAY_SELECTION');
-await page.evaluate(() => window.__pb.doCall('qb_sneak'));
+// (On the way there: on a slow phone the models take their time, and whoever is still in his ball is not set.
+// The snap asked for meanwhile waits for him, longer than the teams ever take to line up in a hurry.)
+await page.evaluate(() => { const pb = window.__pb; pb.stage.hatching = () => true; pb.doCall('qb_sneak'); });
+await until(() => window.__pb.L3.lp?.phase === 'pre');
+await page.evaluate(() => { window.__pb.L3.linedAt = performance.now() + 30000; }); // (eight seconds is the most it waits)
+await page.keyboard.press('Space');
+await until(() => { const l = window.__pb.L3.lp; return l?.phase !== 'pre' || l.setT - (l.hurry ?? l.setT) > 3; });
+const held = await page.evaluate(() => { const l = window.__pb.L3.lp; return { phase: l?.phase, set: l?.set, says: document.querySelector('.ls-snap')?.textContent }; });
+await page.evaluate(() => { delete window.__pb.stage.hatching; window.__pb.L3.linedAt = 0; });
+const went = await until(() => window.__pb.L3.lp && window.__pb.L3.lp.phase !== 'pre');
+check(held.phase === 'pre' && !held.set && /Hurry/.test(held.says) && went, 'a snap waits while somebody is still in his Poké Ball, and goes when he is out', { held, went });
 await until(() => { const l = window.__pb.L3.lp; if (l?.phase === 'pre' && l.set) window.__pb.doSnap(); return l?.phase === 'dead' && !!window.__pb.L3.committed; });
 // (A gain worth a highlight: that one must not shut the menu under the player's hand.)
 await page.evaluate(() => { window.__pb.L3.committed.yards = 25; });
@@ -137,6 +158,20 @@ await page.click('#probe');
 const box = await page.evaluate(() => { const b = document.getElementById('probe'), r = { open: !!document.querySelector('.sndpop'), ticked: !!b?.checked }; b?.remove(); return r; });
 check(!box.open && box.ticked, 'a box ticked beside the open sound panel is ticked, and the panel closes', box);
 await page.click('#sndbtn');
+const mutes = [];
+for (const act of [() => page.locator('#snd-master').click(), () => page.locator('.sndpop label:has(#snd-captions)').click()]) {
+  await act(); await page.waitForTimeout(400);
+  const was = await page.evaluate(() => window.__pb.S.sound);
+  for (let i = 0; i < 2; i++) { await page.keyboard.press('KeyU'); mutes.push(await page.evaluate((w) => window.__pb.S.sound !== w, was)); }
+}
+await page.locator('.sndpop label:has(#snd-captions)').click();
+check(mutes.join() === 'true,false,true,false', 'U mutes and brings the sound back after a slider and after a box in the panel', mutes);
+// (Space after the mouse is the game's, after the keys the box's, and with the card of the controls up that card's.)
+const caps = async (key) => { await page.keyboard.press(key); return page.evaluate(() => ({ on: window.__pb.S.captions !== false, help: !!window.__pb.S.helpOpen })); };
+const byMouse = [await page.evaluate(() => window.__pb.S.captions !== false), (await caps('Space')).on];
+await page.focus('#snd-captions');
+const byKey = await caps('Space'), card = await caps('Slash'), gone = await caps('Space');
+check(byMouse[0] === byMouse[1] && byKey.on !== byMouse[0] && card.help && !gone.help && gone.on === byKey.on, 'a box keeps the keys only when it was ticked with them, and not behind the card with the controls', { byMouse, byKey, card, gone });
 await page.keyboard.press('KeyM');
 const menu = await sound();
 await page.keyboard.press('Escape');
@@ -147,10 +182,21 @@ check(menu.menu && !menu.open && !back.menu && !back.open, 'the menu takes its p
 // (What it is opened for in the middle of a game is all in view: a few rows more and the way out was
 // under the edge again. A menu opened anew starts on its first page.)
 const seen = () => page.evaluate(() => { const p = document.getElementById('gpanel'), end = p?.getBoundingClientRect().bottom; return Object.fromEntries([['help', '[data-act="help"]'], ['sound', '#g-sound'], ['leave', '[data-act="home"]'], ['level', '[data-act="difficulty"]'], ['camera', '[data-act="cam"]']].map(([k, s]) => [k, (p?.querySelector(s)?.getBoundingClientRect().bottom ?? 1e9) <= end])); });
+// ('Back to the game' comes up right where 'Menu' was pressed.)
+await page.locator('.menubtn').dblclick();
+check((await now()).menu, 'a double click on Menu opens it once', await now());
+await page.waitForTimeout(500);
+await page.keyboard.press('Escape');
 await page.keyboard.press('KeyM');
 const first = await seen();
 await page.click('[data-page="settings"]');
 const second = await seen();
+await page.locator('#gpanel label:has(#g-hl)').click();
+await page.keyboard.press('Escape');
+check(!(await now()).menu, 'Escape closes the menu right after a box in it was ticked');
+await page.keyboard.press('KeyM');
+await page.locator('[data-page="settings"]').click();
+await page.locator('#gpanel label:has(#g-hl)').click();
 await page.keyboard.press('KeyM'); await page.keyboard.press('KeyM');
 const again = await seen();
 await page.keyboard.press('Escape');
@@ -175,10 +221,21 @@ await press(1);
 s = await now();
 check(!s.panel, 'B closes it again', s);
 
+// ---------- practice from the opening card ----------
+// (Everyone waits in his Poké Ball for the end of that card. Practice has none, and they waited for nothing.)
+await page.evaluate(() => { window.__fake.on = false; });
+await page.click('.mm-item[data-panel="quick"]');
+await page.click('[data-act="quick"]');
+await until(() => window.__pb.stage?.sealed && document.body.classList.contains('pb-card'));
+await page.goBack();
+await page.click('#gpanel [data-act="tutorial"]');
+await until(() => window.__pb.S.gameMeta?.tutorial);
+check(!await page.evaluate(() => window.__pb.stage.sealed), 'practice begun from the opening card of a game keeps nobody in his Poké Ball');
+await home();
+
 // ---------- a full set of save slots ----------
 // (A new franchise must never take the place of an old one that nobody picked.)
 const start = '#setup-form button[type="submit"]';
-await page.evaluate(() => { window.__fake.on = false; });
 await page.click('.mm-item[data-panel="new"]');
 await page.click(start);
 await until(() => window.__pb.S.screen === 'draft' && localStorage.getItem('pokeball.league.1'));

@@ -32,7 +32,7 @@ export function renderOffseason() {
         <div class="card"><h3>Your roster <span class="muted">${cuts.size} of ${need} cut</span></h3>
           <ul class="cutlist">${rows.map((id) => {
             const k = slotOf(id) ?? P(id).best[0], c = camp.get(id);
-            return `<li><label class="check ${cuts.has(id) ? 'cut' : ''}"><input type="checkbox" data-cut="${id}" ${cuts.has(id) ? 'checked' : ''}>
+            return `<li><label class="check ${cuts.has(id) ? 'cut' : ''}"><input type="checkbox" id="cut-${id}" data-cut="${id}" ${cuts.has(id) ? 'checked' : ''}>
               <span class="slot">${slotOf(id) ? posName(slotOf(id)) : 'BN'}</span>${sprite(id, 'xs')}<span class="cn"><span>${esc(P(id).name)}</span>${c ? `<small class="good" title="${esc(gainText(c.gains))}">${gainShort(c.gains)}</small>` : ''}</span>${ovr(P(id).ovr[k])}</label></li>`;
           }).join('')}</ul>
           <p class="small muted">Tick who goes. Green is what they gained at camp: every ${LG.SNAPS_PER_POINT} snaps last season is worth +2 to a rating their position uses, up to +8 a season and +${LG.GROWTH_CAP} in a career.${rows.some((id) => !slotOf(id)) ? ' BN is the bench.' : ''}</p></div>

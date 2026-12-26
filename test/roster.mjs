@@ -7,10 +7,11 @@
 //     the clock do
 //   - with a card picked up, the depth chart's numbers are what each swap does to the lineup, and
 //     after Auto-arrange none of them is a plus
-//   - a tick on the trade desk leaves the page and the keyboard where they are, the red button is
-//     the step the answer asks for, and what came of a proposal is in view
+//   - a tick on the trade desk leaves the page and the keyboard where they are, two men one under the
+//     other are both ticked however quickly one follows the other, the red button is the step the
+//     answer asks for, and what came of a proposal is in view
 //   - on a phone, nothing on these pages is wider than the screen or less than 44 pixels high to
-//     press
+//     press, and the draft shows who is how good on one with Safari 15 too
 //   - no errors in the page
 // Usage: node test/roster.mjs [page.html]  (the built page by default)
 // Needs Playwright with Chromium, like test/browser.mjs.
@@ -60,6 +61,21 @@ for (const phone of [false, true]) {
   const took = async (n) => { await until((k) => window.__pb.S.league.teams.find((t) => t.user).roster.length === k, n); return page.evaluate(() => window.__pb.S.league.teams.find((t) => t.user).roster.at(-1)); };
   let named = await turn();
   await fits('the draft room');
+  // (Safari 15 knows no container queries, its first versions no :has() either, and it drops what stands in them.)
+  if (phone) {
+    const rated = await page.evaluate(() => {
+      const css = [...document.querySelectorAll('style')], was = css.map((s) => s.textContent), list = document.querySelector('.draft .tablewrap');
+      const seen = () => { const in0 = list.getBoundingClientRect(); return [...document.querySelectorAll('#board-body tr .fitcell .ovr')].slice(0, 6).filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= in0.left && r.right <= in0.right + 1; }).length; };
+      // (The words beside the clock have no room on a phone.)
+      const words = () => [...document.querySelectorAll('.clocknum + span')].filter((e) => e.offsetWidth).length;
+      const now = seen();
+      css.forEach((s) => { s.textContent = s.textContent.replaceAll('@container', '@unknown').replaceAll(':has(', ':unknown('); });
+      const old = seen(), clock = [document.querySelectorAll('.clocknum').length, words()];
+      css.forEach((s, i) => { s.textContent = was[i]; });
+      return { now, old, clock };
+    });
+    check(rated.now === 6 && rated.old === 6 && rated.clock.join() === '1,0', 'the ratings stand in the list and only the number in the clock, without container queries and :has() too', rated);
+  }
   await page.click(phone ? '.pickbar .btn.primary' : '#detail [data-act="draftsel"]');
   let got = await took(1);
   check(got === named, 'with no row picked, Draft takes the Pokémon it names', { named, got });
@@ -160,6 +176,18 @@ for (const phone of [false, true]) {
   await page.keyboard.press('Space');
   const now = await page.evaluate(() => ({ y: scrollY, on: document.activeElement?.dataset.desk, ticked: !!document.activeElement?.checked }));
   check(rows > 20 && Math.abs(now.y - y) < 2 && now.on === 'get' && now.ticked, 'a tick far down the list leaves the page and the keyboard where they are', { rows, y, now });
+  // (Pressed on their names, the second a little higher than the first in its row, as a thumb does. The
+  // second tap of a double one is held back, see above, and this is not one.)
+  const pair = await page.evaluate(() => {
+    for (let b; (b = document.querySelector('[data-desk]:checked'));) b.click();
+    const at = [3, 4].map((i) => document.querySelectorAll('[data-desk="get"]')[i].closest('label'));
+    at[0].scrollIntoView({ block: 'center', behavior: 'instant' });
+    return at.map((l, i) => { const r = l.getBoundingClientRect(); return { x: r.left + Math.min(90, r.width / 2), y: r.top + r.height / 2 + (i ? -6 : 6) }; });
+  });
+  await page.waitForTimeout(450);
+  for (const p of pair) { if (phone) await page.touchscreen.tap(p.x, p.y); else await page.mouse.click(p.x, p.y); await page.waitForTimeout(80); }
+  const both = await page.evaluate(() => [3, 4].map((i) => document.querySelectorAll('[data-desk="get"]')[i].checked));
+  check(both.every(Boolean), 'two men one under the other, ticked in quick succession, are both ticked', both);
   // One for one, until the red button in view is the one asked for.
   const find = (act) => page.evaluate((act) => {
     const tick = (side, i) => document.querySelectorAll(`[data-desk="${side}"]`)[i].click();

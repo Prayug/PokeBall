@@ -183,13 +183,18 @@ let onceUntil = 0;
 // Nor does the second tap press whatever has taken the first button's place by then: 'Sim it' under 'Back
 // to the season', a filter under 'Draft', a box to tick under 'Accept'. What has stood there for no more
 // than a third of a second nobody has read yet. Where the button still stands, the same one again and the
-// one next to it are meant, however soon they are pressed.
+// one next to it are meant, however soon they are pressed. (A finger lands a little beside the first time. A
+// mouse hardly moves in a double click, and a press half a row on is meant for what stands there: 'Inside
+// zone', which comes up beside 'Run'.)
 let tapped = { key: '', x: 0, y: 0, until: 0 };
-const tapKey = (t) => { const b = t?.closest?.('[data-act], button, a, summary, label, input, select'); return !b ? '' : b.dataset.act ? `${b.dataset.act} ${b.dataset.to ?? ''}` : b.tagName + b.textContent; };
+// (A box goes by the words it stands in: a click on those is followed by one of the browser's own on the box.
+// And a button in the game menu is not the one on the field: 'Back to the game' comes up right where 'Menu'
+// was pressed, and both go by the same name.)
+const tapKey = (t) => { const b = t?.closest?.('[data-act], button, a, summary, label, select') ?? t?.closest?.('input'); return !b ? '' : b.dataset.act ? `${b.dataset.act} ${b.dataset.to ?? ''}${b.closest('.gpanel') ? ' in the menu' : ''}` : b.tagName + b.textContent; };
 function oneTap(e) {
   if (!e.detail) return; // (A key, or the game itself: no finger that could have tapped twice.)
   const key = tapKey(e.target), { x, y } = tapped, known = ONCE.has(key.trim()) && ONCE.has(tapped.key.trim());
-  if (tapped.key && key !== tapped.key && !known && e.timeStamp < tapped.until && Math.hypot(e.clientX - x, e.clientY - y) < 44 && tapKey(document.elementFromPoint(x, y)) !== tapped.key) {
+  if (tapped.key && key !== tapped.key && !known && e.timeStamp < tapped.until && Math.hypot(e.clientX - x, e.clientY - y) < (e.pointerType === 'mouse' ? 8 : 44) && tapKey(document.elementFromPoint(x, y)) !== tapped.key) {
     e.preventDefault(); e.stopImmediatePropagation();
     return;
   }
@@ -262,7 +267,7 @@ function onClick(e) {
       if (to && to !== S.screen && S.screen !== 'game') setScreen(to);
       break;
     }
-    case 'mute': toggleMute(); render(); break;
+    case 'mute': toggleMute(); break;
     case 'slotconfirm': S.confirmDelete = Number(el.dataset.slot); render(); break;
     case 'slotkeep': S.confirmDelete = null; render(); break;
     case 'slotdelete': deleteSlot(Number(el.dataset.slot)); S.confirmDelete = null; S.menuMore = null; render(); break;
@@ -502,6 +507,9 @@ function onInput(e) {
 }
 function onChange(e) {
   const t = e.target;
+  // (A box in the sound panel ticked with the mouse gives the keys back to the game, as a slider does: the
+  // next Space snaps, and does not take back what was just ticked. One ticked with the keys keeps them.)
+  if (t.type === 'checkbox' && t.closest('.sndpop') && performance.now() < tapped.until) t.blur();
   if (t.id === 'k-color' || t.id === 'k-color2') { kitInput(t); return; }
   if (t.id === 'fa-release') { S.faRelease = Number(t.value); render(); }
   if (t.id === 'desk-team') deskTeam(Number(t.value));
@@ -584,6 +592,9 @@ function roundsOnOffer() {
 
 // ---------- render ----------
 let lastScreen = null;
+// Was it reached with the keys? (Safari before 15.4 does not know the word and stops with an error: the page
+// stayed empty there.)
+const byKeys = (el) => { try { return el.matches(':focus-visible'); } catch { return false; } };
 export function render() {
   applyGrowth(S.screen === 'game' && S.gameMeta?.quick ? {} : S.league?.growth ?? {});
   let body;
@@ -609,7 +620,7 @@ export function render() {
   const focusId = document.activeElement?.id;
   // A button pressed with the keyboard or a pad (not the mouse) keeps the focus through the
   // re-render it caused, by what it does.
-  const pressed = !focusId && document.activeElement?.matches?.('[data-act]:focus-visible') ? `button${Object.entries(document.activeElement.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join('')}` : null;
+  const pressed = !focusId && document.activeElement?.dataset?.act && byKeys(document.activeElement) ? `button${Object.entries(document.activeElement.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join('')}` : null;
   // A box being typed in keeps its text and caret through a re-render (an online pick, a ping).
   const typing = document.activeElement?.tagName === 'INPUT' && /^(text|search)$/.test(document.activeElement.type) ? document.activeElement : null;
   const caret = typing && { v: typing.value, a: typing.selectionStart, b: typing.selectionEnd };
@@ -695,8 +706,8 @@ function start(data) {
   window.addEventListener('resize', () => { if (S.screen === 'game' && stage) fitStage(); });
   document.addEventListener('submit', onSubmit);
   window.addEventListener('keydown', (e) => {
-    // U mutes and unmutes the game on any screen.
-    if (e.code === 'KeyU' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, select, textarea')) { e.preventDefault(); toggleMute(); if (S.screen === 'home') render(); return; }
+    // U mutes and unmutes the game on any screen, but where somebody is writing.
+    if (e.code === 'KeyU' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input:not([type=range], [type=checkbox], [type=radio]), select, textarea')) { e.preventDefault(); toggleMute(); return; }
     // Escape closes the sound panel first, and does nothing else then.
     if (e.code === 'Escape' && S.soundOpen && !S.helpOpen) { e.preventDefault(); S.soundOpen = false; render(); return; }
     if (homeKey(e)) return;

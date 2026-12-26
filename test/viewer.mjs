@@ -13,6 +13,7 @@
 //   - leaving the page closes it too, and the home screen has its stage back with everybody on it
 //   - on a phone: one finger turns, two come closer, two taps reset, the page behind keeps still, and
 //     everything to press is big enough
+//   - all of it without what Safari 15.0 to 15.3 does not have yet
 //   - with reduced motion nothing moves by itself; without 3D the button is not there
 //   - no errors in the page
 // Usage: node test/viewer.mjs [page.html]  (the built page by default; the models beside it)
@@ -39,6 +40,15 @@ const pads = () => {
 // A page of its own for each kind of player, in the draft of a new franchise.
 async function draft(options, init) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, ...options });
+  // (The page fills in what it needs of these itself, film.js. A list of numbers of a fixed kind was asked for
+  // its last one with at(-1), and on those phones every Pokémon was left without his model. Nor do they know
+  // :focus-visible: asked for it they stop with an error, and the page stayed empty.)
+  await ctx.addInitScript(() => {
+    for (const list of [Array, Object.getPrototypeOf(Int8Array)]) delete list.prototype.at;
+    delete window.structuredClone;
+    const { matches } = Element.prototype;
+    if (navigator.maxTouchPoints) Element.prototype.matches = function (s) { return matches.call(this, s.replace(':focus-visible', ':unknown')); };
+  });
   await ctx.addInitScript(init ?? pads);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`pageerror ${e.message}`));

@@ -24,7 +24,7 @@ import { lastSeat, serverUrl } from '../net.js';
 import { inkOn, kitOf, venueName } from '../kits.js';
 import { paintEndZone } from '../kitdraw.js';
 import { crowdReact, soundOn, ui } from '../audio.js';
-import { soundPanelHtml } from './sound.js';
+import { muteButtonHtml, soundPanelHtml } from './sound.js';
 import { LINEUP, menuStage, peekMenu } from '../menu3d.js';
 
 function resumeScreen(L, game) {
@@ -128,14 +128,12 @@ export function renderHome() {
     ${panel ? `<div class="mm-panel ${fresh ? 'fresh' : ''}" role="region" aria-label="${esc(ITEMS.find(([k]) => k === panel)?.[1] ?? '')}">${panelHtml(panel, slots)}</div>` : ''}
     <aside class="mm-plate" id="mm-plate" aria-live="polite">${plateHtml(featureOf())}</aside>
     <div class="mm-hud">
-      <button class="mm-mute ${S.sound ? '' : 'off'}" data-act="mute" aria-pressed="${!S.sound}" aria-label="${S.sound ? 'Mute sound' : 'Unmute sound'}" title="Sound (U)">${speaker(S.sound)}<span>${S.sound ? 'Sound on' : 'Muted'}</span></button>
+      ${muteButtonHtml()}
     </div>
     <footer class="mm-hints" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Back</span><span><kbd>U</kbd> Mute</span></footer>
     ${shared ? `<div class="mm-share">${sharedInHtml()}</div>` : ''}
   </section>`;
 }
-
-const speaker = (on) => `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>${on ? '<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' : '<path d="M16.5 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'}</svg>`;
 
 // The title: the emblem (a Poké Ball whose band is a football's laces) and the wordmark.
 export function emblemSvg(cls = 'mm-emblem') {

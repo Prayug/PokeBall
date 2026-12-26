@@ -85,22 +85,27 @@ export function modelTemplate(id) {
   T.parsing = true;
   loader.parse(b64ToBuffer(b64), '', (gltf) => {
     delete bank.glb[id];
-    jobs.push([T, finish(T, gltf)]); if (jobs.length === 1) setTimeout(work);
+    jobs.push([T, finish(T, gltf)]); if (jobs.length === 1) { rest = performance.now(); setTimeout(work); }
   }, (e) => { console.warn('model', id, e); T.failed = true; T.parsing = false; });
   return T;
 }
 
 // A model is made ready in steps (finish stops at every yield), one model after the other, with pictures
 // drawn in between. All in one go it held the game up for a tenth of a second or two whenever somebody new
-// walked on, and for a good deal longer on a slow phone.
-const jobs = [];
+// walked on, and for a good deal longer on a slow phone. (There a picture takes longer than a step does, and
+// with one step to a picture the men of a whole game took twice as long to come. So the steps get about as
+// much of the time as the pictures do, up to a tenth of a second at once. Only in a play the pictures go
+// first: the stage puts hush.until off with every one it draws there.)
+const jobs = []; let rest = 0;
+export const hush = { until: 0 };
 function work() {
-  const t0 = performance.now();
+  const t0 = performance.now(), most = t0 < hush.until ? 5 : Math.min(100, Math.max(5, t0 - rest - 16));
   do {
     const [T, steps] = jobs[0]; let over = true;
     try { over = steps.next().done; } catch (e) { console.warn('model', T.id, e); T.failed = true; }
     if (over) { T.parsing = false; jobs.shift(); }
-  } while (jobs.length && (document.hidden || performance.now() - t0 < 5));
+  } while (jobs.length && (document.hidden || performance.now() - t0 < most));
+  rest = performance.now();
   if (jobs.length) setTimeout(work);
 }
 
@@ -227,7 +232,7 @@ function* finish(T, gltf) {
   setMeasured(T.id, tips.side * s * gw, tips.front * s * gw, tips.back * s * gw);
   Object.assign(T, {
     ready: true, scene, clips, scale: s, girth: gw,
-    core: (core.front + core.back) * s * gw, height: (yTop - yMin) * s, fullHeight: (P.ys.at(-1) - yMin) * s, width: tips.side * 2 * s * gw, depth: (tips.front + tips.back) * s * gw,
+    core: (core.front + core.back) * s * gw, height: (yTop - yMin) * s, fullHeight: (P.ys[P.ys.length - 1] - yMin) * s, width: tips.side * 2 * s * gw, depth: (tips.front + tips.back) * s * gw,
   });
 }
 

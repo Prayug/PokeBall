@@ -241,6 +241,11 @@ function finalScene(g, us) {
   return lp;
 }
 
+// Nobody plays football from inside a Poké Ball: the teams are not set, and nothing is snapped, before
+// everyone is out of his. (On a slow phone somebody quick with his thumbs had the first kickoff in the air
+// with half of them still inside.) For eight seconds at the most, then it goes on with whoever is there.
+const inBalls = (lp) => !!stage?.hatching(lp) && performance.now() - L3.linedAt < 8000;
+
 export function startLive(off, def, opts) {
   const g = S.game;
   // Line up from wherever the players are standing in the preview.
@@ -268,6 +273,7 @@ export function startLive(off, def, opts) {
   S.menuOpen = false; S.detailsOpen = false; S.psPick = null;
   hideBanner();
   stage.setPlay(L3.lp);
+  if (inBalls(L3.lp)) { L3.lp.waits = true; L3.lp.set = false; }
   setFlow(L3.lp.set ? 'PRE_SNAP' : 'FORMATION_SETUP');
   render();
 }
@@ -518,6 +524,8 @@ export function resetBetweenGames() {
   L3.deadT = 0; L3.hold = 0; L3.lob = null; L3.snapWant = false; L3.autoSnap = null; L3.keys.clear(); L3.edges.clear();
   if (L3.replay) stopReplay();
   resetBroadcast();
+  // (Left while its opening card was up: nobody waits in his ball for the end of that card any more.)
+  stage?.unseal();
   boothReset(S.game);
   L3.flow = null;
   if (stage) setFlow('PLAY_SELECTION');
@@ -1072,7 +1080,7 @@ function loop(now) {
     sim = lp;
     if (lp.phase === 'pre') {
       // Fixed-step the walk to the line, like the live play.
-      L3.acc += dt;
+      L3.acc += dt; lp.waits = inBalls(lp);
       while (L3.acc >= DT) { stepLive(lp, null); L3.rec?.log.push(null); L3.acc -= DT; }
       if (lp.phase !== 'pre') render();
       // Snap only once set, and only on a press made in this state (no carried-over keys).
@@ -1619,9 +1627,10 @@ export function onKey(e, down) {
   // through the whistle) would otherwise stay "held" and its next press would never register.
   if (!down) { L3.keys.delete(e.code); L3.p2in.keys.delete(P2_KEYS[e.code] ?? e.code); }
   if (S.screen !== 'game' || !stage || !S.game) return;
-  // (A slider just dragged, the volume say, keeps only the keys that move it: the next Space snaps.)
+  // (A slider just dragged, the volume say, keeps only the keys that move it: the next Space snaps. And a box
+  // just ticked keeps the ones that tick it: the next Escape closes the menu it stands in.)
   const code = e.code, field = e.target.closest?.('input, select, textarea');
-  if (field && (field.type !== 'range' || /^(Arrow|Home|End|Page|Tab)/.test(code))) return;
+  if (field && ({ range: /^(Arrow|Home|End|Page|Tab)/, checkbox: /^(Space|Enter|NumpadEnter|Tab)$/ }[field.type] ?? /^/).test(code)) return;
   if (down) (twoPlayer() && P2_KEYS[code] ? L3.p2in : L3).keyAt = performance.now();
   // Space and Enter belong to the game while a play is lined up or live, or a result can be
   // skipped, even when a button (the sound control, a menu link) still has focus: the button is
@@ -1639,7 +1648,8 @@ export function onKey(e, down) {
       if (code === 'Escape' || code === 'Enter' || code === 'Space' || code === 'Slash') { e.preventDefault(); closeHelp(); }
       return;
     }
-    if (code === 'Slash') { e.preventDefault(); S.helpOpen = true; syncOverlays(); return; }
+    // (A box that has the keys gives them up: Space closes the card, and ticks nothing behind it.)
+    if (code === 'Slash') { e.preventDefault(); field?.blur(); S.helpOpen = true; syncOverlays(); return; }
     if (code === 'Escape' && S.psPick) { e.preventDefault(); S.psPick = null; render(); return; }
     if (L3.lp?.phase === 'pre' && !S.coachDown && L3.lp.user != null && !L3.lp.kick && presnapKey(code)) { e.preventDefault(); return; }
     // (No key works the call sheet while the menu, the box score or the pause card covers it.)
@@ -1875,7 +1885,7 @@ function touchFrame(lp) {
   pad.classList.toggle('qb', ctx === 'carrierQB');
   // (Pressed while they are still walking up: it goes as soon as they stand.)
   const going = L3.snapWant && lp?.phase === 'pre' && !lp.set;
-  const main = pad.querySelector('.t-main'), word = going ? 'Hurry!' : MAIN[ctx] ?? (lp?.phase !== 'pre' ? 'Juke' : lp.kick && lp.user === lp.o ? 'Kick' : 'Start');
+  const main = pad.querySelector('.t-main'), word = going ? 'Hurry!' : MAIN[ctx] ?? (lp?.phase !== 'pre' ? 'Juke' : !lp.kick ? 'Start' : lp.user === lp.o ? 'Kick' : 'Ready');
   if (main.textContent !== word) main.textContent = word;
   // The rim of the stick is gold at a sprint, as much of it as he has left of his burst.
   const stick = pad.querySelector('#stick');

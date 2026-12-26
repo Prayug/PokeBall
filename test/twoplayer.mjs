@@ -162,7 +162,12 @@ if (parts.includes('2p')) {
     const down = (poss, tempo) => {
       Object.assign(G, { phase: 'play', poss, down: 1, toGo: 10, spot: 40, quarter: 1, clock: 600, clockRunning: true, pending: null });
       L3.lp = null; L3.preview = null; L3.replay = null; S.busy = false; setState('PLAY_SELECTION');
-      if (tempo) { if (!document.querySelector('#cs-tempo')) document.querySelector('[data-act="csmore"]').click(); const s = document.querySelector('#cs-tempo'); s.value = tempo; s.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (tempo) {
+        // (Folded up and out again, which draws it anew: after a score the sheet that stands there is the kickoff's.)
+        for (let i = 0; i < 2; i++) document.querySelector('[data-act="csfold"]').click();
+        if (!document.querySelector('#cs-tempo')) document.querySelector('[data-act="csmore"]').click();
+        const s = document.querySelector('#cs-tempo'); s.value = tempo; s.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       doCall('inside_run'); doCall('base'); return 600 - G.clock;
     };
     out.one = down(0, 'hurry'); out.two = down(1, null); out.again = down(0, null); return out;

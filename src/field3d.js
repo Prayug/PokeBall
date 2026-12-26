@@ -16,7 +16,7 @@ import { absSpot } from './engine.js';
 import { Stadium, HALF_W } from './stadium3d.js';
 import { CHANGE, DARK, sidesOf, venueOf } from './kits.js';
 import { template, upgradeTemplate, makeFigure, disposeFigure, placeholder, rock, releaseLight, drawRelease, grown, flies } from './figure3d.js';
-import { modelTemplate, makeModelFigure, disposeModelFigure, hasModel, releaseModels } from './model3d.js';
+import { modelTemplate, makeModelFigure, disposeModelFigure, hasModel, releaseModels, hush } from './model3d.js';
 import { driveModel, bodyStyle, carryPoint, bodyNow } from './rigdrive.js';
 import { Animator } from './anim3d.js';
 import { CameraRig } from './camera3d.js';
@@ -392,9 +392,11 @@ export class Stage {
       }
       // A download that drags on or fails brings out the figure built from his sprite, so there
       // is always a Pokémon to see. (Building those takes as long as loading the models does, so
-      // not before it is needed.)
+      // not before it is needed. And once his model is here and only waits to be made ready, he waits
+      // for it in his ball for as long as nobody has snapped: on a slow phone most of a team stood
+      // there as sprites first and turned into themselves one by one.)
       a.asked ??= this.last;
-      if (!M.failed && this.last - a.asked < (this.slow ? LATE / 6 : LATE)) return closed();
+      if (!M.failed && this.last - a.asked < (M.parsing && this.lp.phase === 'pre' ? LATE * 4 : this.slow ? LATE / 6 : LATE)) return closed();
       if (!M.failed) this.slow = true; // (on a line this slow, no such patience with the next ones)
     }
     const T = standIn(a.id);
@@ -448,6 +450,9 @@ export class Stage {
     this.sealed = 0;
     [...(this.lp?.players ?? [])].sort((p, q) => Math.abs(p.y) - Math.abs(q.y)).forEach((p, i) => { const a = this.actorOf(p); if (a && !a.fig) a.outAt = this.last + 150 + i * 42; });
   }
+
+  // Is somebody in this play still in his Poké Ball?
+  hatching(lp) { return lp.players.some((p) => { const a = this.actorOf(p); return !!a && !a.fig; }); }
 
   // How much of the picture is ready to be looked at, 0 to 1: the stadium and everyone on the field.
   get loaded() {
@@ -728,6 +733,7 @@ export class Stage {
     }
     if (!lp) { this.target.visible = false; this.stadium.update(now / 1000, dt, this.rig.look); this.chains(); if (this.blimp) this.blimpShot(now); this.draw(); return; }
     const pre = lp.phase === 'pre';
+    if (lp.phase === 'live') hush.until = now + 1000; // (whoever is still being made ready waits for the pictures)
     // (Whatever happens, nobody plays football from inside a ball.)
     if (this.sealed && (!pre || now - this.sealed > 20000)) this.unseal();
     this.art.visible = pre;

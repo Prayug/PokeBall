@@ -341,7 +341,7 @@ function lineUp(lp) {
   }
   // (Whoever is on his spot, or had the shorter way to it, steps aside, so nobody stays stuck.)
   separate(lp);
-  if (done || lp.setT > 7 || (rush && left <= 0)) {
+  if (!lp.waits && (done || lp.setT > 7 || (rush && left <= 0))) {
     // (Everyone is already on his spot and turned upfield; what is left of the turn, orient() does.)
     for (const p of lp.players) { p.x = p.home.x; p.y = p.home.y; p.vx = 0; p.vy = 0; p.togo = 0; if (!facesUp(p)) { p.fx = p.side === 'off' ? 1 : -1; p.fy = 0; } }
     lp.set = true;
