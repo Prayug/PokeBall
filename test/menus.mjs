@@ -54,10 +54,19 @@ const home = async () => { await page.goto(pathToFileURL(page0).href); await pag
 
 // ---------- keys ----------
 await home();
+// (A button pressed with the mouse lets go of the keys: Enter brought the sound back and opened nothing.)
+await page.click('.mm-mute');
+await page.keyboard.press('Enter');
+await until(() => window.__pb.S.menuPanel || window.__pb.S.sound);
+let s = { ...await now(), sound: await page.evaluate(() => window.__pb.S.sound) };
+check(s.panel && s.panel === s.lit && !s.sound, 'after a click on the sound button Enter opens the lit item, and the game stays muted', s);
+await page.keyboard.press('KeyU');
+await page.keyboard.press('Escape');
+await until(() => !window.__pb.S.menuPanel);
 await light('new');
 await page.keyboard.press('Enter');
 await until(() => window.__pb.S.menuPanel === 'new');
-let s = await now();
+s = await now();
 check(s.panel === 'new' && s.focus === 'f-name', 'Enter on New franchise opens it with the cursor in the name box', s);
 await page.keyboard.type('Zulu');
 check(await page.inputValue('#f-name') === 'Zulu' && await page.evaluate(() => window.__pb.S.sound !== false), 'typing replaces the suggested name, and a U in it mutes nothing', await page.inputValue('#f-name'));
@@ -95,13 +104,14 @@ await page.reload();
 await page.waitForSelector('.mm-item');
 if (!(await now()).panel) { await light('quick'); await page.keyboard.press('Enter'); }
 check(await until(() => document.querySelector('.qp-resume')), 'the quick game is still there after a reload', await now());
+// (On first and ten, for the check after the next: once he is back in, the computer lines up its kickoff.)
+await page.evaluate(() => { const { S } = window.__pb; S.helpOpen = false; S.seenHelp = true; Object.assign(S.game, { phase: 'play', poss: 0, down: 1, toGo: 10, spot: 40 }); });
 await page.keyboard.press('Enter');
 check(await until(() => window.__pb.S.screen === 'game' && window.__pb.S.game), 'and Enter goes back into it', await now());
 
 // ---------- Escape after a play ----------
 // (While the result card is up there is no play left to pause: it opens the game menu, and closes it.)
-await page.evaluate(() => { const pb = window.__pb, g = pb.S.game; pb.S.helpOpen = false; pb.S.seenHelp = true; g.phase = 'play'; g.poss = 0; g.down = 1; g.toGo = 10; g.spot = 40; });
-await until(() => window.__pb.stage?.compiled !== false && window.__pb.L3.flow === 'PLAY_SELECTION');
+await until(() => window.__pb.stage && window.__pb.stage.compiled !== false && window.__pb.L3.flow === 'PLAY_SELECTION');
 // (On the way there: on a slow phone the models take their time, and whoever is still in his ball is not set.
 // The snap asked for meanwhile waits for him, longer than the teams ever take to line up in a hurry.)
 await page.evaluate(() => { const pb = window.__pb; pb.stage.hatching = () => true; pb.doCall('qb_sneak'); });
@@ -142,7 +152,7 @@ const slip = await pressT(), meant = await pressT();
 check(slip.left === 3 && /T again/.test(slip.said) && meant.left === 2, 'T asks before it spends a timeout, and T again spends it', { slip, meant });
 
 // ---------- the sound panel ----------
-const sound = () => page.evaluate(() => ({ open: !!document.querySelector('.sndpop'), paused: !!window.__pb.L3.paused, menu: !!window.__pb.S.menuOpen }));
+const sound = () => page.evaluate(() => ({ open: !!document.querySelector('.sndpop'), paused: !!window.__pb.L3.paused, menu: !!window.__pb.S.menuOpen, keys: document.activeElement?.id || document.activeElement?.tagName }));
 await page.click('#sndbtn');
 const shown = await sound();
 await page.keyboard.press('Escape');
@@ -150,7 +160,7 @@ const escaped = await sound();
 await page.click('#sndbtn');
 await page.mouse.click(200, 330);
 const clicked = await sound();
-check(shown.open && !escaped.open && !escaped.paused && !escaped.menu && !clicked.open, 'Escape closes the sound panel and nothing else, and so does a click on the field', { shown, escaped, clicked });
+check(shown.open && !escaped.open && !escaped.paused && !escaped.menu && !clicked.open && escaped.keys === 'BODY', 'Escape closes the sound panel and nothing else, and so does a click on the field; the keys are the game\'s again', { shown, escaped, clicked });
 // (A click on a box beside it ticks that box as well: the page is not drawn anew under the click.)
 await page.click('#sndbtn');
 await page.evaluate(() => { const b = Object.assign(document.createElement('input'), { type: 'checkbox', id: 'probe' }); b.style.cssText = 'position:fixed;left:200px;top:330px;width:24px;height:24px;z-index:99'; document.querySelector('.game').append(b); });

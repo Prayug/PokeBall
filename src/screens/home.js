@@ -451,7 +451,7 @@ function boardInfo() {
   const slots = savedSlots(), save = slots.find((x) => x.n === pickSlot(slots))?.save;
   if (!save) return null;
   const L = save.league, me = meOf(L), rec = LG.teamSeason(L, me.id);
-  return { name: me.name, color: me.color, ink: inkOn(me.color), big: rec.gp ? `${rec.w}-${rec.l}${rec.t ? `-${rec.t}` : ''}` : `SEASON ${L.season ?? 1}`, small: `SEASON ${L.season ?? 1}  ·  ${phaseLabel(L).toUpperCase()}` };
+  return { name: me.name, color: me.color, ink: inkOn(me.color), big: rec.gp ? `${rec.w}-${rec.l}${rec.t ? `-${rec.t}` : ''}` : `SEASON ${L.season ?? 1}`, small: `${rec.gp ? `SEASON ${L.season ?? 1}  ·  ` : ''}${phaseLabel(L).toUpperCase()}` };
 }
 
 // Hovering or focusing a menu item selects it: it lights up, its line shows, a tick plays and

@@ -232,7 +232,9 @@ function onClick(e) {
     case 'setname': netSetName(document.getElementById('net-name')?.value); el.textContent = 'Saved'; break;
     case 'netcopy': navigator.clipboard?.writeText(roomLink()); el.textContent = 'Copied'; break;
     case 'claimteam': netSend({ t: 'claim', team: Number(el.dataset.team) }); break;
-    case 'sound': S.soundOpen = !S.soundOpen; if (S.soundOpen) S.menuOpen = false; render(); break;
+    // (Pressed with the mouse or a finger, both sound buttons let go of the keys: the next Enter calls the best
+    // play or opens the lit item of the menu, and does not press them again.)
+    case 'sound': if (e.detail) el.blur(); S.soundOpen = !S.soundOpen; if (S.soundOpen) S.menuOpen = false; render(); break;
     case 'sndtest': soundTest(); break;
     case 'kit': case 'kitchant': kitAct(act, el); break;
     // A quick game in progress stays open: the home screen and the top bar take you back to it.
@@ -267,7 +269,7 @@ function onClick(e) {
       if (to && to !== S.screen && S.screen !== 'game') setScreen(to);
       break;
     }
-    case 'mute': toggleMute(); break;
+    case 'mute': if (e.detail) el.blur(); toggleMute(); break;
     case 'slotconfirm': S.confirmDelete = Number(el.dataset.slot); render(); break;
     case 'slotkeep': S.confirmDelete = null; render(); break;
     case 'slotdelete': deleteSlot(Number(el.dataset.slot)); S.confirmDelete = null; S.menuMore = null; render(); break;

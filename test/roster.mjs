@@ -79,6 +79,17 @@ for (const phone of [false, true]) {
   await page.click(phone ? '.pickbar .btn.primary' : '#detail [data-act="draftsel"]');
   let got = await took(1);
   check(got === named, 'with no row picked, Draft takes the Pokémon it names', { named, got });
+  // (On a phone held sideways the head of the page is low, and the banner with the pick is cut to it.)
+  if (phone) {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForTimeout(700);
+    const cut = await page.evaluate(() => {
+      const b = document.querySelector('.picked')?.getBoundingClientRect(), all = [...document.querySelectorAll('.picked :is(.spr, .tlogo, .pk-name, .pk-at)')].map((e) => [e.className?.baseVal ?? e.className, e.getBoundingClientRect()]);
+      return { of: all.length, cut: all.filter(([, r]) => r.top < b.top - 1 || r.bottom > b.bottom + 1).map(([name]) => name) };
+    });
+    check(cut.of >= 4 && !cut.cut.length, 'held sideways, the banner with the pick shows all of it', cut);
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
   for (const n of [2, 3]) {
     named = await turn();
     await page.evaluate(() => { window.__pb.S.draft.clock = 1; });
