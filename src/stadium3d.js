@@ -11,11 +11,12 @@
 import * as THREE from 'three';
 import { buildVenue } from './venue3d.js';
 import { downText, spotText } from './engine.js';
+import { breakText } from './broadcast.js';
 import { kitOf, luma, sidesOf } from './kits.js';
 import { fitText } from './kitdraw.js';
 import { PLAYERS } from './ratings.js';
 import { EDGES, FONT, HALF_W, Shape, canvas, dispose, spot } from './arena/shape.js';
-import { Lamps, Sky, arenaMaterial, lightUniforms, poolTexture } from './arena/light.js';
+import { BODY, Lamps, Sky, arenaMaterial, lightUniforms, poolTexture } from './arena/light.js';
 import { BUILD, lookFor } from './arena/looks.js';
 import { Turf, grassTexture } from './arena/turf.js';
 import { NAMES, RING_REPEAT, ROOF, WALL_REPEAT, banksOf, buildStands, frames, haloMaterial, ledMaterial, rename, ringStrips, stripMesh, trussRoof, wallStrips } from './arena/stands.js';
@@ -103,14 +104,15 @@ export class Stadium {
   // the flags and the boards. view: the way your camera faces along the field (+1 toward the
   // right end, 0 when nobody is yours); both wordmarks read upright from it, so your own end zone
   // is not upside down from behind your goal line, and the moon hangs where you can see it.
-  paint(teams, view = 0) {
+  // (snow: the visitors' change kit is a dark one.)
+  paint(teams, view = 0, snow = false) {
     // The home screen's own two sides are always seen from the right, facing the left end.
     const menu = teams[0]?.abbr === 'PKB' && teams[1]?.abbr === 'PKB'; if (menu) view = -1;
-    const key = teams.map((t) => t.abbr + t.color + t.name + JSON.stringify(kitOf(t))).join('|') + view;
+    const key = teams.map((t) => t.abbr + t.color + t.name + JSON.stringify(kitOf(t))).join('|') + view + snow;
     // (The same two clubs can come back with other rosters.)
     const men = teams.map((t) => (t.roster ?? []).join()).join('|'); if (men !== this.menKey) { this.menKey = men; this.reserves.dress(teams); }
     if (key === this.teamsKey) return;
-    this.teamsKey = key; this.teams = teams = sidesOf(teams);
+    this.teamsKey = key; this.teams = teams = sidesOf(teams, snow);
     const face = view < 0 ? -1 : 1, turned = face !== this.face; this.face = face;
     this.turf.paint(teams, view, () => this.teamsKey === key); this.sideline.dress(teams);
     this.dressed = ''; this.paintLeds(teams); rename([this.wallLed.face, this.wallLed.halo], menu ? NAMES.menu : NAMES.game); this.dress();
@@ -175,6 +177,19 @@ export class Stadium {
     // Where the lens comes round to the dark side without a cut (see faceLight), the sky gives more.
     if (this.night > 0.9 && this.look) { const a = Math.min(1, Math.max(0, (Math.abs(this.unlit(cam, look, this.turn ?? 0)) - 1.25) / 0.9)); this.fill = (this.fill ?? 0) + (a - (this.fill ?? 0)) * (1 - Math.exp(-dt * 5)); this.hemi.intensity = this.look.hemi[2] * (1 + 0.7 * this.fill); }
   }
+  // The Tactical lens (over) looks down from where a dome has things of its own: on a wide screen it
+  // came to stand in the board that hangs over midfield, and all was gray; on an upright phone it has to
+  // back off so far that it stands above the roof, and the ribs lay across the passer. Neither is there
+  // for it, nor for any other lens above the roof or as high as the board and close to it (a deep pass
+  // against you takes the one behind the play up there); and they come back with the next cut, not into
+  // a picture that runs on. (The shot from the air that opens a game goes round under the roof, and the
+  // board is its showpiece: field3d.js shuts the roof as it begins, and asks again after it.)
+  openRoof(at = null, dt = 1, over = false) {
+    if (!this.venueInfo.roof) return;
+    const near = !!at && Math.abs(at.x - 50) < 25 && Math.abs(at.z) < 20;
+    if (at && at.y > (over || near ? 23 : 38)) this.opened = true; else if (dt >= 1) this.opened = false;
+    this.board.hung.visible = !this.opened; if (this.venue.ribs) this.venue.ribs.visible = !this.opened;
+  }
   // How far round from behind the lens the main light stands, in radians (0: right behind it), if
   // it is turned by `turn` from its own place.
   unlit(cam, look, turn = 0) {
@@ -193,7 +208,7 @@ export class Stadium {
 
   // ---------- the video boards ----------
   // run: how much of the clock the play under way has used (the game takes it off at the whistle).
-  setBoard(g, now = 0, run = 0) { if (this.info) this.info.clock = Math.max(0, Math.round((g?.clock ?? 0) - run)); this.board.set(g, now, this.info, this.teams); }
+  setBoard(g, now = 0, run = 0) { if (this.info) this.info.clock = this.info.quarter ? 0 : Math.max(0, Math.round((g?.clock ?? 0) - run)); this.board.set(g, now, this.info, this.teams); }
   // What is going on, read from the play every frame: where the ball is (the officials and the
   // chains move with it), who has it, how loud each side is about it, and who did the thing the
   // boards are about to show. los: the line of scrimmage, dir: the way the offense goes. real: the
@@ -205,13 +220,17 @@ export class Stadium {
     // (At the whistle the game moves on to the next down; the chains and the noise belong to this one.)
     const over = lp.phase === 'dead'; if (!over || this.at?.lp !== lp) this.at = { lp, down: g.down, toGo: g.toGo };
     if (this.saying !== lp) { this.saying = lp; const d = lp.kick?.ko ? -1 : 1 - lp.o; this.crowd.say(d === 0 ? 1 : 0, d === 1 ? 1 : 0); }
-    const o = lp.o, { down, toGo } = this.at, late = down >= 3 && !lp.kick, stake = lp.spot + toGo < 100 && !lp.kick ? los + dir * toGo : null;
+    const o = lp.o, { down, toGo } = this.at, late = down >= 3 && !lp.kick, stake = lp.spot + toGo < 100 && !lp.kick ? los + dir * (toGo - 0.5) : null; // (under the yellow line, see setPlay in field3d.js)
     // The down, the distance and the spot are the scorebug's, in its words, and always of the same
-    // moment. A kick, and a try, say what they are until they are over.
-    const on = !over && real === g, K = on ? lp.kick : null;
-    this.info = { has: real.final || real.phase === 'kickoff' ? -1 : real.poss, los, stake, ball,
-      down: K ? (K.ko ? 'KICKOFF' : K.punt ? 'PUNT' : lp.kind === 'xp' ? 'EXTRA POINT' : 'FIELD GOAL') : on && g.phase === 'pat' ? 'GOING FOR 2' : downText(real).toUpperCase(),
-      where: (real !== g ? 'Replay' : on && late && o === 1 ? 'Make some noise' : K ? spotText(g, lp.spot, o) : real.phase === 'play' || real.phase === 'penalty' ? spotText(real) : '').toUpperCase() };
+    // moment. From the line-up to the whistle the boards rest, also behind the uprights at a field
+    // goal; only under a kickoff or a punt, when the lens looks up at them, do they say what it is.
+    const on = !over && real === g, B = lp.ball, K = on && (lp.kick?.ko || lp.kick?.punt) && !B.holder && B.state !== 'snap' ? lp.kick : null;
+    this.info = { rest: on && !K && !this.reserves.quiet, has: real.final || real.phase === 'kickoff' ? -1 : real.poss, los, stake, ball,
+      down: K ? (K.ko ? 'KICKOFF' : 'PUNT') : downText(real).toUpperCase(),
+      where: (real !== g ? 'Replay' : K ? spotText(g, lp.spot, o) : real.phase === 'play' || real.phase === 'penalty' ? spotText(real) : '').toUpperCase() };
+    // (The game is in the next quarter from the whistle on. The board stays with the one that has just
+    // ended until its card is up, as the scorebug does; onBreak: the quarter that comes next.)
+    if (this.onBreak && !real.final) Object.assign(this.info, { quarter: this.onBreak - 1, down: breakText(this.onBreak).toUpperCase(), where: '', has: -1 });
     // The home crowd is loudest when the visitors face a third down, and hushes for its own offense.
     const M = this.crowd.uni.uMood.value, live = lp.phase === 'live', ease = 0.03; const want = [o === 1 ? (late ? 0.52 : 0.2) : live ? 0.16 : 0.07, o === 0 ? (late ? 0.4 : 0.16) : live ? 0.14 : 0.07]; M.x += (want[0] - M.x) * ease; M.y += (want[1] - M.y) * ease;
     if (lp.kick && live && this.flashed !== lp) { this.flashed = lp; this.crowd.uni.uFlash.value = reduceMotion ? 0 : 1; }
@@ -231,7 +250,7 @@ export class Stadium {
     this.fresh = !!this.stands; // a new ground on a stage already running: its shaders are not ready (Stage.draw waits for them)
     if (this.stands) { this.root.remove(this.stands); this.stands.traverse((o) => o.geometry?.dispose()); dispose(this.lamps.group); this.venue.dispose?.(); dispose(this.venue.group); }
     this.venue = buildVenue(stadium, this.U, this.solid); this.root.add(this.venue.group);
-    const V = this.venue, where = V.lamps ?? {}, S = buildStands(this.U, this.solid, this.roofing, { ...B, roof: (R, b) => { (V.roofing ?? trussRoof)(R, b); frames(R, b, where); this.board.frame(R, b, roof); } });
+    const V = this.venue, where = V.lamps ?? {}, S = buildStands(this.U, this.solid, this.roofing, { ...B, roof: (R, b) => { (V.roofing ?? trussRoof)(R, b); frames(R, b, where); this.board.frame(R, b, roof ? this.solid : null); } });
     this.stands = S.group; this.root.add(S.group); this.banks = banksOf(where); this.lamps = new Lamps(this.U, this.banks); this.root.add(this.lamps.group);
     this.board.hung.visible = roof; this.roofSign.visible = !V.roofing && !roof;
   }
@@ -239,7 +258,7 @@ export class Stadium {
   // Sky, fog and light from the time of day, the ground and the weather (looks.js).
   applyLook() {
     const L = (this.look = lookFor(this.venueInfo, this.weather?.kind)), U = this.U, f = this.face, T = this.turf.uni, rad = Math.PI / 180;
-    this.night = L.night; for (const P of this.posts) P.mats[0].emissiveIntensity = 0.06 + 0.2 * L.night; U.uNight.value = L.night; U.uStand.value.set(...L.stand, 1); U.uTone.value.set(L.tone); U.uEmit.value = 0.25 + 0.9 * L.night; U.uLamp.value = L.lamp; this.beam = L.beam;
+    this.night = L.night; for (const P of this.posts) P.mats[0].emissiveIntensity = 0.06 + 0.2 * L.night; U.uNight.value = L.night; U.uStand.value.set(...L.stand, 1); U.uTone.value.set(L.tone); U.uEmit.value = 0.25 + 0.9 * L.night; U.uLamp.value = L.lamp; this.beam = L.beam; U.uHaze.value = L.haze;
     this.sky.visible = !this.venueInfo.roof; this.sky.set(L, f); this.scene.fog.color.set(L.fog[0]); this.scene.fog.near = L.fog[1]; this.scene.fog.far = L.fog[2];
     this.hemi.color.set(L.hemi[0]); this.hemi.groundColor.set(L.hemi[1]); this.hemi.intensity = L.hemi[2]; this.sun.color.set(L.key.color); this.sun.intensity = L.key.k; this.rim.color.set(L.rim.color); this.rim.intensity = L.rim.k;
     const a = L.key.az * rad, e = L.key.el * rad, D = 92; this.sunOffset.set(Math.cos(a) * Math.cos(e) * f, Math.sin(e), Math.sin(a) * Math.cos(e) * f).multiplyScalar(D); this.aimRim(f, 0); this.follow(this.sun.target.position.x, this.sun.target.position.z);
@@ -248,11 +267,14 @@ export class Stadium {
     U.uSun.value.set(sx, sy, sz, this.venueInfo.roof || L.wet || L.snow ? 0 : 1); this.roofSign.material.color.setScalar(1 - 0.35 * L.night);
     const shade = this.venueInfo.roof || L.night > 0.9 || L.wet || L.snow ? null : (x, z) => { let k = 1; if (Math.abs(sz) > 0.05) { const t = ((sz > 0 ? 45 : -45) - z) / sz, X = x + sx * t; if (X > -16 && X < 116) k = Math.min(k, step(sy * t, 13.5, 18.5)); } if (Math.abs(sx) > 0.05) { const t = ((sx > 0 ? 141 : -41) - x) / sx, Z = z + sz * t; if (Math.abs(Z) < 27) k = Math.min(k, step(sy * t, 10, 14)); } const u = Math.max(Math.abs(z) - 24.5, Math.abs(x - 50) - 57) / 4; return 1 - (1 - (0.46 + 0.54 * k)) * Math.min(1, Math.max(0, u)); };
     U.uPool.value?.dispose(); U.uPool.value = poolTexture(this.banks ?? [], shade); this.lamps?.air.material.uniforms.tint.value.set(L.air ?? '#bcd3ff');
-    const G = L.turf; T.uTurfA.value.set(G.a); T.uTurfB.value.set(G.b); T.uDry.value.set(G.dry); T.uInk.value.set(G.ink); T.uWear.value = G.wear; T.uGain.value = G.gain; T.uMowA.value.set(...G.mow); T.uMowB.value.set(...G.cross); T.uGlow.value = L.glowLines; T.uWet.value = L.wet; T.uSnow.value = U.uSnow.value = L.snow; T.uSpill.value = 0.42 * L.night;
+    const G = L.turf; T.uTurfA.value.set(G.a); T.uTurfB.value.set(G.b); T.uDry.value.set(G.dry); T.uInk.value.set(G.ink); T.uWear.value = G.wear; T.uGain.value = G.gain; T.uMowA.value.set(...G.mow); T.uMowB.value.set(...G.cross); T.uGlow.value = L.glowLines; T.uWet.value = L.wet; T.uSnow.value = U.uSnow.value = L.snow; T.uDrift.value.set(L.sand ?? 0, reduceMotion ? 0 : 1); T.uSpill.value = 0.42 * L.night;
     for (const S of [this.wallLed, this.ringLed]) S.face.material.uniforms.uLevel.value = (S === this.ringLed ? 1 : 0.92) * L.led;
     this.crowd.uni.uPhones.value = L.night > 0.9 ? 0.5 : L.night * 0.3; this.crowd.uni.uLit.value = L.night > 0.9 ? 1.5 : 1.05 + 0.2 * L.night;
+    this.body = [L.bounce, L.edge].map(([c, k]) => new THREE.Color(c).multiplyScalar(k)); this.lightPlayers();
     this.venue?.look?.(L, f); this.reserves.light(L);
   }
+  // (Every model shares these two, and the home screen has a stadium of its own.)
+  lightPlayers() { if (this.body) { BODY.uBounce.value.copy(this.body[0]); BODY.uEdge.value.copy(this.body[1]); } }
 
   // ---------- weather ----------
   setWeather(kind, on = true) {
@@ -262,13 +284,14 @@ export class Stadium {
 
   // ---------- per frame ----------
   update(t, dt, center) {
-    const U = this.U; U.uTime.value = t; this.now = t;
+    const U = this.U; U.uTime.value = t; this.now = t; this.lightPlayers();
     this.excite = Math.max(0, this.excite - dt * 0.2);
-    // On a slow machine (see setQuality) the air stays clear.
-    U.uBeam.value = this.renderer.shadowMap.enabled ? this.beam ?? 0 : 0;
+    // On a slow machine (see setQuality) the air stays clear. For the show after a touchdown the
+    // shafts come up to their full strength.
+    const beam = this.beam ?? 0; U.uBeam.value = this.renderer.shadowMap.enabled ? beam + Math.max(0, this.night - beam) * U.uSweep.value : 0;
     const px = this.renderer.getPixelRatio(); this.sky.starUni.px.value = px; this.crowd.uni.uPx.value = px;
     if (!reduceMotion) { this.ringLed.shift = (t * 0.008) % 1; this.ringLed.face.material.uniforms.uShift.value = this.ringLed.halo.material.uniforms.uShift.value = this.ringLed.shift; }
-    this.show.update(t, px); this.board.uni.uHit.value = this.excite > 0.05 && !reduceMotion ? Math.max(0, this.excite - 0.35) * 0.6 : 0;
+    this.show.update(t, px); this.board.update(dt); this.board.uni.uHit.value = this.excite > 0.05 && !reduceMotion ? Math.max(0, this.excite - 0.35) * 0.6 : 0;
     this.crowd.uni.uFlash.value = Math.max(0, this.crowd.uni.uFlash.value - dt * 0.4); this.sideline.move(dt, false, this.info); this.reserves.update(dt);
     if (this.ringUntil && t > this.ringUntil) { this.ringUntil = 0; this.paintLeds(this.teams); }
     const N = this.turnedDown; if (N && t > N.t) { this.turnedDown = null; this.crowd.moment(0.55, N.side, N.x, N.z, t); }

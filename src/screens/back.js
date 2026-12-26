@@ -1,16 +1,18 @@
 // The browser's Back button (and the phone's). Every page, and every panel open on the home
-// screen, is a step in this tab's history: Back closes the panel, then goes to the page before
-// it, and leaves the game only from the home screen with nothing open. In a running game the
-// first Back opens the game's menu and the second leaves the field, with the game kept.
+// screen or over a page (viewer3d.js), is a step in this tab's history: Back closes the panel,
+// then goes to the page before it, and leaves the game only from the home screen with nothing
+// open. In a running game the first Back opens the game's menu and the second leaves the field,
+// with the game kept.
 import { S } from '../state.js';
 import { goHome, render, setScreen } from '../app.js';
 import { closePanel, openPanel } from './home.js';
 import { stage } from './live3d.js';
 import { finishLeagueGame } from './season.js';
+import { closeViewer, viewing } from '../viewer3d.js';
 
 const running = () => S.screen === 'game' && !!S.game && !S.game.final;
 // Where the player is: the page, and what is open on it.
-const place = () => ({ screen: S.screen, open: running() ? (S.menuOpen ? 'menu' : '') : S.screen === 'home' ? S.menuPanel ?? '' : '' });
+const place = () => ({ screen: S.screen, open: viewing() ? 'view' : running() ? (S.menuOpen ? 'menu' : '') : S.screen === 'home' ? S.menuPanel ?? '' : '' });
 const same = (a, b) => a?.screen === b?.screen && a?.open === b?.open;
 
 let at = null, step = 0, going = false;
@@ -51,8 +53,10 @@ function onPop(e) {
   if (!t) return;                    // an address typed or pasted in: net.js reads it
   const dir = t.step > step ? 1 : -1;
   step = t.step;
+  // (A Pokémon being looked at is put away first: that alone was the step.)
+  if (viewing()) { closeViewer(); if (t.screen === S.screen) return; }
   // A step that shows nothing new is passed over in the direction the player is going.
-  if (same(t, place()) || !canShow(t.screen) || (t.screen === 'game' && t.open && (dir > 0 || !running() || !stage))) {
+  if (same(t, place()) || t.open === 'view' || !canShow(t.screen) || (t.screen === 'game' && t.open && (dir > 0 || !running() || !stage))) {
     at = { screen: t.screen, open: t.open };
     history.go(dir);
     return;

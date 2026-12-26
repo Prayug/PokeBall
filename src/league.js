@@ -5,7 +5,7 @@ import { createGame, kickingUnit, simUntil, summary } from './engine.js';
 import { SCHEMES, schemeDraft } from './coach.js';
 import { coverSlot, healWeek, recordInjuries } from './injuries.js';
 import { gameHeadline, weekInReview } from './weekly.js';
-import { archiveSeason, ensureRecords, noteGame } from './records.js';
+import { archiveSeason, defText, ensureRecords, noteGame, tdText } from './records.js';
 import { openFreeAgency } from './freeagency.js';
 import { buildSchedule, firstRound, isFinalRound, makeDivisions, pairSeeds, playoffRounds, playoffSeeds, roundLabel } from './geometry.js';
 import { makeTradeOffer, migrateTrades, pickOwner, weeklyTradeOffer } from './trades.js';
@@ -75,7 +75,7 @@ export function createLeague({ teamName = 'Pallet Starters', abbr = 'PAL', round
   return {
     version: 2, seed, rngState: rng.state(), settings: { rounds, legendaries, legendCap, typeCap, numTeams, userPick },
     teams, divisions: makeDivisions(numTeams), picks, pickIndex: 0, phase: 'draft', week: 0, schedule: [], results: [], playoffs: null, champion: null,
-    seasonStats: {}, season: 1, history: [], growth: {}, condition: {}, rookies: [], trade: null, offseason: null,
+    seasonStats: {}, season: 1, history: [], growth: {}, condition: {}, trade: null, offseason: null,
     injuries: {}, weekly: [],
     contracts: {}, cap: null, fa: null, careers: {}, careerSeason: 0, hof: [], records: {}, meetings: [],
     pickOwners: {}, tradeLog: [],
@@ -93,7 +93,7 @@ export function maxRounds(numTeams, legendaries) {
 export function migrateLeague(L) {
   if (!L) return L;
   if ((L.version ?? 1) < 2) {
-    L.season ??= 1; L.history ??= []; L.growth ??= {}; L.condition ??= {}; L.rookies ??= [];
+    L.season ??= 1; L.history ??= []; L.growth ??= {}; L.condition ??= {};
     L.trade ??= null; L.offseason ??= null;
     L.version = 2;
   }
@@ -141,7 +141,6 @@ export function replaceRetired(L) {
       for (const m of [L.contracts, L.condition, L.growth, L.injuries]) {
         if (m && old in m) { m[id] = m[old]; delete m[old]; }
       }
-      if (L.rookies) L.rookies = L.rookies.map(swap);
       swaps.push({ team: t.id, out: old, in: id });
     }
   }
@@ -207,7 +206,7 @@ export function leagueRng(L) {
 
 export function available(L) {
   const taken = new Set(L.teams.flatMap((t) => t.roster));
-  return ALL_IDS.filter((id) => !taken.has(id) && (L.settings.legendaries || !PLAYERS[id].legendary));
+  return ALL_IDS.filter((id) => !taken.has(id) && (!L.pool || L.pool.has(id)) && (L.settings.legendaries || !PLAYERS[id].legendary));
 }
 
 // Why a Pokémon can't be drafted by this team right now (or null).
@@ -238,6 +237,14 @@ export function bestOpenSlot(team, id) {
 const DRAFT_WEIGHT_CAP = 1.15;
 function slotValue(id, slot) { return Math.min(SLOT[slot].value, DRAFT_WEIGHT_CAP) * (PLAYERS[id].ovr[slot] - BASELINE[slot]); }
 export { slotValue };
+// The order of a player's board: the Fit as the page writes it, a whole number, and among equals
+// whoever adds the most to the five units the draft is graded by. (By the Fit alone, the first name
+// every time ended fifth or worse of eight in one draft of six.) The units are plain averages, so a
+// spot counts by itself. Kickers and punters are in none: among them the better one.
+export function boardOrder(score, id, slot) {
+  if (slot === 'BENCH') return score;
+  return Math.round(score) + Object.values(unitRatings({ [slot]: id })).reduce((a, x) => a + x, 0) / 1000 + score / 1e6;
+}
 
 // With every slot filled: the slot where this Pokémon comes closest to (or beats) the starter,
 // weighted by the slot's value. A backup is worth 90% of that gap. (The draft board's Fit; the
@@ -261,14 +268,16 @@ export function makePick(L, id, slot) {
   slot = slot ?? bestOpenSlot(team, id);
   pk.player = id; pk.slot = slot;
   team.roster.push(id);
-  if ((L.season ?? 1) > 1) (L.rookies ??= []).push(id);
   if (slot === 'BENCH') team.bench.push(id); else team.slots[slot] = id;
   L.pickIndex++;
   if (L.pickIndex >= L.picks.length) finishDraft(L);
   return pk;
 }
 
-export function aiChoosePick(L, teamId = currentPick(L).team) {
+// The pick the computer makes: for its own teams by their style, with a coin flip between near
+// equals. `own`: for a player, whose clock ran out or who lets the game draft for him. That one goes
+// by his board (draftFit in screens/draft.js), so it takes the "Best fit for you" he was shown.
+export function aiChoosePick(L, teamId = currentPick(L).team, own = false) {
   const team = L.teams[teamId];
   const { r, save } = leagueRng(L);
   const open = openSlots(team);
@@ -287,15 +296,17 @@ export function aiChoosePick(L, teamId = currentPick(L).team) {
       if (picksLeft <= open.length) score += 5;
     } else {
       slot = 'BENCH';
-      score = Math.max(...SLOT_KEYS.map((k) => PLAYERS[id].ovr[k] - PLAYERS[team.slots[k]].ovr[k] * 0.9));
+      score = own ? benchValue(team, id).score : Math.max(...SLOT_KEYS.map((k) => PLAYERS[id].ovr[k] - PLAYERS[team.slots[k]].ovr[k] * 0.9));
     }
     const S = slot === 'BENCH' ? null : SLOT[slot];
-    if (team.coach === 'speed' && S && ['WR', 'CB', 'RB', 'S'].includes(S.group)) score += (p.attrs.spd - 70) * 0.25;
-    if (team.coach === 'trench' && S && ['OL', 'DL'].includes(S.group)) score += 4;
-    if (team.coach === 'types' && team.favTypes.some((t) => p.types.includes(t))) score += 5;
     if (S) score += schemeDraft(team.coach, S.group);
     const jitter = (r() - 0.5) * 6;
-    if (!firstRound) score += jitter;
+    if (!own) {
+      if (team.coach === 'speed' && S && ['WR', 'CB', 'RB', 'S'].includes(S.group)) score += (p.attrs.spd - 70) * 0.25;
+      if (team.coach === 'trench' && S && ['OL', 'DL'].includes(S.group)) score += 4;
+      if (team.coach === 'types' && team.favTypes.some((t) => p.types.includes(t))) score += 5;
+      if (!firstRound) score += jitter;
+    } else score = boardOrder(score, id, slot);
     if (!best || score > best.score) best = { id, slot, score };
   }
   save();
@@ -320,7 +331,8 @@ export function finishDraft(L) {
   L.trade = makeTradeOffer(L);
 }
 
-// Letter grades by unit relative to the league.
+// Letter grades by unit relative to the league, and each team's place in it. Both from the exact
+// rating: from the rounded one, a team level with a better one was given its place.
 export function draftGrades(L) {
   const units = L.teams.map((t) => unitRatings(t.lineup));
   const keys = Object.keys(units[0]);
@@ -329,7 +341,7 @@ export function draftGrades(L) {
     const vals = units.map((u) => u[k]);
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
     const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length) || 1;
-    vals.forEach((v, i) => { grades[i][k] = { value: Math.round(v), grade: letter((v - mean) / sd) }; });
+    vals.forEach((v, i) => { grades[i][k] = { value: Math.round(v), raw: v, grade: letter((v - mean) / sd), rank: 1 + vals.filter((x) => x > v).length }; });
   }
   return grades;
 }
@@ -388,14 +400,18 @@ const compactStats = (stats) => Object.fromEntries(Object.entries(stats)
   .map(([id, s]) => [id, Object.fromEntries(Object.entries(s).filter(([, v]) => v))])
   .filter(([, s]) => Object.keys(s).length));
 
-// Touchdowns, field goals and safeties, with the extra point folded into the touchdown line.
+// Touchdowns, field goals and safeties, each line with the score it made. A touchdown's has the try
+// after it as well, extra point or two-point play (a flag, an injury, a timeout or the two-minute warning can come between).
 export function scoringPlays(g) {
   const out = [];
   g.log.forEach((e, i) => {
-    const next = g.log[i + 1];
-    const xp = next && next.kind === 'score' && next.text.startsWith('Extra point');
-    if (!['td', 'fg', 'safety'].includes(e.highlight) && !(e.kind === 'kick' && xp)) return;
-    out.push({ q: e.q, clock: e.clock, team: e.highlight === 'safety' ? 1 - e.poss : e.poss, text: xp ? `${e.text} ${next.text}` : e.text });
+    if (e.conversion) return;
+    const next = g.log.slice(i + 1).find((x) => x.conversion || ['play', 'score', 'kick', 'turnover', 'final'].includes(x.kind)), after = next?.conversion ? next : null;
+    // (The game can end on a touchdown, without a try; and a kickoff run all the way back is a kick by its kind.)
+    const last = !after && next?.kind === 'final' && next.score.join() !== e.score.join();
+    if (!['td', 'fg', 'safety'].includes(e.highlight) && !(e.kind === 'kick' && (after || last))) return;
+    const over = last ? ` ${g.teams.map((t, k) => `${t.abbr} ${next.score[k]}`).join(', ')}.` : '';
+    out.push({ q: e.q, clock: e.clock, team: e.highlight === 'safety' ? 1 - e.poss : e.poss, text: `${e.text}${after ? ` ${after.text}` : over}` });
   });
   return out;
 }
@@ -444,8 +460,10 @@ export function simWeekOthers(L, skipTeam = 0) {
   }
 }
 
+// (Team 0 in a league of your own; in an online league the seat you took.)
 export function userGame(L) {
-  return (L.schedule[L.week] ?? []).find((gm) => gm.home === 0 || gm.away === 0) ?? null;
+  const me = L.teams.find((t) => t.user)?.id ?? 0;
+  return (L.schedule[L.week] ?? []).find((gm) => gm.home === me || gm.away === me) ?? null;
 }
 
 export function standings(L) {
@@ -573,10 +591,10 @@ export function tape(L, myId, oppId) {
   const G = draftGrades(L), mine = G[myId], theirs = G[oppId];
   if (!mine || !theirs) return [];
   const z = (k, v) => {
-    const vals = G.map((g) => g[k].value), mean = vals.reduce((x, y) => x + y, 0) / vals.length;
+    const vals = G.map((g) => g[k].raw), mean = vals.reduce((x, y) => x + y, 0) / vals.length;
     return (v - mean) / (Math.sqrt(vals.reduce((x, y) => x + (y - mean) ** 2, 0) / vals.length) || 1);
   };
-  return TAPE.map(([a, b]) => ({ mine: a, theirs: b, ga: mine[a].grade, gb: theirs[b].grade, d: z(a, mine[a].value) - z(b, theirs[b].value) }));
+  return TAPE.map(([a, b]) => ({ mine: a, theirs: b, ga: mine[a].grade, gb: theirs[b].grade, d: z(a, mine[a].raw) - z(b, theirs[b].raw) }));
 }
 
 // Pre-game report for the user's next opponent.
@@ -597,7 +615,9 @@ export function scoutReport(L, myId, oppId) {
   }
   // (From the same tape the page shows, so the plan and the key matchup say one thing.)
   const [air, ground] = tape(L, myId, oppId).map((r) => r.d);
-  const lean = air > ground + 0.3 ? 'Attack through the air.' : ground > air + 0.3 ? 'Lean on the run game.' : 'Stay balanced.';
+  // (With a worn out runner whom nobody can cover for, the plan says so too.)
+  const back = me.lineup.RB, spent = L.condition?.[back]?.out ? `, as long as ${PLAYERS[back].name} lasts` : '';
+  const lean = air > ground + 0.3 ? 'Attack through the air.' : ground > air + 0.3 ? `Lean on the run game${spent}.` : 'Stay balanced.';
   let plan = 'No type edges either way, so this one comes down to raw ratings.';
   const top = best[0];
   if (top) {
@@ -621,15 +641,18 @@ export const impact = (s) => offScore(s) + defScore(s);
 
 // (one: the numbers of a single game, where fewer are worth telling.)
 export function statLine(s, one = false) {
-  const parts = [], many = one ? 40 : 100;
-  if (n(s.pa) > 0) parts.push(`${n(s.py)} pass yds, ${n(s.ptd)} TD, ${n(s.pint)} INT`);
-  if (n(s.ry) >= many || (one && n(s.rtd) > 0)) parts.push(`${n(s.ry)} rush yds, ${n(s.rtd)} TD`);
-  if (n(s.rcy) >= many || (one && n(s.rctd) > 0)) parts.push(`${n(s.rc)} rec, ${n(s.rcy)} yds, ${n(s.rctd)} TD`);
-  if (defScore(s) >= (one ? 8 : 15)) parts.push(`${n(s.tk)} tkl, ${n(s.dsk)} sacks, ${n(s.dint)} INT`);
-  return parts.join(' · ') || (one && !n(s.tk) ? `${n(s.ry) + n(s.rcy)} yds` : `${n(s.tk)} ${n(s.tk) === 1 ? 'tackle' : 'tackles'}`);
+  const parts = [], many = one ? 40 : 100, pass = `${n(s.py)} pass yds, ${n(s.ptd)} TD, ${n(s.pint)} INT`;
+  // (The one pass a runner threw on a trick play is not what he did all day, unless it scored.)
+  if (n(s.pa) >= (one ? 5 : 30) || n(s.ptd) > 0) parts.push(pass);
+  if (n(s.ry) >= many || (one && n(s.rtd) > 0)) parts.push(`${n(s.ry)} rush yds${tdText(s.rtd)}`);
+  if (n(s.rcy) >= many || (one && n(s.rctd) > 0)) parts.push(`${n(s.rc)} rec, ${n(s.rcy)} yds${tdText(s.rctd)}`);
+  if (defScore(s) >= (one ? 8 : 15)) parts.push(defText(s));
+  return parts.filter(Boolean).join(' · ') || (n(s.py) > n(s.ry) + n(s.rcy) ? pass : one && !n(s.tk) ? `${n(s.ry) + n(s.rcy)} yds` : `${n(s.tk)} ${n(s.tk) === 1 ? 'tackle' : 'tackles'}`);
 }
 
 export function awards(L) {
+  // (In the offseason they are given, and the careers have this season in them already.)
+  if (L.phase === 'offseason') return L.history[L.history.length - 1].awards;
   const rows = Object.entries(L.seasonStats).map(([id, s]) => ({ id: Number(id), s }));
   if (!rows.length) return [];
   const st = standings(L);
@@ -643,11 +666,13 @@ export function awards(L) {
   out.push({ key: 'opoy', label: 'Offensive player of the year', id: opoy.id, team: team(opoy), line: statLine(opoy.s) });
   const dpoy = pick(rows, defScore);
   out.push({ key: 'dpoy', label: 'Defensive player of the year', id: dpoy.id, team: team(dpoy), line: statLine(dpoy.s) });
-  const rookies = rows.filter((r) => (L.rookies ?? []).includes(r.id));
-  if (rookies.length) {
-    const roy = pick(rookies, (s) => offScore(s) + defScore(s));
-    out.push({ key: 'roy', label: 'Rookie of the year', id: roy.id, team: team(roy), line: statLine(roy.s) });
-  }
+  // A rookie is in his first season in this league. (Most of who comes in by a later year's draft
+  // has played here before and was cut.) Nobody new on the field, no award; nor in a league begun
+  // before careers were kept, until they have a season in them.
+  const rookies = (L.season ?? 1) > 1 && L.careerSeason === L.season - 1 ? rows.filter((r) => !L.careers[r.id]) : [];
+  // (Nor is there one when all the new men did was block, or punt.)
+  const roy = rookies.length ? pick(rookies, impact) : null;
+  if (roy && impact(roy.s) > 0) out.push({ key: 'roy', label: 'Rookie of the year', id: roy.id, team: team(roy), line: statLine(roy.s) });
   return out;
 }
 
@@ -713,8 +738,12 @@ export function keepValue(team, id) {
   if (slot) v -= SLOT[slot].value * BASELINE[slot] * 0.3;
   return v + aiLikes(team, id);
 }
-export function suggestCuts(team, count = CUTS) {
-  return team.roster.slice().sort((a, b) => keepValue(team, a) - keepValue(team, b)).slice(0, Math.min(count, team.roster.length));
+// (Never the kicker or the punter: their spots count so little that every team cut both, every year,
+// and the whole league drafted new ones first.)
+// stay: who is not let go whatever he is worth.
+export function suggestCuts(team, count = CUTS, stay = []) {
+  const kick = [team.lineup.K, team.lineup.P];
+  return team.roster.filter((id) => !kick.includes(id) && !stay.includes(id)).sort((a, b) => keepValue(team, a) - keepValue(team, b)).slice(0, count);
 }
 
 // Close the season: archive it, run training camp, and propose cuts.
@@ -751,7 +780,9 @@ export function startOffseason(L) {
     camp.push({ id, team: team.id, slot, gains });
   }
   L.growth = growth;
-  L.offseason = { camp, cuts: Object.fromEntries(L.teams.map((t) => [t.id, suggestCuts(t)])) };
+  // (Nobody lets the rookie of the year go the day after he was named.)
+  const won = aw.map((a) => a.id);
+  L.offseason = { camp, cuts: Object.fromEntries(L.teams.map((t) => [t.id, suggestCuts(t, CUTS, won)])) };
   L.phase = 'offseason';
 }
 
@@ -775,7 +806,7 @@ export function finishOffseason(L, userCuts) {
   }
   L.season++;
   L.picks = []; L.pickIndex = 0; L.week = 0; L.schedule = []; L.results = []; L.seasonStats = {};
-  L.playoffs = null; L.champion = null; L.condition = {}; L.rookies = []; L.trade = null; L.offseason = null;
+  L.playoffs = null; L.champion = null; L.condition = {}; L.trade = null; L.offseason = null;
   L.injuries = {}; L.weekly = [];
   openFreeAgency(L, cutBy);
 }
@@ -821,9 +852,27 @@ export function openRookieDraft(L) {
 export function quickRosters(seed, legendaries = false) {
   const L = createLeague({ seed, numTeams: 2, rounds: 28, legendaries });
   L.teams[0].user = false; L.teams[0].coach = 'balanced';
+  L.pool = quickPool(seed, legendaries);
   while (L.phase === 'draft') {
     const c = aiChoosePick(L);
     makePick(L, c.id, c.slot);
   }
+  delete L.pool;
   return L;
+}
+// The Pokémon a quick game is drafted from: a lot of its own for every seed. Out of all of them both
+// teams took the best at each position, and the same thirty played in every quick game there was.
+// So 170 are drawn, and then more, until every position has eight of its forty best: neither team
+// is left with somebody who cannot play there, and both draft from the same lot, so it stays even.
+// (Drawn with a generator of its own: the league's gives the draft and what comes after it.)
+function quickPool(seed, legendaries) {
+  const r = makeRng((seed ^ 0x5eed) >>> 0), ids = ALL_IDS.filter((id) => legendaries || !PLAYERS[id].legendary);
+  for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+  const lot = new Set(ids.slice(0, 170));
+  for (const k of SLOT_KEYS) {
+    const best = new Set([...ids].sort((a, b) => PLAYERS[b].ovr[k] - PLAYERS[a].ovr[k] || a - b).slice(0, 40));
+    let good = [...lot].filter((id) => best.has(id)).length;
+    for (const id of ids) if (good < 8 && best.has(id) && !lot.has(id)) { lot.add(id); good++; }
+  }
+  return lot;
 }

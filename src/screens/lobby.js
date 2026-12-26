@@ -40,12 +40,15 @@ const SIDE_COLORS = ['#c8102e', '#2f6fd6'];
 function versusHtml(n, players, me) {
   const seat = (side) => {
     const p = players.find((x) => (n.h2h ? x.team : x.side) === side);
-    const name = p ? (p === me ? p.name === 'Coach' ? 'You' : p.name : p.name) : 'Open seat';
+    // (Whoever has not typed a name goes by a stand-in, see net.js. On two seats that face each other
+    // "Commissioner" and "Coach" said nothing about who is who.)
+    const plain = p && (p.name === 'Coach' || p.name === 'Commissioner'), mine = p && p === me;
+    const name = !p ? 'Open seat' : !plain ? p.name : mine ? 'You' : 'The other coach';
     const t = n.h2h ? S.league?.teams?.[side] : null;
-    const crest = t ?? { name, abbr: p ? name.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?' : '?', color: SIDE_COLORS[side], kit: { logo: 'monogram' } };
+    const crest = t ?? { name, abbr: !p ? '?' : plain ? (side === 0 ? 'H' : 'A') : name.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?', color: SIDE_COLORS[side], kit: { logo: 'monogram' } };
     const state = !p ? ['', 'Waiting for a friend'] : !p.online ? ['off', 'Left the page'] : p.ready || (n.h2h && n.phase === 'setup') ? ['on', n.h2h ? 'Here' : 'Ready'] : ['', 'Not ready yet'];
     return `<div class="seat ${p ? '' : 'open'} ${p && p === me ? 'you' : ''}" style="--team:${crest.color};--team-ink:${inkOn(crest.color)}">${teamMark(crest, 96)}
-      <p class="eyebrow">${side === 0 ? 'Home' : 'Away'}${p && p === me ? ' · You' : ''}</p><p class="seat-name">${esc(t ? t.name : name)}</p>${t ? `<p class="small muted">${esc(name)}</p>` : ''}
+      <p class="eyebrow">${side === 0 ? 'Home' : 'Away'}${mine && !plain ? ' · You' : ''}</p><p class="seat-name">${esc(t ? t.name : name)}</p>${t ? `<p class="small muted">${esc(name)}</p>` : ''}
       <p class="light ${state[0]}">${state[1]}</p></div>`;
   };
   return `<div class="versus">${seat(1)}<span class="at">at</span>${seat(0)}</div>`;

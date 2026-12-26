@@ -211,10 +211,6 @@ function family(primary, bestSlot, slotKey) {
   if ((primary === 'WR' && g === 'TE') || (primary === 'TE' && g === 'WR')) return 'step';
   return 'other';
 }
-function hasFamily(primary, bestSlot) {
-  return primary === 'CB' || primary === 'S' || primary === 'WR' || primary === 'TE' || primary === 'K' || primary === 'P'
-    || bestSlot === 'LE' || bestSlot === 'DE' || bestSlot === 'OLB';
-}
 function byJob(p) {
   return (a, b) => p.ovr[b] - p.ovr[a] || slotScore(p.attrs, b) - slotScore(p.attrs, a);
 }
@@ -237,7 +233,6 @@ function specialize(p) {
   p.primary = primary;
   p.wildcard = wild;
   p.pseudo = pseudo;
-  p.flex = !wild && (pseudo || hasFamily(primary, bestSlot));
   const keep = new Set([primary]);
   if ((wild || pseudo) && second) keep.add(second);
   for (const s of SLOTS) {
@@ -255,15 +250,6 @@ function specialize(p) {
     for (let i = 4; i < slots.length; i++) if (p.ovr[slots[i]] >= 95) p.ovr[slots[i]] = CAP.fifth;
   }
   p.best = SLOT_KEYS.slice().sort(byJob(p));
-}
-
-// What the draft board and the depth chart show: the primary group, plus Flex or Wildcard.
-export function roleLabel(p) {
-  if (!p) return '';
-  const g = p.primary || (p.best?.[0] && SLOT[p.best[0]]?.group) || '';
-  if (p.wildcard) return `${g} · Wildcard`;
-  if (p.flex) return `${g} · Flex`;
-  return g;
 }
 
 export const PLAYERS = buildPlayers();
@@ -326,6 +312,61 @@ export function autoDepthChart(rosterIds) {
     if (!improved) break;
   }
   return { lineup, bench: [...free] };
+}
+
+// What a lineup is worth: every starter's overall at his spot, times how much the spot counts.
+export function lineupValue(lineup) {
+  return SLOT_KEYS.reduce((s, k) => s + (lineup[k] != null ? SLOT[k].value * PLAYERS[lineup[k]].ovr[k] : 0), 0);
+}
+
+// The best lineup a roster has, exactly (the Hungarian method). autoDepthChart above stops at the
+// first lineup that no single swap improves, which is how the computer's coaches set theirs. What
+// the game tells the player goes by this one: counted the other way, a trade that made his team
+// worse could be offered to him as an improvement. `now` is the lineup he has, and `keep` what a
+// change of spots has to be worth before a starter in it moves: nobody moves for nothing, or with
+// a whole point only the moves that matter are made.
+export function bestLineup(rosterIds, now = {}, keep = 0.001) {
+  const ids = rosterIds.slice(), n = SLOT_KEYS.length;
+  while (ids.length < n) ids.push(null);  // (a short roster leaves its least important spots open)
+  const m = ids.length;
+  const cost = SLOT_KEYS.map((k) => ids.map((id) => (id == null ? 0 : -SLOT[k].value * PLAYERS[id].ovr[k] - (now[k] === id ? keep : 0))));
+  // Spots are placed one at a time. Each takes the Pokémon that costs the lineup so far the
+  // least, and those already placed move along the path that leads there. (Row and column 0 are
+  // the usual blanks of the method: `at` is the spot a Pokémon holds, `way` the path back.)
+  const u = Array(n + 1).fill(0), v = Array(m + 1).fill(0), at = Array(m + 1).fill(0), way = Array(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    const least = Array(m + 1).fill(Infinity), seen = Array(m + 1).fill(false);
+    let j = 0;
+    at[0] = i;
+    do {
+      seen[j] = true;
+      let step = Infinity, next = 0;
+      for (let c = 1; c <= m; c++) {
+        if (seen[c]) continue;
+        const d = cost[at[j] - 1][c - 1] - u[at[j]] - v[c];
+        if (d < least[c]) { least[c] = d; way[c] = j; }
+        if (least[c] < step) { step = least[c]; next = c; }
+      }
+      for (let c = 0; c <= m; c++) { if (seen[c]) { u[at[c]] += step; v[c] -= step; } else least[c] -= step; }
+      j = next;
+    } while (at[j]);
+    for (; j; j = way[j]) at[j] = at[way[j]];
+  }
+  const holds = Object.fromEntries(ids.map((id, c) => [at[c + 1], id]));
+  const lineup = Object.fromEntries(SLOT_KEYS.map((k, i) => [k, holds[i + 1]]).filter(([, id]) => id != null));
+  const on = new Set(Object.values(lineup));
+  return { lineup, bench: rosterIds.filter((id) => !on.has(id)) };
+}
+
+// What each of these Pokémon would add to a team that does not have him: the spot he would take
+// in its best lineup (null: he would sit) and what that lineup gains. `out` makes room for him,
+// and with a `keep` it counts on the lineup a team gets that holds on to its own choices so much.
+export function wouldAdd(team, ids, out = null, keep = 0.001) {
+  const worth = lineupValue(bestLineup(team.roster, team.lineup, keep).lineup), rest = team.roster.filter((x) => x !== out);
+  return ids.map((id) => {
+    const { lineup } = bestLineup([...rest, id], team.lineup, keep);
+    return { id, slot: SLOT_KEYS.find((k) => lineup[k] === id) ?? null, adds: lineupValue(lineup) - worth };
+  });
 }
 
 // Unit ratings used for draft grades and AI play calling.

@@ -17,6 +17,7 @@
 // and each vertex is weighted to the bones by smooth falloffs between those regions, so the
 // joints bend instead of tearing.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const q = (a, f) => a[Math.min(a.length - 1, Math.max(0, Math.floor(f * (a.length - 1))))];
@@ -72,12 +73,30 @@ function columns(P, cx, cz, y0, H) {
   return { x: two ? (one.x + two.x) / 2 : one.x, r: two ? Math.max(one.r, two.r) : one.r, top: (Math.min(one.k, two?.k ?? NS) / NS) * H, z: one.z, front: two ? Math.max(one.z, two.z) : null, back: two ? Math.min(one.z, two.z) : null };
 }
 
+// Of all that reaches out behind a body on two legs, what is its tail: the part that hangs together with
+// the far end, from where it is thinner than a back on. A hump, a hood or a shell that reaches as far
+// back at another height stays with the body: it was pulled up into a cone when the tail moved, and
+// Dusknoir, Falinks and Melmetal lay on their bellies like tents. (Nor is a short one that high up on
+// him one: Mandibuzz's crest and Hariyama's knot of hair go with the head.)
+function onlyTail(P, tail, cz, y0, H, neckY) {
+  const N = 10, B = 44, at = (dz) => Math.floor(((dz - tail.z0) / (tail.z1 - tail.z0)) * N), sl = Array.from({ length: N }, () => new Uint16Array(B));
+  for (let i = 0; i < P.length; i += 3) { const k = at(P[i + 2] - cz); if (k >= 0) sl[Math.min(N - 1, k)][Math.min(B - 1, Math.max(0, Math.floor(((P[i + 1] - y0) / H) * 40)))]++; }
+  // The heights each slice is filled at, in one piece each (a hole of one step does not part them).
+  const runs = sl.map((s) => { const out = []; let c = null; for (let b = 0; b < B; b++) if (s[b]) { if (c && b - c[1] < 3) { c[1] = b; c[2] += s[b]; } else out.push((c = [b, b, s[b]])); } return out; });
+  const own = Array(N); let near = [...runs[N - 1]].sort((a, b) => b[2] - a[2]).slice(0, 1);
+  for (let k = N - 1; k >= 0; k--) { own[k] = runs[k].filter((r) => near.some((n) => r[0] <= n[1] + 1 && r[1] >= n[0] - 1)); if (own[k].length) near = own[k]; }
+  let k = 0; while (k < N && own[k].reduce((t, r) => t + r[1] - r[0] + 1, 0) >= 16) k++;
+  const step = (tail.z1 - tail.z0) / N, z0 = tail.z0 + step * k;
+  const up = (b) => y0 + (b / 40) * H, long = z0 - tail.z1, y = own[k]?.length ? up((own[k][0][0] + own[k][own[k].length - 1][1] + 1) / 2) : null;
+  if (y === null || long < H * 0.12 || (long < H * 0.45 && y > neckY - H * 0.06)) return null;
+  return { z0, z1: tail.z1, y, step, own: own.slice(k).map((l) => l.map((r) => [up(r[0]), up(r[1] + 1)])) };
+}
+const offTail = (T, dz, y) => { let d = Infinity; for (const [lo, hi] of T.own[Math.min(T.own.length - 1, Math.max(0, Math.floor((dz - T.z0) / T.step)))]) d = Math.min(d, Math.max(lo - y, y - hi, 0)); return d; };
+
 // The body plan from the vertices (model space): see the top of the file.
 export function analyse(P, flying, forceQuad = false, hand = null, arms = true) {
   const n = P.length / 3;
-  const xs = [], ys = [], zs = [];
-  for (let i = 0; i < n; i++) { xs.push(P[i * 3]); ys.push(P[i * 3 + 1]); zs.push(P[i * 3 + 2]); }
-  for (const a of [xs, ys, zs]) a.sort((m, k) => m - k);
+  const [xs, ys, zs] = [0, 1, 2].map((c) => { const a = new Float64Array(n); for (let i = 0; i < n; i++) a[i] = P[i * 3 + c]; return a.sort(); });
   const y0 = ys[0], H = Math.max(1e-6, q(ys, 0.995) - y0);
   const cx = (q(xs, 0.1) + q(xs, 0.9)) / 2, cz = (q(zs, 0.1) + q(zs, 0.9)) / 2;
   const W = q(xs, 0.99) - q(xs, 0.01), D = q(zs, 0.99) - q(zs, 0.01);
@@ -120,10 +139,14 @@ export function analyse(P, flying, forceQuad = false, hand = null, arms = true) 
   // the T-pose do not count.
   const torsoK = []; for (let k = Math.ceil(legTop / H * NS); k < NS * 0.92; k++) if (hw[k] > 0) torsoK.push(hw[k]);
   torsoK.sort((m, k) => m - k);
-  const wT = Math.max(H * 0.04, q(torsoK, 0.3) || W * 0.3);
+  // (Fists as tall as the rest of him leave no slice to tell the body by: Crabominable's arms are
+  // measured by hand, as the legs above are. w: half the body's width, y: how high the arms are,
+  // reach: how far out the hands, half: half as thick as they are at the shoulder, all in body
+  // heights. Without half, all that is further out than the body is arm.)
+  const byHand = arms?.reach ? arms : null, wT = byHand ? byHand.w * H : Math.max(H * 0.04, q(torsoK, 0.3) || W * 0.3);
   // Arms (or wings): the widest run of slices well wider than the torso, above the legs.
-  let arm = null;
-  if (!quad && arms) {
+  let arm = byHand ? { y: y0 + byHand.y * H, half: byHand.half && byHand.half * H, reach: byHand.reach * H, wing: false } : null;
+  if (!quad && arms && !byHand) {
     let best = null, cur = null;
     for (let k = Math.ceil((legTop / H + 0.08) * NS); k < NS * 0.94; k++) {
       if (hw[k] > wT * 1.45) { if (!cur) cur = { a: k, b: k, reach: 0, sum: 0, wy: 0 }; cur.b = k; cur.reach = Math.max(cur.reach, hw[k]); cur.sum += hw[k] - wT; cur.wy += (hw[k] - wT) * k; }
@@ -144,7 +167,7 @@ export function analyse(P, flying, forceQuad = false, hand = null, arms = true) 
     const below = hw.slice(Math.ceil(legTop / H * NS), kMin).filter((w) => w > 0);
     const above = hw.slice(kMin + 1, NS).filter((w) => w > 0);
     if (kMin > 0 && below.length && above.length && wMin < Math.max(...below) * 0.8 && wMin < Math.max(...above) * 0.85) neckY = y0 + ((kMin + 0.5) / NS) * H;
-    else if (arm) neckY = Math.max(neckY, arm.y + arm.half);
+    else if (arm) neckY = Math.max(neckY, arm.y + (arm.half ?? 0));
   }
   // Leg spacing and the knees.
   let legX = wT * 0.5;
@@ -166,11 +189,13 @@ export function analyse(P, flying, forceQuad = false, hand = null, arms = true) 
     if (f.length) frontZ = q(f, 0.5); if (b.length) backZ = q(b, 0.5);
   }
   // A tail: enough of the mesh well behind the core, off the ground.
-  let tail = null;
-  {
+  // (Or where it is said to begin: Ambipom's two, a hand on each, are more than half of its mesh.)
+  let tail = hand?.tail ? { z0: hand.tail * H, z1: q(zs, 0.002) - cz, y: y0 + H * 0.3, said: true } : null;
+  if (!tail) {
     let cnt = 0, far = 0;
     for (let i = 0; i < n; i++) { const dz = P[i * 3 + 2] - cz, y = P[i * 3 + 1] - y0; if (dz < -Math.max(coreBack * 1.5, H * 0.12) && y > legTop * 0.5) { cnt++; far = Math.min(far, dz); } }
     if (cnt > n * 0.02 && -far > Math.max(coreBack * 2, H * 0.25)) tail = { z0: -coreBack * 1.05, z1: far, y: y0 + Math.max(legTop, H * 0.3) };
+    if (tail && !quad) tail = onlyTail(P, tail, cz, y0, H, neckY);
   }
   return { y0, H, cx, cz, W, D, legs, quad, legTop: y0 + legTop, legX, legR: col?.r ?? 0, legZ: col?.z ?? 0, frontZ, backZ, midZ, wT, arm, neckY, tail };
 }
@@ -190,7 +215,7 @@ export function planned(P, legs) {
 
 // A serpent's weights: shared between the two joints the point lies between, along the body.
 function serpentWeights(A, x, y, z) {
-  const N = A.joints.length, names = serpentNames(N);
+  const N = A.joints.length, names = (A.names ??= serpentNames(N));
   const f = Math.min(N - 1, Math.max(0, ((new THREE.Vector3(x, y, z).sub(A.m).dot(A.ax) - A.t0) / A.L) * N - 0.5));
   const j = Math.min(N - 2, Math.floor(f)), u = f - j;
   return { [names[j]]: 1 - u, [names[j + 1]]: u };
@@ -201,15 +226,34 @@ function serpentWeights(A, x, y, z) {
 const ankleOf = (A) => (A.legs && A.legTop - A.y0 >= A.H * 0.16 ? A.y0 + Math.max(A.H * 0.035, (A.legTop - A.y0) * 0.2) : null);
 const footOf = (A, y) => { const a = ankleOf(A); return a === null ? 0 : 1 - smooth(a - A.H * 0.015, a + A.H * 0.03, y); };
 
-// Per-vertex bone weights (unnormalized), for a point at (x, y, z) in model space.
-function weightsAt(A, x, y, z) {
-  const dx = x - A.cx, dz = z - A.cz, H = A.H, s = dx >= 0 ? 'L' : 'R';
+// Where front and hind legs stand close together, the toes of the one reach in among the other's, and went
+// with the wrong leg: down on his belly, his legs before and behind him, Galvantula had yellow sheets
+// stretched between them. So what is a leg of its own in the model (a piece on one side of the body, down at
+// the ground and no longer than a leg) goes as a whole with the leg it stands nearer to. For every vertex of
+// every mesh the z that says which: its own, or the middle of such a piece.
+function legSides(baked, A) {
+  const H = A.H, at = new Map(), up = [], box = [], far = Math.max((A.frontZ - A.backZ) * 0.9, A.legR * 2.2), knee = A.y0 + (A.legTop - A.y0) * 0.5;
+  const find = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  const own = baked.map((g) => {
+    const p = g.attributes.position.array, n = p.length / 3, ids = new Int32Array(n), c = (v, o) => Math.round(((v - o) / H) * 1500) + 30000;
+    for (let i = 0; i < n; i++) { const k = (c(p[i * 3], A.cx) * 60001 + c(p[i * 3 + 1], A.y0)) * 60001 + c(p[i * 3 + 2], A.cz); let j = at.get(k); if (j === undefined) { at.set(k, j = up.length); up.push(j); } ids[i] = j; }
+    const ix = g.index?.array, m = ix ? ix.length : n; for (let i = 0; i + 2 < m; i += 3) { const a = find(ids[ix ? ix[i] : i]); up[find(ids[ix ? ix[i + 1] : i + 1])] = a; up[find(ids[ix ? ix[i + 2] : i + 2])] = a; }
+    return ids;
+  });
+  baked.forEach((g, k) => { const p = g.attributes.position.array; own[k].forEach((j, i) => { const b = (box[find(j)] ??= [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]); for (let a = 0; a < 3; a++) { const v = p[i * 3 + a]; if (v < b[a * 2]) b[a * 2] = v; if (v > b[a * 2 + 1]) b[a * 2 + 1] = v; } }); });
+  return baked.map((g, k) => { const p = g.attributes.position.array; return Float32Array.from(own[k], (j, i) => { const b = box[find(j)]; return (b[0] - A.cx) * (b[1] - A.cx) > 0 && b[2] < knee && b[3] < A.legTop + H * 0.06 && b[5] - b[4] < far ? (b[4] + b[5]) / 2 : p[i * 3 + 2]; }); });
+}
+
+// Per-vertex bone weights (unnormalized), for a point at (x, y, z) in model space. (legZ: which of two legs
+// on one side it belongs to, legSides.)
+function weightsAt(A, x, y, z, legZ = z) {
+  const dx = x - A.cx, dz = z - A.cz, dl = legZ - A.cz, H = A.H, s = dx >= 0 ? 'L' : 'R';
   const w = {};
   let rest = 1;
   if (A.plan) {
     // In one of the four columns (and the toes, which stand out from them at the bottom), or along
     // the body: hips, chest, head.
-    const fore = dz > (A.frontZ + A.backZ) / 2, d = Math.hypot(Math.abs(dx) - A.legX, dz - (fore ? A.frontZ : A.backZ)) / (A.legR * (y < A.y0 + H * 0.09 ? 1.7 : 1));
+    const fore = dl > (A.frontZ + A.backZ) / 2, d = Math.hypot(Math.abs(dx) - A.legX, dz - (fore ? A.frontZ : A.backZ)) / (A.legR * (y < A.y0 + H * 0.09 ? 1.7 : 1));
     const leg = (1 - smooth(1, 1.35, d)) * (1 - smooth(A.legTop - H * 0.1, A.legTop + H * 0.06, y));
     const knee = A.y0 + (A.legTop - A.y0) * 0.5, low = 1 - smooth(knee - H * 0.04, knee + H * 0.04, y), foot = footOf(A, y);
     w[`${s}${fore ? 'Arm' : 'Thigh'}`] = leg * (1 - low); w[`${s}${fore ? 'ForeArm' : 'Leg'}`] = leg * low * (1 - foot); w[`${s}${fore ? 'Hand' : 'Foot'}`] = leg * low * foot;
@@ -221,14 +265,16 @@ function weightsAt(A, x, y, z) {
   }
   if (A.legs) {
     let leg = 1 - smooth(A.legTop - H * 0.05, A.legTop + H * 0.03, y);
+    // (Nor the spikes under Crabominable's fists, as low as his feet.)
+    if (A.arm && !A.arm.half) leg *= 1 - smooth(A.wT * 0.8, A.wT * 1.1, Math.abs(dx));
     // (Legs found one by one do not take what stands beside them along: a tail, a hem.)
     // (Nor do the rest: a bird's tail feathers reach down behind the legs, and went with every stride.)
     if (leg > 0 && A.tail && !A.quad) leg *= smooth(Math.min(A.tail.z0 * 1.25, -A.legX - H * 0.16), Math.min(A.tail.z0, -A.legX - H * 0.08), dz);
-    if (leg > 0 && A.legR) leg *= 1 - smooth(1.05, 1.5, Math.hypot(Math.abs(dx) - A.legX, dz - (A.quad ? (dz > A.midZ ? A.frontZ : A.backZ) : A.legZ)) / (A.legR * (y < A.y0 + H * 0.08 ? 1.5 : 1)));
+    if (leg > 0 && A.legR) leg *= 1 - smooth(1.05, 1.5, Math.hypot(Math.abs(dx) - A.legX, dz - (A.quad ? (dl > A.midZ ? A.frontZ : A.backZ) : A.legZ)) / (A.legR * (y < A.y0 + H * 0.08 ? 1.5 : 1)));
     if (leg > 0) {
       const side = smooth(-A.legX * 0.25, A.legX * 0.25, dx);
       const knee = A.y0 + (A.legTop - A.y0) * 0.5, low = 1 - smooth(knee - H * 0.04, knee + H * 0.04, y);
-      const part = (A.frontZ - A.backZ) * 0.08, front = A.quad ? smooth(A.midZ - part, A.midZ + part, dz) : 0;
+      const part = (A.frontZ - A.backZ) * 0.08, front = A.quad ? smooth(A.midZ - part, A.midZ + part, dl) : 0;
       const parts = A.quad ? [['', 1 - front], ['F', front]] : [['', 1]];
       for (const [fk, fw] of parts) {
         if (fw <= 0) continue;
@@ -247,19 +293,20 @@ function weightsAt(A, x, y, z) {
     // A band around the shoulder height that widens out along the arm (arms held a little up
     // or down from level).
     const along = Math.max(0, Math.abs(dx) - A.wT), half = a.half + along * 0.35;
-    const band = 1 - smooth(half * 0.9, half * 1.6, Math.abs(y - a.y));
+    const band = a.half ? 1 - smooth(half * 0.9, half * 1.6, Math.abs(y - a.y)) : 1;
     const out = smooth(A.wT * 0.8, A.wT * 1.1, Math.abs(dx));
     const v = band * out * rest;
     if (v > 0) {
-      const elbow = A.wT + (a.reach - A.wT) * 0.5, far = smooth(elbow - A.H * 0.03, elbow + A.H * 0.03, Math.abs(dx));
+      const elbow = A.wT + (a.reach - A.wT) * 0.5, L = a.line?.[s], g = A.H * 0.03;
+      const far = L ? (a.one ? 1 : smooth(L.len * 0.5 - g, L.len * 0.5 + g, (x - L.at[0]) * L.dir[0] + (y - L.at[1]) * L.dir[1] + (z - L.at[2]) * L.dir[2])) : smooth(elbow - g, elbow + g, Math.abs(dx));
       const up = a.wing ? `${s}Wing` : `${s}Arm`, dn = a.wing ? `${s}Wing2` : `${s}ForeArm`;
       w[up] = v * (1 - far); w[dn] = v * far;
       rest -= v;
     }
   }
   if (A.tail && rest > 0) {
-    const t = smooth(-A.tail.z0 * 0.9, -A.tail.z0 * 1.2, -dz) * (A.quad ? smooth(A.y0 + A.H * 0.05, A.y0 + A.H * 0.2, y) : 1);
-    const v = t * rest;
+    const t = A.tail.said ? 1 - smooth(A.tail.z0 - A.H * 0.1, A.tail.z0, dz) : smooth(-A.tail.z0 * 0.9, -A.tail.z0 * 1.2, -dz) * (A.quad ? smooth(A.y0 + A.H * 0.05, A.y0 + A.H * 0.2, y) : 1);
+    const v = t * rest * (t > 0 && A.tail.own ? 1 - smooth(0, H * 0.05, offTail(A.tail, dz, y)) : 1);
     if (v > 0) {
       const mid = (A.tail.z0 + A.tail.z1) / 2, far = smooth(mid * 0.85, mid * 1.15, dz);
       w.Tail1 = v * (1 - far); w.Tail2 = v * far;
@@ -267,12 +314,39 @@ function weightsAt(A, x, y, z) {
     }
   }
   if (rest > 0) {
-    const head = smooth(A.neckY - A.H * 0.035, A.neckY + A.H * 0.045, y);
+    const head = A.stiff ? 0 : smooth(A.neckY - A.H * 0.035, A.neckY + A.H * 0.045, y);
     w.Head = rest * head;
     const torso = rest * (1 - head), chest = smooth(A.legTop, A.legTop + (A.neckY - A.legTop) * 0.6, y);
     w.Spine = torso * chest; w.Hips = torso * (1 - chest);
   }
   return w;
+}
+
+// Where the arms lie in the mesh as it comes, when that is not straight out to the sides, where the joints
+// are put. (Passimian, Wobbuffet, Exploud and Grumpig hold theirs out in front of them: with the joints
+// beside the fists instead of in them, arms put up to block stood up behind the head.) For each side the
+// shoulder, and the way from there to the hand; or nothing. P: points spread over the body.
+function armLine(A, P) {
+  const a = A.arm, line = {}, mean = (pts) => [0, 1, 2].map((c) => pts.reduce((t, p) => t + p[c], 0) / pts.length);
+  for (const [s, sg] of [['L', 1], ['R', -1]]) {
+    const pts = [], up = `${s}Arm`, dn = `${s}ForeArm`, S = [A.cx + sg * A.wT * 0.9, a.y, A.cz];
+    for (let i = 0; i < P.length; i += 6) {
+      if ((P[i] - A.cx) * sg < A.wT * 0.8) continue;
+      const w = weightsAt(A, P[i], P[i + 1], P[i + 2]);
+      if ((w[up] ?? 0) + (w[dn] ?? 0) > 0.5) pts.push([P[i], P[i + 1], P[i + 2], 0]);
+    }
+    if (pts.length < 8) return null;
+    const n = Math.ceil(pts.length / 4), sort = (f) => { for (const p of pts) p[3] = f(p); pts.sort((b, c) => c[3] - b[3]); };
+    sort((p) => Math.hypot(p[0] - S[0], p[1] - S[1], p[2] - S[2]));
+    const M = mean(pts.slice(0, n)), d = M.map((v, c) => v - S[c]), l = Math.hypot(...d);
+    // (Only what reaches forward: at the back it is a cape or a pair of wings, Volbeat's.)
+    if (d[2] < 0.36 * l || l < A.H * 0.2) return null;
+    // (The shoulder is where the arm begins, which need not be the middle of a body with a long tail.)
+    sort((p) => -(p[0] * d[0] + p[1] * d[1] + p[2] * d[2]));
+    const at = mean(pts.slice(0, n)), v = M.map((m, c) => m - at[c]), len = Math.hypot(...v);
+    line[s] = { at, dir: v.map((x) => x / len), len: len * 1.12 };
+  }
+  return line;
 }
 
 // Build the skeleton and skin every visible mesh of the scene to it. Returns the analysis,
@@ -322,7 +396,9 @@ function serpentNames(N) {
   return Array.from({ length: N }, (_, i) => (i === 0 ? 'Head' : i === 1 ? 'Neck' : i < mid ? `Spine${mid - i}` : i === mid ? 'Hips' : `Tail${i - mid}`));
 }
 
-export function autoRig(scene, flying, forceQuad = false, legs = null, arms = true) {
+// flying: a species that flies has wings where others have arms; the rest is what is known of this
+// body beforehand (modelfix.js).
+export function autoRig(scene, flying, { body, legs = null, arms = true, coil = true, head = true, tail = true } = {}) {
   scene.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(scene.matrixWorld).invert();
   const meshes = [];
@@ -341,11 +417,11 @@ export function autoRig(scene, flying, forceQuad = false, legs = null, arms = tr
   let area = 0;
   const tri = (g, f) => {
     const p = g.attributes.position.array, ix = g.index?.array, nt = ix ? ix.length / 3 : p.length / 9;
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), ab = new THREE.Vector3(), ac = new THREE.Vector3();
     for (let t = 0; t < nt; t++) {
       const i0 = ix ? ix[t * 3] : t * 3, i1 = ix ? ix[t * 3 + 1] : t * 3 + 1, i2 = ix ? ix[t * 3 + 2] : t * 3 + 2;
       a.fromArray(p, i0 * 3); b.fromArray(p, i1 * 3); c.fromArray(p, i2 * 3);
-      f(a, b, c, b.clone().sub(a).cross(c.clone().sub(a)).length() / 2);
+      f(a, b, c, ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2);
     }
   };
   for (const g of baked) tri(g, (a, b, c, ar) => { area += ar; });
@@ -359,8 +435,11 @@ export function autoRig(scene, flying, forceQuad = false, legs = null, arms = tr
       sample.push(a.x + (b.x - a.x) * u + (c.x - a.x) * v, a.y + (b.y - a.y) * u + (c.y - a.y) * v, a.z + (b.z - a.z) * u + (c.z - a.z) * v);
     }
   });
-  let A = legs?.back != null ? planned(sample, legs) : analyse(sample, flying, forceQuad, legs, arms);
-  if (!A.legs) {
+  let A = legs?.back != null ? planned(sample, legs) : analyse(sample, flying, body === 'quad', legs, arms);
+  if (!tail) A.tail = null;
+  A.stiff = !head;
+  if (A.arm && !A.arm.wing) { A.arm.line = armLine(A, sample); A.arm.one = !!arms?.one; }
+  if (!A.legs && coil) {
     // The eyes (by material name) mark the head end of a long body.
     const e = new THREE.Vector3(); let ne = 0;
     meshes.forEach((o, k) => {
@@ -413,10 +492,11 @@ export function autoRig(scene, flying, forceQuad = false, legs = null, arms = tr
     const elbow = A.wT + (A.arm.reach - A.wT) * 0.5;
     for (const s of ['L', 'R']) {
       const sg = s === 'L' ? 1 : -1, up = A.arm.wing ? `${s}Wing` : `${s}Arm`, dn = A.arm.wing ? `${s}Wing2` : `${s}ForeArm`;
-      add(up, 'Spine', cx + sg * A.wT * 0.9, A.arm.y, cz);
-      add(dn, up, cx + sg * elbow, A.arm.y, cz);
+      const L = A.arm.line?.[s], on = (k, x) => (L ? L.at.map((v, c) => v + L.dir[c] * L.len * k) : [cx + sg * x, A.arm.y, cz]);
+      add(up, 'Spine', ...on(0, A.wT * 0.9));
+      add(dn, up, ...on(A.arm.one ? 0.12 : 0.5, elbow));
       // The tip: hangArms aims the upper arm along its first child.
-      add(A.arm.wing ? `${s}WingTip` : `${s}Hand`, dn, cx + sg * A.arm.reach, A.arm.y, cz);
+      add(A.arm.wing ? `${s}WingTip` : `${s}Hand`, dn, ...on(1, A.arm.reach));
     }
   }
   if (A.tail) {
@@ -429,25 +509,50 @@ export function autoRig(scene, flying, forceQuad = false, legs = null, arms = tr
   scene.add(root);
   scene.updateMatrixWorld(true);
   const skeleton = new THREE.Skeleton(list);
+  // (One mesh for each material: Xurkitree comes in 992 pieces and Runerigus in 197, every one of
+  // them a draw call of its own.)
+  const sets = new Map(), sides = A.quad && A.legs ? legSides(baked, A) : null;
   meshes.forEach((o, k) => {
     const g = baked[k], p = g.attributes.position.array, n = p.length / 3;
-    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), on = [0, 0, 0, 0], by = [0, 0, 0, 0];
     for (let i = 0; i < n; i++) {
-      const w = A.serpent ? serpentWeights(A, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) : weightsAt(A, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
-      const top = Object.entries(w).filter(([b, v]) => v > 1e-4 && index.has(b)).sort((a, b) => b[1] - a[1]).slice(0, 4);
-      const sum = top.reduce((t, [, v]) => t + v, 0) || 1;
-      if (!top.length) top.push(['Spine', 1]);
-      top.forEach(([b, v], c) => { si[i * 4 + c] = index.get(b); sw[i * 4 + c] = v / sum; });
+      const w = A.serpent ? serpentWeights(A, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) : weightsAt(A, p[i * 3], p[i * 3 + 1], p[i * 3 + 2], sides?.[k][i]);
+      // The four bones that hold it most, in that order. (Counted out by hand: a list of them made and
+      // sorted for every vertex was half the work of the whole rig.)
+      let m = 0, sum = 0;
+      for (const b in w) {
+        const v = w[b], at = index.get(b); if (!(v > 1e-4) || at === undefined) continue;
+        let c = m; while (c > 0 && v > by[c - 1]) c--;
+        if (c > 3) continue;
+        for (let d = Math.min(m, 3); d > c; d--) { on[d] = on[d - 1]; by[d] = by[d - 1]; }
+        on[c] = at; by[c] = v; if (m < 4) m++;
+      }
+      if (!m) { on[0] = index.get('Spine') ?? 0; by[0] = m = 1; }
+      for (let c = 0; c < m; c++) sum += by[c];
+      for (let c = 0; c < m; c++) { si[i * 4 + c] = on[c]; sw[i * 4 + c] = by[c] / sum; }
     }
     g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
     g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
-    g.computeBoundingBox(); g.computeBoundingSphere();
-    const sm = new THREE.SkinnedMesh(g, o.material);
-    sm.name = o.name;
-    scene.add(sm);
-    sm.bind(skeleton, new THREE.Matrix4());
+    const kind = [Array.isArray(o.material) || Object.keys(g.morphAttributes).length ? o.uuid : o.material.uuid, !!g.index, ...Object.entries(g.attributes).map(([k, a]) => k + a.itemSize + a.normalized + a.array.constructor.name).sort()].join();
+    if (!sets.has(kind)) sets.set(kind, []);
+    sets.get(kind).push([o, g]);
     o.visible = false;
   });
+  // (A dozen exports are so fine that their shadow would cost as much as three other bodies: Weezing
+  // has 215,000 triangles, most have under 10,000.)
+  const fine = baked.reduce((s, g) => s + (g.index ? g.index.count : g.attributes.position.count) / 3, 0) > 25000;
+  for (const set of sets.values()) {
+    const one = set.length > 1 ? mergeGeometries(set.map(([, g]) => g)) : null;
+    for (const [o, g] of one ? [[set[0][0], one]] : set) {
+      g.computeBoundingBox(); g.computeBoundingSphere();
+      const sm = new THREE.SkinnedMesh(g, o.material);
+      // (As finish() in model3d.js set the mesh it takes the place of. Without this nobody with a
+      // built skeleton threw a shadow, one Pokémon in three.)
+      sm.name = o.name; sm.castShadow = o.castShadow && !fine; sm.receiveShadow = o.receiveShadow; sm.frustumCulled = o.frustumCulled;
+      scene.add(sm);
+      sm.bind(skeleton, new THREE.Matrix4());
+    }
+  }
   return A;
 }
 

@@ -4,7 +4,7 @@
 // Usage: node test/penalties.mjs [games, default 200]
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import * as E from '../src/engine.js';
-import { PENALTIES, RATES, enforce, sloppy } from '../src/penalties.js';
+import { PENALTIES, RATES, announce, enforce, simFouls, sloppy } from '../src/penalties.js';
 
 const GAMES = Number(process.argv[2] ?? 200);
 const t0 = Date.now();
@@ -53,6 +53,9 @@ function forced(rates, fn) {
   check(a.spot === 30 && a.down === 2, 'offensive interference: back 10, repeat the down');
   a = enforce(b(40), { type: 'false_start', x: 0 });
   check(a.spot === 35 && a.toGo === 12, 'false start: back 5');
+  // The referee says "automatic" only where the rule gives the first down, not where the yards made it.
+  const said = (type, down, toGo) => { const f = { type, x: 6, team: 1, player: null }, was = b(40, down, toGo); return announce(situation(5, { spot: 40, down, toGo }), f, enforce(was, f), was); };
+  check(/5-yard penalty, first down\.$/.test(said('offside', 3, 3)) && /, automatic first down\.$/.test(said('hold_def', 3, 15)), `automatic or not: ${said('offside', 3, 3)} ${said('hold_def', 3, 15)}`);
   for (const k of Object.keys(PENALTIES)) check(!!PENALTIES[k].name, `${k} has a name`);
   check(sloppy(40) > sloppy(70) && sloppy(70) > sloppy(100) && Math.abs(sloppy(70) - 1) < 1e-9, 'low awareness draws more flags');
 }
@@ -113,6 +116,18 @@ function forced(rates, fn) {
   E.runPlay(r, 'accept', 'base');
   check(r.phase === 'play' && r.spot === 30, 'the Accept call takes the penalty');
 
+  // His own touchdown with a flag on the defense: nobody asks whether he would rather have the yards.
+  let own = 0;
+  for (let s2 = 0; s2 < 400 && own < 3; s2++) {
+    const k = situation(900 + s2, { spot: 95, down: 1, toGo: 5, manual: [true, false] });
+    forced({ holdCover: 1 }, () => E.runPlay(k, 'slant', 'cover3'));
+    const said = k.log.some((x) => x.head === 'Penalty declined');
+    if (k.score[0] !== 6) continue;
+    own++;
+    check(k.phase === 'pat' && k.pending == null && said, `a touchdown with a flag on the defense counts without a question (${k.phase})`);
+  }
+  check(own === 3, `such touchdowns come up (${own})`);
+
   // The user's offense was fouled (defensive holding on a pass): the offense gets the choice.
   let seen = 0;
   for (let s2 = 0; s2 < 40 && !seen; s2++) {
@@ -137,6 +152,14 @@ function forced(rates, fn) {
     else if (last.head === 'Penalty declined') dec++;
   }
   check(acc > 0, `the AI accepts holding after a gain (${acc} of 40)`);
+}
+
+// Nobody pushes off a defender who is not there: a catch with no one within two yards (the live field
+// says so) is never offensive interference, and the same rolls are made for it all the same.
+{
+  const catches = (alone) => { const g = game(5), o = g.teams[0].lineup.WR1; let n = 0; for (let i = 0; i < 4000; i++) n += simFouls(g, { kind: 'pass', yards: 9, carrier: o, qb: g.teams[0].lineup.QB, alone }).filter((f) => f.type === 'opi').length; return [n, g.rng.state ?? g.rngState ?? E.chance(g, 0.5)]; };
+  const [near, a] = catches(false), [far, b] = catches(true);
+  check(near > 0 && far === 0 && a === b, `interference only on a man who had somebody to push (${near} and ${far} in 4000 catches)`);
 }
 
 // ---------- whole games ----------

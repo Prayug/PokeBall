@@ -38,8 +38,9 @@ function draw(g, salt) {
 const yardsWord = (y) => (y === 0 ? 'no gain' : y > 0 ? `${y} yard${y === 1 ? '' : 's'}` : `a loss of ${-y}`);
 const withYards = (text, from, to) => text.replace(`for ${yardsWord(from)}`, `for ${yardsWord(to)}`);
 
-// The last two minutes of either half, and overtime: the booth's time.
-export const boothTime = (g) => g.quarter >= 5 || ((g.quarter === 2 || g.quarter === 4) && g.clock <= 120);
+// The last two minutes of either half, and overtime: the booth's time. (Not of a game that no call
+// can turn any more.)
+export const boothTime = (g) => g.quarter >= 5 || ((g.quarter === 2 || (g.quarter === 4 && Math.abs(g.score[0] - g.score[1]) <= 16)) && g.clock <= 120);
 
 // The call on the field for a live run or pass that just ended (lp.result is what really
 // happened). Returns null for a play that isn't close, otherwise

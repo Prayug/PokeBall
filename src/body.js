@@ -74,27 +74,29 @@ export function setMeasured(id, side, front, back) {
 }
 
 // How far the bulk of a long body reaches ahead of its middle and behind it (tenths of a yard; the
-// middle 80% of the drawn model, halved, as the animation lab measures it). Bodies as round as their
-// capsule are left out. The measured footprint above is only known where the models are drawn; this
-// is written down so that a server and a replay give a Hippowdon the same room as the page does.
+// middle 80% of the drawn model, halved, as the animation lab measures it). Bodies about as round as
+// their capsule (not a third longer than that) are left out. The measured footprint above is only
+// known where the models are drawn; this is written down so that a server and a replay give a
+// Hippowdon the same room as the page does.
 const LONG = {
   24: [321],
   22: [382],
-  19: [130, 713],
+  20: [982],
+  19: [87, 130, 713],
   18: [890],
-  17: [87, 350, 618, 902],
-  16: [384],
-  15: [208, 250, 383, 452, 646, 975],
+  17: [250, 350, 902],
+  16: [245, 384, 844],
+  15: [208, 383, 452, 717, 975],
   14: [24, 450, 469, 847],
-  13: [226, 381, 639],
-  12: [162, 206, 336, 473, 771, 799, 828, 844, 966, 980, 984, 1003],
-  11: [245, 699, 702, 804, 809, 896, 941],
-  10: [134, 367, 483, 750, 888, 1005, 1021],
-  9: [59, 80, 128, 131, 323, 324, 340, 357, 380, 411, 424, 485, 626, 638, 643, 697, 770, 834, 911],
-  8: [3, 38, 53, 119, 171, 232, 243, 264, 365, 373, 400, 488, 526, 558, 563, 604, 738, 746, 752, 784, 880, 908, 916, 943, 967, 978, 1001],
-  7: [101, 168, 203, 205, 211, 219, 368, 435, 468, 508, 518, 693, 735, 748, 832, 973],
-  6: [89, 135, 136, 286, 303, 617, 871, 927, 985],
-  5: [51, 213, 291, 480, 492, 596, 632, 826, 842, 1004],
+  13: [226, 381, 639, 911, 984],
+  12: [162, 206, 336, 473, 646, 799, 804, 828, 966, 980, 1003, 1020],
+  11: [373, 699, 896, 1002],
+  10: [134, 367, 483, 702, 750, 791, 834, 888, 1005, 1007, 1008, 1021],
+  9: [59, 80, 128, 131, 323, 324, 340, 357, 380, 411, 485, 626, 638, 643, 697, 770, 784, 941],
+  8: [3, 22, 38, 53, 119, 142, 171, 232, 243, 264, 286, 365, 424, 488, 526, 558, 604, 618, 735, 738, 746, 752, 880, 916, 943, 967, 973, 978, 1001],
+  7: [101, 168, 203, 211, 219, 368, 369, 400, 417, 435, 468, 508, 518, 581, 628, 642, 693, 748, 832],
+  6: [135, 136, 205, 303, 617, 641, 771, 820, 927, 985],
+  5: [51, 213, 291, 480, 492, 596, 632, 826, 842, 871, 945, 1004],
 };
 const HALF = new Map(Object.entries(LONG).flatMap(([k, ids]) => ids.map((id) => [id, k / 10])));
 export const halfLength = (id) => HALF.get(id) ?? bodyOf(id).r;
@@ -103,7 +105,8 @@ export const halfLength = (id) => HALF.get(id) ?? bodyOf(id).r;
 //   h:     height of the body (feet to the top of the head, ignoring the last few percent of
 //          spikes, antennae and wing tips above it)
 //   core:  half extents of the middle of the mass { side, front, back }
-//   tips:  half extents of everything { side, front, back }
+//   tips:  half extents of everything { side, front, back }, and how much of what is behind is only
+//          a tail
 // and returns the uniform scale: the class height, shrunk if the core would spill past the
 // capsule or the wings and tail past their allowance, never below MIN_FIT of the height.
 export function fitModel(B, h, core, tips) {
@@ -119,7 +122,11 @@ export function fitModel(B, h, core, tips) {
   // this the model shrinks after all, down to half its class height at the least (less for one as
   // flat as a plate: Stunfisk covered six yards of turf at a foot and a half high).
   const hard = TIP_HARD * B.r, flat = Math.min(1, Math.max(0.25, (2.6 * h) / Math.max(1e-6, tips.side)));
-  s = Math.min(s, hard * TIP_SIDE / Math.max(1e-6, tips.side), hard * TIP_DEPTH / Math.max(1e-6, tips.front, tips.back));
+  // (A thin tail trails out behind him and is in nobody's way: it takes a quarter of his height at the
+  // most, or a Salamence stands lower than a Jolteon. The longer he is without it, the more: a body
+  // twice as long as it is tall is big enough at 70%.)
+  const tail = full * Math.min(0.75, Math.sqrt(h / Math.max(1e-6, tips.front + tips.back - (tips.tail ?? 0))));
+  s = Math.min(s, hard * TIP_SIDE / Math.max(1e-6, tips.side), hard * TIP_DEPTH / Math.max(1e-6, tips.front), Math.max(hard * TIP_DEPTH / Math.max(1e-6, tips.back), tail));
   return Math.max(s, full * 0.5 * flat);
 }
 

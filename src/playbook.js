@@ -6,6 +6,13 @@ import { OFF_PLAYS } from './engine.js';
 import { keepTrack } from './live/runs.js';
 
 export const ART_COLORS = ['#ffd23f', '#4fc3f7', '#ff7a59', '#c792ff', '#7fdc93'];
+// The man to look for first on a pass: ringed in white on its diagram and on the field before the
+// snap, and named in the strip at the line. (Somebody who stays in to block is nobody to throw to;
+// a trick has its own order.)
+export function firstLook(lp) {
+  if (lp?.kind !== 'pass') return null;
+  return Object.entries(lp.play.targets ?? {}).filter(([k]) => lp.trick || lp.off[k]?.role === 'route').sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
 const cache = new Map();
 // The side each run diagram was drawn to (+1 right, -1 left), by the diagram's cache key.
 const sides = new Map();
@@ -90,7 +97,7 @@ function playArt(lp, side) {
     return path(pts, '#ffffff', 1.6, 'arrow', { cls: 'motion' });
   };
   const O = lp.off, D = lp.def;
-  const primary = lp.kind === 'pass' ? Object.entries(lp.play.targets ?? {}).sort((a, b) => b[1] - a[1])[0]?.[0] : null;
+  const primary = firstLook(lp);
   if (side === 'off') {
     for (const p of Object.values(O)) if (p.motion?.y0 != null && Math.abs(p.motion.y0 - p.home.y) > 1) parts.push(zigzag({ x: p.home.x, y: p.motion.y0 }, p.home));
     if (lp.kind === 'pass') {

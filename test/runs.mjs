@@ -9,6 +9,9 @@ import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league
 import { createGame, aiOffenseCall, aiDefenseCall, OFF_PLAYS } from '../src/engine.js';
 import { createLivePlay, snap, step } from '../src/live.js';
 import { flipRun } from '../src/live/presnap.js';
+import { formationsFor } from '../src/formations.js';
+import { bodyOf, setMeasured } from '../src/body.js';
+import { ALL_IDS } from '../src/ratings.js';
 
 const N = Number(process.argv.find((a) => /^\d+$/.test(a)) ?? 40);
 const STRICT = process.argv.includes('--strict');
@@ -118,6 +121,50 @@ if (!ONLY) {
   }
   const lo = Math.min(...side) / (side[0] + side[1]);
   check(lo > 0.3, `the AI runs both ways (${side[0]} left, ${side[1]} right)`);
+}
+// Whoever the run is called for gets the ball. Checked with bodies as wide as they are drawn: the
+// backfield stands closer together then, and a lead blocker is in the way of one handoff in eight.
+if (!ONLY) {
+  for (const id of ALL_IDS) { const r = bodyOf(id).r; setMeasured(id, r * 1.3, r * 1.2, r * 1.2); }
+  let n = 0, kept = 0;
+  for (const call of runs.filter((c) => !['qb_draw', 'qb_power', 'reverse'].includes(c))) for (const formation of formationsFor(call)) for (let i = 0; i < 16; i++) {
+    const lp = createLivePlay(game(i, 5200 + i), call, DEFS[i % DEFS.length], { formation });
+    snap(lp);
+    for (let s = 0; s < 60 * 5 && lp.phase === 'live' && !lp.carrierSet; s++) step(lp, null);
+    n++;
+    if (lp.carrierSet && lp.carrier === lp.off.QB && !lp.kept) kept++;
+  }
+  check(kept === 0, `the back it is called for gets the ball (the quarterback kept ${kept} of ${n})`);
+}
+// Nobody stands between a runner and the goal: he gets home, however long it takes him. And a fumble
+// somebody picks up and runs with ends when he is brought down, not when the clock of the play is up.
+// (Both are the game's own play from then on; only the coverage lying down, or the ball coming out, is staged.)
+if (!ONLY) {
+  let n = 0, home = 0, longest = 0;
+  for (let i = 0; i < 12; i++) {
+    const g = game(i, 6300 + i);
+    Object.assign(g, { spot: 30, down: 4 });
+    const lp = createLivePlay(g, 'punt', 'base', {});
+    snap(lp);
+    for (let s = 0; s < 60 * 30 && lp.phase === 'live'; s++) {
+      step(lp, null);
+      if (lp.kick?.stage === 'return') for (const p of lp.players) if (p.side === 'off') p.downed = true;
+    }
+    if (lp.kick?.stage !== 'return') continue;
+    n++; longest = Math.max(longest, lp.t);
+    if (lp.end?.how === 'td') home++; else console.log(`   seed ${6300 + i}: ${lp.end?.how} at ${lp.t.toFixed(1)} s`);
+  }
+  check(n >= 4 && home === n, `a returner nobody is left to stop scores (${home} of ${n}, the longest run ${longest.toFixed(1)} s)`);
+  let scoops = 0, slow = 0, ends = {};
+  for (let i = 0; i < 400 && scoops < 12; i++) {
+    const lp = createLivePlay(game(i, 6700 + i), ['inside_run', 'power', 'outside_run', 'counter'][i % 4], DEFS[i % DEFS.length], {});
+    snap(lp);
+    for (let s = 0; s < 60 * 30 && lp.phase === 'live'; s++) { step(lp, null); if (lp.tackle && !lp.fumble) lp.tackle.strip ??= lp.t; }
+    if (!lp.fumble?.by || ['recovered', 'fumbleOut'].includes(lp.end?.how)) continue;
+    scoops++; ends[lp.end?.how] = (ends[lp.end?.how] ?? 0) + 1;
+    if (lp.end?.how === 'time') slow++;
+  }
+  check(scoops >= 6 && slow === 0 && ends.tackle > 0, `a fumble picked up on the run ends with a tackle, a score or a sideline (${JSON.stringify(ends)})`);
 }
 console.log(fails.length ? `${fails.length} checks failed` : 'all checks passed');
 if (STRICT && fails.length) process.exit(1);

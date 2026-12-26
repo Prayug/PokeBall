@@ -211,15 +211,28 @@ function kickIt(lp) {
   }
 }
 
+// Where a punt goes out at the side, in yards from the line, or null: it comes down in the field, or it
+// crosses the goal line first, which is a touchback. (Past the goal line it is out where it flew over the
+// sideline, if that was still in the field. In a play saved before that rule it is where it comes down.)
+export function sideOut(lp, F) {
+  if (Math.abs(F.ty) <= SIDE) return null;
+  if (!lp.rules || F.tx < lp.goalX) return F.tx;
+  const x = F.sx + ((F.tx - F.sx) * (sgn(F.ty) * SIDE - F.sy)) / (F.ty - F.sy);
+  return x < lp.goalX ? x : null;
+}
+
 // The punt comes down: caught (returned, or a fair catch), or it hits the turf.
 function puntDown(lp) {
   const K = lp.kick, F = K.F, r = K.returner, g = lp.g;
   const spot = { x: F.tx, y: F.ty };
   // (Nobody touches it: it comes down, takes its bounces and rolls out while the whistle goes.)
   const lands = () => { const v = flightVel(F, F.T), k = Math.min(1, 5 / (Math.hypot(v.vx, v.vy) || 1)); lp.ball = { state: 'loose', holder: null, x: F.tx, y: F.ty, z: lp.ball.z, vx: v.vx * k, vy: v.vy * k, vz: v.vz }; };
-  if (Math.abs(F.ty) > SIDE) { lp.spotX = clamp(F.tx, lp.ownGoalX + 1, lp.goalX); K.stage = 'done'; lands(); finish(lp, { how: 'out' }); return; }
+  const side = sideOut(lp, F);
+  if (side != null) { K.landX = side; lp.spotX = clamp(side, lp.ownGoalX + 1, lp.goalX); K.stage = 'done'; lands(); finish(lp, { how: 'out' }); return; }
   if (F.tx >= lp.goalX && !(r && dist(r, spot) < CATCH_R && F.tx < lp.goalX + 3)) { K.stage = 'done'; lands(); finish(lp, { how: 'touchback' }); return; }
-  if (r && dist(r, spot) < CATCH_R && chance(g, clamp(0.93 + (r.a.hnd - 60) * 0.003, 0.85, 0.995))) {
+  // (With his arm up and nobody near he does not drop it: it looked as if the fair catch had not counted.)
+  const alone = () => lp.rules && K.fair && !lp.players.some((q) => q.side === 'off' && dist(q, r) < 3);
+  if (r && dist(r, spot) < CATCH_R && (chance(g, clamp(0.93 + (r.a.hnd - 60) * 0.003, 0.85, 0.995)) || alone())) {
     K.catchX = r.x;
     if (K.fair) { lp.spotX = r.x; K.stage = 'done'; lp.ball = { state: 'held', holder: r, x: r.x, y: r.y, z: 1 }; event(lp, 'fair', '', r); finish(lp, { how: 'fair' }); return; }
     K.stage = 'return';
@@ -318,8 +331,9 @@ export function kickWant(lp, p) {
       if (K.stage !== 'air' && K.stage !== 'loose') return seek(p, p.home, 0.5, 0.5);
       if (K.stage === 'loose') return seek(p, lp.ball, 1, 0.1);
       const F = K.F, left = F.t0 + F.T - lp.t;
-      // Coverage closing in as it comes down: wave for a fair catch.
-      if (!K.fair && !K.ko && left < 0.75 && !isManual(lp, p) && lp.players.some((q) => q.side === 'off' && dist(q, land) < 5.5)) { K.fair = true; event(lp, 'fairsignal', '', p); }
+      // Coverage closing in as it comes down: wave for a fair catch. (Not once you have steered him: then
+      // that is yours to call.)
+      if (!K.fair && !K.ko && left < 0.75 && !isManual(lp, p) && !K.steered && lp.players.some((q) => q.side === 'off' && dist(q, land) < 5.5)) { K.fair = true; event(lp, 'fairsignal', '', p); }
       // Let one going into the end zone go.
       if (F.tx > lp.goalX + 1) return seek(p, { x: lp.goalX - 2, y: p.y }, 0.6, 0.5);
       const dx = land.x - p.x, dy = land.y - p.y, d = len(dx, dy);
@@ -376,7 +390,7 @@ export function returnPrompt(lp) {
     const F = K.F, left = Math.max(0, F.t0 + F.T - lp.t);
     let cov = 99;
     for (const q of lp.players) if (q.side === 'off' && q !== lp.kicker) cov = Math.min(cov, Math.hypot(q.x + q.vx * left - F.tx, q.y + q.vy * left - F.ty));
-    const endZone = F.tx >= lp.goalX, out = Math.abs(F.ty) > SIDE;
+    const out = sideOut(lp, F) != null, endZone = F.tx >= lp.goalX && !out;
     return { stage: 'air', ko: !!K.ko, left, landX: F.tx, cov: Math.max(0, cov), endZone, out, fair: !!K.fair, canFair: !K.ko && !K.fair };
   }
   if (K.stage === 'return' && r?.carrier && r.x >= lp.goalX && !lp.tackle) return { stage: 'endzone', ko: !!K.ko };

@@ -107,6 +107,14 @@ const mid = await pb(() => window.__pb.FILM.i);
 if (Math.abs(mid - Math.round(f0.n / 2)) > 1) problems.push(`scrub landed at ${mid}, wanted ${Math.round(f0.n / 2)}`);
 await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowLeft');
 if ((await pb(() => window.__pb.FILM.i)) !== mid + 1) problems.push('the step keys did not move one step at a time');
+// Held still, the film holds the bodies too: they go by the time of the play and not by the clock (see
+// Stage.frame). In slow motion the legs ran on at full speed, and in a still picture everyone breathed.
+const bones = () => pb(() => { const m = []; for (const a of window.__pb.stage.actors.values()) a.root.traverse((o) => { if (o.isBone) m.push(o.matrixWorld.elements[12], o.matrixWorld.elements[13], o.matrixWorld.elements[14]); }); return m; });
+await page.waitForTimeout(300);
+const held = await bones();
+await page.waitForTimeout(700);
+const later = await bones();
+if (held.length && held.length === later.length && held.some((v, i) => Math.abs(v - later[i]) > 1e-3)) problems.push('the bodies move while the film stands still');
 for (const cam of ['tactical', 'player', 'gameplay', 'broadcast']) {
   await page.click(`[data-film="cam"][data-cam="${cam}"]`);
   await page.waitForTimeout(700);
@@ -116,7 +124,9 @@ await page.keyboard.press('KeyS');
 await page.keyboard.press('KeyK');
 const fm = await pb(() => { const F = window.__pb.FILM, it = F.reel[F.cur]; return { star: it.star, marks: it.marks, ui: document.querySelectorAll('.film-mark').length }; });
 if (!fm.star || fm.marks.length !== 1 || fm.ui !== 1) problems.push(`star/mark: ${JSON.stringify(fm)}`);
-// Save the clip, then load it back.
+// Save the clip, then load it back. (These tools wait behind More, and More closes with a message.)
+const more = () => pb(() => { if (!window.__pb.FILM.more) document.querySelector('[data-film="more"]').click(); });
+await more();
 const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.click('[data-film="save"]')]);
 const clipPath = join(out, dl.suggestedFilename());
 await dl.saveAs(clipPath);
@@ -137,6 +147,7 @@ const got = await pb((want) => {
 if (got !== want) problems.push(`the loaded clip ends at ${got}, the play at ${want}`);
 await shot('5-film-clip');
 // A video of the play.
+await more();
 const canRec = await pb(() => !document.querySelector('[data-film="video"]').disabled);
 if (canRec) {
   await pb(() => { window.__pb.FILM.speed = 1; });
@@ -145,6 +156,12 @@ if (canRec) {
   await vd.saveAs(vp);
   notes.push({ video: vd.suggestedFilename() });
 } else problems.push('this browser cannot record video');
+// The list of plays is out of the way until it is asked for, and a pick in it plays that play.
+if (await pb(() => !!document.querySelector('.film-reel'))) problems.push('the list of plays was open before it was asked for');
+await page.click('[data-film="list"]');
+await page.click('.film-reel li:last-child button');
+const pick = await pb(() => ({ cur: window.__pb.FILM.cur, playing: window.__pb.FILM.playing }));
+if (pick.cur !== 0 || !pick.playing) problems.push(`a click in the list did not play the first play (${JSON.stringify(pick)})`);
 await page.keyboard.press('Escape');
 await page.waitForTimeout(600);
 const closed = await pb(() => ({ open: window.__pb.FILM.open, sheet: !!document.querySelector('.callsheet'), flow: window.__pb.L3.flow, drawn: window.__pb.stage.lp === window.__pb.L3.preview?.lp }));

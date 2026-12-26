@@ -80,7 +80,7 @@ export const WEATHER = {
   rain: { name: 'Rain', text: 'Water +12%, Fire -12%, passing accuracy -4, more fumbles; slick turf (wider cuts, jukes can slip) for all but Water types', boost: 'Water', nerf: 'Fire' },
   sun: { name: 'Harsh sun', text: 'Fire +12%, Water -12%; glare costs catch reach for all but Fire and Grass types', boost: 'Fire', nerf: 'Water' },
   sand: { name: 'Sandstorm', text: 'Rock, Ground and Steel +8%; everyone else tires faster, reads slower and wears down on every hit', boost: 'Rock', immune: ['Rock', 'Ground', 'Steel'] },
-  hail: { name: 'Hail', text: 'Ice +12%; everyone else tires faster and slows late in a play', boost: 'Ice', immune: ['Ice'] },
+  hail: { name: 'Snow', text: 'Ice +12%; everyone else tires faster and slows late in a play', boost: 'Ice', immune: ['Ice'] },
 };
 
 // Every ability in the pool, with its football effect. `attr`: flat rating bonuses (`all` adds
@@ -93,7 +93,7 @@ export const ABILITIES = {
   'Swift Swim': { text: '+10 speed in rain', attr: { spd: 10 }, when: 'rain' },
   Chlorophyll: { text: '+10 speed in harsh sun', attr: { spd: 10 }, when: 'sun' },
   'Sand Veil': { text: '+6 coverage in a sandstorm', attr: { cov: 6 }, when: 'sand' },
-  'Snow Cloak': { text: '+6 coverage in hail', attr: { cov: 6 }, when: 'hail' },
+  'Snow Cloak': { text: '+6 coverage in snow', attr: { cov: 6 }, when: 'hail' },
   Guts: { text: '+8 strength when tired', attr: { str: 8 }, when: 'tired' },
   'Marvel Scale': { text: '+6 blocking when tired', attr: { blk: 6 }, when: 'tired' },
   'Huge Power': { text: '+10 strength', attr: { str: 10 } },
@@ -136,13 +136,13 @@ export const ABILITIES = {
   Torrent: { text: '+6 to everything in the 4th quarter when trailing', attr: { all: 6 }, when: 'q4trail' },
   Swarm: { text: '+6 to everything in the 4th quarter when trailing', attr: { all: 6 }, when: 'q4trail' },
   Truant: { text: 'Loafs around: plays at half effort every other snap', special: 'truant' },
-  Drizzle: { text: 'Brings rain to its games', weather: 'rain' },
-  Drought: { text: 'Brings harsh sun to its games', weather: 'sun' },
-  'Sand Stream': { text: 'Brings a sandstorm to its games', weather: 'sand' },
-  'Snow Warning': { text: 'Brings hail to its games', weather: 'hail' },
+  Drizzle: { text: 'Can bring rain to its games', weather: 'rain' },
+  Drought: { text: 'Can bring harsh sun to its games', weather: 'sun' },
+  'Sand Stream': { text: 'Can bring a sandstorm to its games', weather: 'sand' },
+  'Snow Warning': { text: 'Can bring snow to its games', weather: 'hail' },
   // Gen 5 to 9
   'Sand Rush': { text: '+10 speed in a sandstorm', attr: { spd: 10 }, when: 'sand' },
-  'Slush Rush': { text: '+10 speed in hail', attr: { spd: 10 }, when: 'hail' },
+  'Slush Rush': { text: '+10 speed in snow', attr: { spd: 10 }, when: 'hail' },
   'Sheer Force': { text: '+6 strength', attr: { str: 6 } },
   'Tough Claws': { text: '+5 strength', attr: { str: 5 } },
   'Strong Jaw': { text: '+5 tackling', attr: { tkl: 5 } },
@@ -178,13 +178,13 @@ const FILLED = {
   'Leaf Guard': { text: '+8 stamina in harsh sun', attr: { sta: 8 }, when: 'sun' },
   'Flower Gift': { text: '+5 to everything in harsh sun', attr: { all: 5 }, when: 'sun' },
   'Sand Force': { text: '+8 strength in a sandstorm', attr: { str: 8 }, when: 'sand' },
-  'Ice Face': { text: '+8 blocking in hail', attr: { blk: 8 }, when: 'hail' },
+  'Ice Face': { text: '+8 blocking in snow', attr: { blk: 8 }, when: 'hail' },
   Forecast: { text: '+5 to everything in any weather', attr: { all: 5 }, when: 'weather' },
   'Wind Power': { text: '+6 speed in any weather', attr: { spd: 6 }, when: 'weather' },
   Overcoat: { text: 'Weather never wears it down or slows it', special: 'overcoat' },
   'Air Lock': { text: 'Weather never wears it down or slows it', special: 'overcoat' },
   Immunity: { text: 'Weather never wears it down or slows it', special: 'overcoat' },
-  'Orichalcum Pulse': { text: 'Brings harsh sun to its games; +4 strength', weather: 'sun', attr: { str: 4 } },
+  'Orichalcum Pulse': { text: 'Can bring harsh sun to its games; +4 strength', weather: 'sun', attr: { str: 4 } },
   'Hadron Engine': { text: '+5 to everything (charges the field)', attr: { all: 5 } },
   'Electric Surge': { text: '+4 to everything (charges the field)', attr: { all: 4 } },
   'Psychic Surge': { text: '+4 to everything (warps the field)', attr: { all: 4 } },
@@ -354,3 +354,15 @@ export const TYPE_COLORS = {
   Psychic: '#F95587', Bug: '#A6B91A', Rock: '#B6A136', Ghost: '#735797', Dragon: '#6F35FC',
   Dark: '#705746', Steel: '#B7B7CE', Fairy: '#D685AD',
 };
+// The same for big words over the field. The stands, the turf and the words' own dark edge swallow a
+// brown or a deep purple, so a color that is too dark is made lighter, in its own hue, until it is as
+// bright as this (relative luminance: white is 1). The bright ones stay what they are.
+const READABLE = 0.34;
+export function wordColor(hex) {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255), mid = (Math.max(...c) + Math.min(...c)) / 2, room = (l) => Math.min(l, 1 - l);
+  const at = (l) => c.map((v) => l + ((v - mid) / (room(mid) || 1)) * room(l));
+  const bright = (v) => [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => sum + w * (v[i] <= 0.04045 ? v[i] / 12.92 : ((v[i] + 0.055) / 1.055) ** 2.4), 0);
+  let l = mid;
+  while (l < 1 && bright(at(l)) < READABLE) l += 0.01;
+  return l === mid ? hex : `#${at(Math.min(1, l)).map((v) => Math.round(255 * v).toString(16).padStart(2, '0')).join('')}`;
+}

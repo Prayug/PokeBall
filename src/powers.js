@@ -326,7 +326,7 @@ export function tickPowers(g, entry, counts) {
   if (!counts) return [];
   const o = counts.o;
   const P = {
-    o, kind: counts.kind, yards: entry?.yards ?? 0, td: entry?.highlight === 'td' && g.score[o] > (entry?.score?.[o] ?? 0),
+    o, kind: counts.kind, yards: counts.yards ?? entry?.yards ?? 0, td: entry?.highlight === 'td' && g.score[o] > (entry?.score?.[o] ?? 0),
     sack: !!counts.sack, int: !!counts.int, comp: !!counts.comp, first: !!counts.first, third: counts.down === 3,
   };
   const out = [];

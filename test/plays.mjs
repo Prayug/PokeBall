@@ -4,7 +4,7 @@
 // Usage: node test/plays.mjs [sweep plays, default 160]
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
 import { createGame, runLivePlay, OFF_PLAYS, DEF_PLAYS } from '../src/engine.js';
-import { createLivePlay, snap, step, playState, playSeconds, validateFormation, DT, SIDE } from '../src/live.js';
+import { createLivePlay, snap, step, playState, playSeconds, shownOpen, validateFormation, DT, SIDE } from '../src/live.js';
 import { Animator } from '../src/anim3d.js';
 
 const L = createLeague({ seed: 7, rounds: 26 });
@@ -145,5 +145,34 @@ for (let seed = 500; seed < 500 + Number(process.argv[2] ?? 160); seed++) {
   if (res.issues.length) { bad++; fail('sweep', `seed ${seed} ${off} vs ${def}: ${res.issues.slice(0, 3).join('; ')}`); }
 }
 console.log(`sweep: ${swept - bad} of ${swept} plays clean (formation, steps, overlaps, poses, states)`);
+// The colors a person with the ball sees over his receivers, on plays where he never throws: no number
+// changes twice within a third of a second, a green one has no defender beside him, and they are a
+// reading of their own (without it the page would quietly show the computer's passer's again).
+const seen = { all: 0, green: 0, crowded: 0, quick: 0, other: 0 };
+for (let i = 0; i < 24; i++) {
+  const passes = offs.filter((k) => OFF_PLAYS[k].kind === 'pass'), g = freshGame(900 + i, 40);
+  const lp = createLivePlay(g, passes[i % passes.length], Object.keys(DEF_PLAYS)[i % 8], { userSide: g.poss });
+  for (let k = 0; k < 900 && !lp.set; k++) step(lp, null);
+  snap(lp);
+  const last = new Map();
+  while (lp.phase === 'live' && lp.t < 3.5 && !(lp.t > 0.6 && lp.ball.holder !== lp.off.QB)) {
+    step(lp, null);
+    for (const r of lp.players) {
+      if (r.side !== 'off' || r.role !== 'route' || !r.openState) continue;
+      const now = shownOpen(r), was = last.get(r);
+      seen.all++;
+      if (now !== r.openState) seen.other++;
+      if (was && was.now !== now && was.at != null && lp.t - was.at < 1 / 3) seen.quick++;
+      if (!was || was.now !== now) last.set(r, { now, at: was ? lp.t : null });
+      if (now !== 'OPEN') continue;
+      seen.green++;
+      if (lp.players.some((q) => q.side === 'def' && !q.eng && Math.hypot(q.x - r.x, q.y - r.y) - q.r - r.r < 1)) seen.crowded++;
+    }
+  }
+}
+if (seen.quick) fail('colors', `${seen.quick} numbers changed twice within a third of a second`);
+if (!seen.green || seen.crowded > seen.green * 0.03) fail('colors', `a defender beside a green man in ${seen.crowded} of ${seen.green} frames`);
+if (seen.other < seen.all * 0.1) fail('colors', "the numbers show the computer's reading");
+console.log(`colors: green in ${(100 * seen.green / seen.all).toFixed(0)}% of the frames, ${(100 * seen.crowded / Math.max(1, seen.green)).toFixed(1)}% of them with a defender beside him, ${seen.quick} changes within a third of a second`);
 console.log(`${failed ? 'FAILED' : 'passed'} in ${Date.now() - t0} ms`);
 process.exit(failed ? 1 : 0);

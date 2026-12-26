@@ -91,6 +91,8 @@ if (parts.includes('share')) {
   const fresh = await friend.evaluate(() => ({ idx: window.__pb.S.league.pickIndex, seed: window.__pb.S.league.seed, order: window.__pb.S.league.picks.slice(0, 8).map((p) => p.team) }));
   const orig = await page.evaluate(() => ({ seed: window.__pb.S.league.seed, order: window.__pb.S.league.picks.slice(0, 8).map((p) => p.team) }));
   check(fresh.seed === orig.seed && fresh.order.join() === orig.order.join(), 'draft it yourself: same seed and draft order, a fresh draft');
+  const slots = await friend.evaluate(() => [window.__pb.S.slot, ...[1, 2, 3].map((n) => !!localStorage.getItem(`pokeball.league.${n}`))]);
+  check(slots.join() === '2,true,true,false', `it goes into a free save slot, and the league already saved stays (${slots})`);
   for (const p of [page, friend]) if (p.errors.length) check(false, `page errors: ${p.errors.slice(0, 3).join(' | ')}`);
   await ctx.close(); await ctx2.close();
 }
@@ -152,6 +154,26 @@ if (parts.includes('2p')) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(out, `2p-${n + 1}-5-result.png`) });
   }
+  // Between two people's plays the clock runs as in any other game, at the tempo of whoever has the ball:
+  // a hurry-up player 1 has chosen is not player 2's.
+  await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_SELECTION' && !window.__pb.L3.replay && document.querySelector('.callsheet'), null, { timeout: 120000 });
+  const took = await page.evaluate(() => {
+    const { S, L3, setState, doCall } = window.__pb, G = S.game, out = {};
+    const down = (poss, tempo) => {
+      Object.assign(G, { phase: 'play', poss, down: 1, toGo: 10, spot: 40, quarter: 1, clock: 600, clockRunning: true, pending: null });
+      L3.lp = null; L3.preview = null; L3.replay = null; S.busy = false; setState('PLAY_SELECTION');
+      if (tempo) {
+        // (Folded up and out again, which draws it anew: after a score the sheet that stands there is the kickoff's.)
+        for (let i = 0; i < 2; i++) document.querySelector('[data-act="csfold"]').click();
+        if (!document.querySelector('#cs-tempo')) document.querySelector('[data-act="csmore"]').click();
+        const s = document.querySelector('#cs-tempo'); s.value = tempo; s.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      doCall('inside_run'); doCall('base'); return 600 - G.clock;
+    };
+    out.one = down(0, 'hurry'); out.two = down(1, null); out.again = down(0, null); return out;
+  });
+  check(took.one >= 7 && took.one <= 13 && took.again >= 7 && took.again <= 13, `the clock runs before the snap at player 1's own tempo, a hurry-up (${took.one} s, then ${took.again} s)`);
+  check(took.two >= 32 && took.two <= 40, `and at a normal one for player 2 (${took.two} s)`);
   if (page.errors.length) check(false, `page errors: ${page.errors.slice(0, 3).join(' | ')}`);
   await ctx.close();
 }
@@ -212,13 +234,12 @@ if (parts.includes('pad')) {
   check(await page.evaluate(() => window.__pb.L3.lp?.phase !== 'pre'), 'A snaps the ball');
   const tip = await page.textContent('#hud-tip');
   check(!/Space|Shift/.test(tip ?? ''), `the tips name the pad's buttons: "${tip}"`);
-  // The stick steers the user's Pokémon.
+  // The stick steers the user's Pokémon: a short push, and the picture waits until the ball is thrown. (A
+  // quarterback who runs for a second and then stands still for a slow picture is sacked before the button comes.)
   await page.evaluate(() => window.__stick(0.9, 0));
-  await page.waitForTimeout(800);
   await polled(page, 6);
   check(await page.evaluate(() => window.__pb.L3.lp?.manual || window.__pb.L3.lp?.phase !== 'live'), 'the left stick takes over the user\'s Pokémon');
   await page.evaluate(() => window.__stick(0, 0));
-  await page.screenshot({ path: join(out, 'pad-1-live.png') });
   if (onOff && called && (await page.evaluate(() => window.__pb.L3.lp?.kind === 'pass'))) {
     // B is receiver 2 while the quarterback has the ball.
     await tap(page, 1, 60);
@@ -226,6 +247,7 @@ if (parts.includes('pad')) {
     const thrown = await page.evaluate(() => window.__pb.L3.lp?.thrown?.target?.slot ?? window.__pb.L3.committed?.text ?? null);
     check(!!thrown, `a face button throws (${thrown})`);
   }
+  await page.screenshot({ path: join(out, 'pad-1-live.png') });
   await page.waitForFunction(() => window.__pb.L3.flow === 'PLAY_RESULT' || window.__pb.L3.flow === 'PLAY_SELECTION', null, { timeout: 60000 });
   await page.screenshot({ path: join(out, 'pad-2-result.png') });
   if (page.errors.length) check(false, `page errors: ${page.errors.slice(0, 3).join(' | ')}`);
@@ -243,7 +265,8 @@ if (parts.includes('challenge')) {
   await page.click('[data-act="autodraft"]');
   await page.waitForSelector('.grades', { timeout: 120000 });
   await page.click('[data-act="startseason"]');
-  for (let i = 0; i < 2; i++) { await page.click('[data-act="simweek"]'); await page.waitForSelector('[data-act="simweek"]'); }
+  // (Not right behind each other: the second click of a double one is meant for nothing.)
+  for (let i = 0; i < 2; i++) { await page.click('[data-act="simweek"]'); await page.waitForTimeout(400); await page.waitForSelector('[data-act="simweek"]'); }
   await page.click('[data-act="share"]');
   const link = await page.inputValue('#share-link');
   check(/challenge/i.test(await page.textContent('.sharebox')), 'after two games the share box offers a challenge');
@@ -258,7 +281,7 @@ if (parts.includes('challenge')) {
   await page2.waitForSelector('.grades', { timeout: 120000 });
   await page2.click('[data-act="startseason"]');
   check(/Their mark/.test(await page2.textContent('.card.challenge')), 'the season screen shows the challenge');
-  for (let i = 0; i < 2; i++) { await page2.click('[data-act="simweek"]'); await page2.waitForSelector('[data-act="simweek"]'); }
+  for (let i = 0; i < 2; i++) { await page2.click('[data-act="simweek"]'); await page2.waitForTimeout(400); await page2.waitForSelector('[data-act="simweek"]'); }
   const done = await page2.evaluate(() => window.__pb.S.league.challenge.done?.state ?? null);
   check(['won', 'lost', 'tied'].includes(done) && (await page2.$('.card.challenge .verdict')) != null, `two games in, the challenge has a verdict (${done})`);
   await page2.locator('.card.challenge').screenshot({ path: join(out, 'challenge-1-verdict.png') });

@@ -288,13 +288,15 @@ function crookedRoof(R, { roofTop, under, steel }) {
 
 // ---------- the dome ----------
 // Everything is indoors: a dark shell on ribs, and round the foot of it a halo, one unbroken line
-// of light over a wall of colored fins that breathe slowly in the home team's colors.
+// of light over a dark wall with thin tubes of light on it, which breathe slowly in the home team's
+// colors and come up to their full strength at a touchdown. (Broad and bright they were an awning.)
 function dome(U) {
-  const S = new Shape(), W = [121, 86], TAU = Math.PI * 2, Y0 = 9, Y1 = 31, H = 27, ell = (a, k, y) => [Math.cos(a) * W[0] * k, y, Math.sin(a) * W[1] * k];
+  // (The ribs and the rings of light, R, are a mesh of their own: see Stadium.openRoof.)
+  const S = new Shape(), R = new Shape(), W = [121, 86], TAU = Math.PI * 2, Y0 = 9, Y1 = 31, H = 27, ell = (a, k, y) => [Math.cos(a) * W[0] * k, y, Math.sin(a) * W[1] * k];
   // The shell's height over a place k of the way out to the wall.
   const over = (k) => Y1 + H * Math.sqrt(Math.max(0, 1 - k * k)) * 0.86 + 1.2;
-  for (let i = 0; i < 28; i++) { const a = (i / 28) * TAU; for (let j = 0; j < 7; j++) { const k0 = 1 - j / 7, k1 = 1 - (j + 1) / 7; S.bar(ell(a, k0 * 0.995, over(k0) - 0.9), ell(a, k1 * 0.995, over(k1) - 0.9), 0.34, '#76839a', 0.05, 4); } S.bar(ell(a, 0.985, 0), ell(a, 0.985, Y1 + 1), 0.55, '#3a4456', 0.03, 4); }
-  for (const [k, g] of [[0.72, 0.9], [0.36, 0.9]]) for (let i = 0; i < 56; i++) { const a = (i / 56) * TAU, b = ((i + 1) / 56) * TAU, y = over(k) - 1.6; S.bar(ell(a, k, y), ell(b, k, y), 0.22, '#dce9ff', g, 4); S.bar(ell(a, k, y + 0.7), ell(b, k, y + 0.7), 0.5, '#4a566b', 0.02, 4); }
+  for (let i = 0; i < 28; i++) { const a = (i / 28) * TAU; for (let j = 0; j < 7; j++) { const k0 = 1 - j / 7, k1 = 1 - (j + 1) / 7; R.bar(ell(a, k0 * 0.995, over(k0) - 0.9), ell(a, k1 * 0.995, over(k1) - 0.9), 0.34, '#76839a', 0.05, 4); } S.bar(ell(a, 0.985, 0), ell(a, 0.985, Y1 + 1), 0.55, '#3a4456', 0.03, 4); }
+  for (const [k, g] of [[0.72, 0.9], [0.36, 0.9]]) for (let i = 0; i < 56; i++) { const a = (i / 56) * TAU, b = ((i + 1) / 56) * TAU, y = over(k) - 1.6; R.bar(ell(a, k, y), ell(b, k, y), 0.22, '#dce9ff', g, 4); R.bar(ell(a, k, y + 0.7), ell(b, k, y + 0.7), 0.5, '#4a566b', 0.02, 4); }
   // Gantries for the lamps down both sides, hung from the ribs.
   const gantries = (S) => { for (const s of [-1, 1]) { const z = s * 44.9; for (const [dy, dz] of [[0.9, 0.7], [-0.7, 0.7], [0.1, 1.9]]) S.bar([-20, 21.6 + dy, z + s * dz], [120, 21.6 + dy, z + s * dz], 0.2, '#8895aa', 0.06, 4); for (let x = -20; x < 120; x += 7) { S.bar([x, 20.9, z + s * 0.7], [x + 3.5, 22.5, z + s * 0.7], 0.11, '#8895aa', 0.05, 3); S.bar([x + 3.5, 22.5, z + s * 0.7], [x + 7, 20.9, z + s * 0.7], 0.11, '#8895aa', 0.05, 3); } for (let x = -63; x <= 63; x += 21) S.bar([50 + x, 22, z + s], [50 + x * 0.96, over(Math.hypot((x * 0.96) / W[0], (z + s * 2) / W[1])) - 1.2, z + s * 2], 0.07, '#5d6a7f', 0, 3); } };
   // Banners from years gone by along the walk behind the ends.
@@ -303,18 +305,18 @@ function dome(U) {
     vertexShader: 'varying vec2 vUv; varying vec3 vW; void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform vec3 uHome, uHome2, uShowCol; uniform float uTime, uShow, uPulse, uMoveK; varying vec2 vUv; varying vec3 vW;
       void main() {
-        float y = vUv.y * ${(Y1 - Y0).toFixed(1)}, u = vUv.x * 168.0, id = floor(u), f = abs(fract(u) - 0.5), w = fwidth(u); float t = uTime * uMoveK;
-        float wave = 0.5 + 0.5 * sin(id * 0.2618 + t * 0.55) * sin(id * 0.0748 - t * 0.31), lift = 5.0 + 11.0 * wave;
-        vec3 team = mix(uHome, uHome2, step(5.5, mod(id, 6.0))); float m = max(max(team.r, team.g), team.b); team = mix(team / max(m, 0.2), vec3(1.0), 0.08); team = mix(team, uShowCol * 1.3, uShow);
-        float fin = mix(smoothstep(0.30 + w, 0.30 - w, f), 0.55, clamp(w * 1.6 - 0.4, 0.0, 1.0)), rise = smoothstep(lift, lift * 0.25, y - 2.0) * smoothstep(1.4, 2.0, y);
-        vec3 c = vec3(0.020, 0.027, 0.042) * (0.7 + 0.6 * step(0.42, f)); c += team * fin * rise * (0.34 + 0.4 * wave) * uPulse; c += team * exp(-max(y - 2.0, 0.0) * 0.2) * 0.05;
+        float y = vUv.y * ${(Y1 - Y0).toFixed(1)}, u = vUv.x * 84.0, id = floor(u), f = abs(fract(u) - 0.5), w = fwidth(u); float t = uTime * uMoveK;
+        float wave = 0.5 + 0.5 * sin(id * 0.5236 + t * 0.55) * sin(id * 0.1496 - t * 0.31), lift = 5.0 + 11.0 * wave;
+        vec3 team = mix(uHome, uHome2, step(5.5, mod(id, 6.0))); float m = max(max(team.r, team.g), team.b); team = mix(vec3(0.62, 0.70, 0.82), max(team / max(m, 1e-3), vec3(0.04)), smoothstep(0.015, 0.06, m)); team = mix(team, uShowCol * 1.3, uShow); // (a team in black lights it in white)
+        float fin = mix(smoothstep(0.07 + w, 0.07 - w, f), 0.14, clamp(w * 1.6 - 0.4, 0.0, 1.0)) + exp(-f * 13.0) * 0.07, rise = smoothstep(lift, lift * 0.25, y - 2.0) * smoothstep(1.4, 2.0, y);
+        vec3 c = vec3(0.015, 0.020, 0.032) * (1.0 - 0.5 * smoothstep(0.46 - w, 0.46 + w, f)); c += team * fin * rise * mix(0.24 + 0.3 * wave, 0.7 + 0.5 * wave, uShow) * uPulse; c += team * exp(-max(y - 2.0, 0.0) * 0.35) * mix(0.022, 0.05, uShow);
         // The halo: a white line, its glow on the wall under it, and a thinner one below.
-        float top = ${(Y1 - Y0).toFixed(1)} - 1.6; c += vec3(0.80, 0.90, 1.0) * (smoothstep(0.55, 0.4, abs(y - top)) * 1.5 + exp(-abs(y - top) * 0.42) * 0.34) * mix(1.0, uPulse, 0.7); c += vec3(0.8, 0.9, 1.0) * smoothstep(0.16, 0.1, abs(y - 1.6)) * 0.8;
+        float top = ${(Y1 - Y0).toFixed(1)} - 1.6; c += vec3(0.80, 0.90, 1.0) * (smoothstep(0.55, 0.4, abs(y - top)) * 1.5 + exp(-abs(y - top) * 1.1) * 0.12) * mix(1.0, uPulse, 0.7); c += vec3(0.8, 0.9, 1.0) * smoothstep(0.16, 0.1, abs(y - 1.6)) * 0.8;
         gl_FragColor = vec4(c, 1.0);\n#include <colorspace_fragment>\n
       }` })); wall.scale.set(W[0], Y1 - Y0, W[1]); wall.position.y = (Y0 + Y1) / 2; wall.frustumCulled = false;
   const shell = new THREE.Mesh(new THREE.SphereGeometry(1, 72, 14, 0, TAU, 0, Math.PI / 2), new THREE.ShaderMaterial({ side: THREE.BackSide, uniforms: { uHome: U.uHome, uPulse: U.uPulse, uShow: U.uShow, uShowCol: U.uShowCol }, vertexShader: 'varying vec3 vP; void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `uniform vec3 uHome, uShowCol; uniform float uPulse, uShow; varying vec3 vP; void main() { float a = atan(vP.z, vP.x) / 6.2831853, k = length(vP.xz), h = vP.y; vec2 g = vec2(a * 84.0, k * 15.0), f = abs(fract(g) - 0.5), w = fwidth(g); w.x = min(w.x, 0.5); float seam = max(smoothstep(0.5 - w.x * 1.5, 0.5, f.x), smoothstep(0.5 - w.y * 1.5, 0.5, f.y)); float panel = fract(sin(dot(floor(g), vec2(12.9, 78.2))) * 437.5); vec3 c = vec3(0.030, 0.040, 0.062) * (0.8 + 0.5 * panel) + vec3(0.02, 0.026, 0.036) * seam; c += vec3(0.30, 0.38, 0.52) * exp(-h * 5.0) * 0.42 * uPulse + mix(uHome, uShowCol, uShow) * exp(-h * 3.0) * 0.05; c += vec3(0.10, 0.13, 0.17) * smoothstep(0.75, 1.0, h); gl_FragColor = vec4(c, 1.0);\n#include <colorspace_fragment>\n }` })); shell.scale.set(W[0], H, W[1]); shell.position.y = Y1; shell.frustumCulled = false;
-  const V = turned(solid(S, landMaterial(U)), wall, shell, ground(U, { a: '#2a2f38', b: '#2f353f', walk: '#343b47', size: 140 })); V.lamps = { masts: false, sideY: 21.6, beam: 1.15 }; V.roofing = gantries; return V;
+  const M = landMaterial(U), ribs = solid(R, M), V = turned(solid(S, M), ribs, wall, shell, ground(U, { a: '#2a2f38', b: '#2f353f', walk: '#343b47', size: 140 })); V.lamps = { masts: false, sideY: 21.6, beam: 1.15 }; V.roofing = gantries; V.ribs = ribs; return V;
 }
 
 export function buildVenue(kind, U) {

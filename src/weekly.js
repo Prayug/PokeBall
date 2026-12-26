@@ -13,9 +13,9 @@ const plural = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
 export function gamePhrase(s) {
   const opts = [];
   if (n(s.pa) > 0) opts.push([n(s.py) * 0.04 + n(s.ptd) * 4 - n(s.pint) * 2,
-    `throws for ${n(s.py)} yards${n(s.ptd) ? ` and ${plural(s.ptd, 'touchdown')}` : ''}`]);
-  if (n(s.ra) > 0) opts.push([n(s.ry) * 0.1 + n(s.rtd) * 6, `runs for ${n(s.ry)} yards${n(s.rtd) ? ` and ${plural(s.rtd, 'score')}` : ''}`]);
-  if (n(s.rc) > 0) opts.push([n(s.rcy) * 0.1 + n(s.rctd) * 6, `catches ${n(s.rc)} for ${n(s.rcy)} yards${n(s.rctd) ? ` and ${plural(s.rctd, 'touchdown')}` : ''}`]);
+    `throws for ${plural(n(s.py), 'yard')}${n(s.ptd) ? ` and ${plural(s.ptd, 'touchdown')}` : ''}`]);
+  if (n(s.ra) > 0) opts.push([n(s.ry) * 0.1 + n(s.rtd) * 6, `runs for ${plural(n(s.ry), 'yard')}${n(s.rtd) ? ` and ${plural(s.rtd, 'score')}` : ''}`]);
+  if (n(s.rc) > 0) opts.push([n(s.rcy) * 0.1 + n(s.rctd) * 6, `catches ${n(s.rc) === 1 ? 'one pass' : n(s.rc)} for ${plural(n(s.rcy), 'yard')}${n(s.rctd) ? ` and ${plural(s.rctd, 'touchdown')}` : ''}`]);
   if (n(s.dint)) opts.push([5 * n(s.dint) + 2, `picks off ${n(s.dint) === 1 ? 'a pass' : `${n(s.dint)} passes`}`]);
   if (n(s.dsk)) opts.push([4 * n(s.dsk) + 1, `records ${plural(s.dsk, 'sack')}`]);
   if (n(s.ff)) opts.push([3 * n(s.ff), `forces ${plural(s.ff, 'fumble')}`]);
@@ -50,6 +50,8 @@ function biggestComeback(r, wi) {
 }
 
 // One line on the game, from the result alone (score by quarter, box score, the ranking going in).
+// In the playoffs a team's number is the seed the bracket shows, before them its place in the power
+// ranking, and the line says which: the standings stand on the same page with a number of their own.
 export function gameHeadline(L, r) {
   const T = (id) => L.teams[id].name;
   const [hs, as] = r.score;
@@ -69,7 +71,11 @@ export function gameHeadline(L, r) {
   if (ls === 0) return `${by}${T(W)} shut out ${T(Lo)}${stage}, ${sc}.`;
   const back = biggestComeback(r, wi);
   if (back >= 10) return `${T(W)} rally from ${back} down to beat ${T(Lo)}${stage}, ${sc}.`;
-  if (prev && (L.weekly?.length ?? 0) >= 2 && rank(W) - rank(Lo) >= 4) return `Upset${stage}: No. ${rank(W)} ${T(W)} knock off No. ${rank(Lo)} ${T(Lo)}, ${sc}.`;
+  const seed = (id) => (L.playoffs?.seeds ?? []).indexOf(id) + 1;
+  if (r.playoff ? seed(Lo) && seed(W) - seed(Lo) >= 3 : prev && (L.weekly?.length ?? 0) >= 2 && rank(W) - rank(Lo) >= 4) {
+    return r.playoff ? `Upset${stage}: No. ${seed(W)} seed ${T(W)} knock off No. ${seed(Lo)} seed ${T(Lo)}, ${sc}.`
+      : `Upset: ${T(W)}, No. ${rank(W)} in the power ranking, knock off No. ${rank(Lo)} ${T(Lo)}, ${sc}.`;
+  }
   if (margin >= 24) return `${by}${T(W)} rout ${T(Lo)}${stage}, ${sc}.`;
   if (margin <= 3) return `${by}${T(W)} edge ${T(Lo)}${stage}, ${sc}.`;
   if (by) return `${by}${T(W)} beat ${T(Lo)}${stage}, ${sc}.`;

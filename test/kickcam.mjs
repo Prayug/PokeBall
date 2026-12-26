@@ -3,7 +3,9 @@
 // where the ball, the man the play is about (the returner, the carrier) and the Pokémon you
 // control land on screen, and screenshots a few frames. It fails when the ball or the man
 // with it is off screen for too much of the live play, so a kick that the camera does not
-// show is a failing test, not a screenshot someone has to look at.
+// show is a failing test, not a screenshot someone has to look at. Then a few passes against you with
+// nobody at the controls, the same ones every time: the Pokémon you steer has to stay in the picture,
+// and where the play takes it away from him an arrow at its edge has to carry his name.
 // Usage: node test/kickcam.mjs <outdir> [plays=6] [camera=gameplay] [width=1280] [height=760]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -20,13 +22,16 @@ const page = await browser.newPage({ viewport: { width: W, height: H } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(`console ${m.text()}`); });
-await page.goto(pathToFileURL(page0).href);
-await page.waitForTimeout(800);
-await page.click('[data-panel="quick"]');
-await page.click('[data-act="quick"]');
-await page.waitForFunction(() => window.__pb?.stage && ['PLAY_SELECTION', 'PRE_SNAP'].includes(window.__pb.L3.flow), null, { timeout: 120000 });
-await page.evaluate((cam) => { const pb = window.__pb; pb.setMode('play'); pb.stage.setCameraMode(cam); const R = pb.RATES; R.falseStart = 0; R.offside = 0; }, cam);
-if (await page.$('#bc-open:not([hidden])')) await page.keyboard.press('Space');
+const start = async (query = '') => {
+  await page.goto(pathToFileURL(page0).href + query);
+  await page.waitForTimeout(800);
+  await page.click('[data-panel="quick"]');
+  await page.click('[data-act="quick"]');
+  await page.waitForFunction(() => window.__pb?.stage && ['PLAY_SELECTION', 'PRE_SNAP'].includes(window.__pb.L3.flow), null, { timeout: 120000 });
+  await page.evaluate((cam) => { const pb = window.__pb; pb.setMode('play'); pb.stage.setCameraMode(cam); const R = pb.RATES; R.falseStart = 0; R.offside = 0; }, cam);
+  if (await page.$('#bc-open:not([hidden])')) await page.keyboard.press('Space');
+};
+await start();
 
 // Where the things that matter sit on screen right now, in normalized device coordinates.
 const sample = () => page.evaluate(() => {
@@ -44,8 +49,8 @@ const sample = () => page.evaluate(() => {
   const ballW = st.world(lp.ball.x, lp.ball.y, Math.min(12, lp.ball.z ?? 0));
   const F = lp.kick?.F, far = F && lp.ball.state === 'air' ? Math.hypot(lp.ball.x - F.tx, lp.ball.y - F.ty) : 0;
   const who = lp.carrierSet ? lp.carrier : lp.kick?.returner && lp.ball.state === 'air' ? lp.kick.returner : null;
-  const actor = (p) => { const a = p && st.actorOf(p); return a ? ndc(a.pos.clone().setY(1)) : null; };
-  return { t: +lp.t.toFixed(2), phase: lp.phase, kick: lp.kick ? (lp.kick.ko ? 'ko' : lp.kick.punt ? 'punt' : 'fg') : null, mine: lp.user === lp.o ? 'kicking' : 'receiving', shot: st.rig.shot, far: +far.toFixed(1), ball: ndc(ballW), who: actor(who), me: actor(lp.control) };
+  const actor = (p, y = 1) => { const a = p && st.actorOf(p); return a ? ndc(a.pos.clone().setY(y)) : null; };
+  return { t: +lp.t.toFixed(2), phase: lp.phase, kick: lp.kick ? (lp.kick.ko ? 'ko' : lp.kick.punt ? 'punt' : 'fg') : null, mine: lp.user === lp.o ? 'kicking' : 'receiving', shot: st.rig.shot, far: +far.toFixed(1), ball: ndc(ballW), who: actor(who), me: actor(lp.control, (st.actorOf(lp.control)?.body.height ?? 2) / 2) };
 });
 
 const log = [];
@@ -87,10 +92,45 @@ for (let n = 0; n < plays; n++) {
   writeFileSync(join(out, `${n}-samples.json`), JSON.stringify(samples));
   await page.evaluate(() => window.__pb.L3.lp && null);
 }
-writeFileSync(join(out, 'log.json'), JSON.stringify({ log, errors }, null, 1));
+
+// The same game and the same passes every time, so that another number means another lens.
+await start('?seed=5');
+const mine = { samples: 0, out: 0, unsaid: 0, plays: [] };
+for (const rng of [101, 104, 106]) {
+  await page.waitForFunction(() => window.__pb.L3.flow !== 'LIVE_PLAY' && !window.__pb.L3.replay, null, { timeout: 180000 });
+  // (Third and long, so that they throw.)
+  await page.evaluate((rng) => {
+    const pb = window.__pb, g = pb.S.game;
+    Object.assign(g, { phase: 'play', poss: 1 - (pb.S.gameMeta?.userTeamId ?? 0), down: 3, toGo: 15, spot: 35, rng });
+    Object.assign(pb.L3, { lp: null, preview: null, spots: null }); pb.S.busy = false; pb.stage.setPlay(null); pb.setState('PLAY_SELECTION');
+  }, rng);
+  await page.waitForTimeout(400);
+  await page.evaluate(() => window.__pb.doCall('cover3'));
+  await page.waitForFunction(() => window.__pb.L3.lp?.set, null, { timeout: 90000 });
+  await page.evaluate(() => { const pb = window.__pb; if (pb.L3.lp?.phase === 'pre') pb.doSnap(); });
+  await page.waitForFunction(() => window.__pb.L3.lp?.phase === 'live', null, { timeout: 30000 });
+  const r = { rng, call: await page.evaluate(() => window.__pb.L3.lp.offCall), samples: 0, out: 0, unsaid: 0 };
+  for (let i = 0, since = null; i < 300; i++) {
+    const s = await sample();
+    if (!s || s.phase !== 'live') break;
+    // (Told: an arrow at the edge with his name. Not asked for where half of him is still in the picture.)
+    const told = await page.evaluate(() => { const e = window.__pb.stage.edges?.[0]; return e?.el.style.opacity === '1' && e.tag.textContent.length > 2; });
+    r.samples++;
+    if (!s.me || s.me.on) since = null;
+    else { r.out++; since ??= s.t; if (s.t - since > 0.6 && !told && Math.max(Math.abs(s.me.x), Math.abs(s.me.y)) > 1.15) r.unsaid++; }
+    await page.waitForTimeout(80);
+  }
+  await page.screenshot({ path: join(out, `defense-${rng}.png`) });
+  mine.plays.push(r); for (const k of ['samples', 'out', 'unsaid']) mine[k] += r[k];
+  console.log(JSON.stringify(r));
+}
+console.log(`your own man on defense: out of the picture in ${mine.out} of ${mine.samples} samples, ${mine.unsaid} of them without a word`);
+writeFileSync(join(out, 'log.json'), JSON.stringify({ log, mine, errors }, null, 1));
 console.log(errors.length ? errors.join('\n') : 'no page errors');
 await browser.close();
 // The ball (or the man carrying it) should be on screen for nearly the whole of every kick.
 const bad = log.filter((r) => r.kick && r.samples > 3 && (Math.min(r.ballOn, r.whoOn) < 0.9));
 for (const r of bad) console.log(`FAIL ${r.call} (${r.mine}): ball on screen ${r.ballOn * 100}%, the man with it ${r.whoOn * 100}%`);
-if (errors.length || bad.length) process.exit(1);
+const lost = mine.samples > 10 && (mine.unsaid > 0 || mine.out / mine.samples > 0.25);
+if (lost) console.log('FAIL on defense the Pokémon you steer leaves the picture');
+if (errors.length || bad.length || lost) process.exit(1);

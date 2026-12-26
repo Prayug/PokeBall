@@ -6,15 +6,16 @@
 // the standings or lock anyone out of their team.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEF_PLAYS, OFF_PLAYS, addLog, aiDefenseCall, aiOffenseCall, callTimeout, createGame, runLivePlay, runPlay, simUntil, snapClock } from '../src/engine.js';
+import { DEF_PLAYS, OFF_PLAYS, TEMPOS, addLog, aiDefenseCall, aiOffenseCall, broughtWeather, callTimeout, createGame, runLivePlay, runPlay, simUntil, snapClock } from '../src/engine.js';
 import { playFacts } from '../src/broadcast.js';
 import { clipJson } from '../src/film.js';
-import { CALL_FRONT, DT, PLAY_FORMATION, createLivePlay, hurry, playSeconds, snap, step } from '../src/live.js';
+import { CALL_FRONT, DT, PLAY_FORMATION, createLivePlay, hurry, playSeconds, shownOpen, snap, step } from '../src/live.js';
 import { liveKick } from '../src/live/kicks.js';
 import { audibles, cycleShade, flipRun, hotRoute, setDisguise, startMotion } from '../src/live/presnap.js';
 import { advancePlayoffs, advanceWeek, aiChoosePick, available, blockReason, createLeague, currentPick, leagueRng, makePick, openSlots, quickRosters, recordResult, startLeagueGame, teamForGame } from '../src/league.js';
+import { quickVenue } from '../src/kits.js';
 import { acceptTrade, declineTrade, makeTradeOffer, proposeTrade, tradeWindow } from '../src/trades.js';
-import { SLOT_KEYS } from '../src/ratings.js';
+import { SLOT_KEYS, bestLineup } from '../src/ratings.js';
 
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const RECONNECT_MS = Number(process.env.POKEBALL_RECONNECT_MS) || 60_000;
@@ -106,7 +107,10 @@ export function createQuick(hostName) {
 }
 function armQuick(room, seed) {
   const L = quickRosters(seed, false);
-  const g = createGame({ home: teamForGame(L.teams[0]), away: teamForGame(L.teams[1]), seed, liveKicks: true });
+  // (The same deal of grounds and skies as a quick game offline.)
+  const { kit, weather } = quickVenue(L.teams[0], seed, broughtWeather(L.teams.map((t) => t.lineup)));
+  L.teams[0].kit = kit;
+  const g = createGame({ home: teamForGame(L.teams[0]), away: teamForGame(L.teams[1]), seed, weather, liveKicks: true });
   g.manual = [true, true];
   g.liveKicks = true;
   room.g = g;
@@ -311,9 +315,12 @@ function draftStep(room, now) {
       : !onlineTeam(room, pk.team) ? now - room.pickStart > AWAY_PICK_MS
         : now > room.draftDeadline;
   if (!due) return false;
-  const c = aiChoosePick(L, pk.team);
+  // (A coach whose time is up gets the one his page put forward, at the spot it showed: his page says
+  // whom with 'aim', a page of an earlier version does not.)
+  const aim = human && !L.online.auto[pk.team] ? room.aims?.[pk.team] : null;
+  const c = (aim?.at === L.pickIndex && validPick(L, L.teams[pk.team], aim.id, aim.slot)) || aiChoosePick(L, pk.team, human);
   if (!c) return false;
-  makePick(L, c.id, c.slot);
+  makePick(L, c.id, c.slot === 'BENCH' ? null : c.slot);
   afterPick(room, now);
   return true;
 }
@@ -322,6 +329,8 @@ function draftDone(room) {
   // Each coach gets their own trade offer (finishDraft made one for the first team only).
   L.trade = null;
   for (const c of room.clients) c.ready = false;
+  // (A team the draft picked for to the end is set out for its coach, as in a league of your own.)
+  for (const team of humanTeams(room)) if (L.online.auto[team]) Object.assign(L.teams[team], bestLineup(L.teams[team].roster, L.teams[team].lineup));
   if (!L.online.h2h) for (const team of humanTeams(room)) L.online.offers[team] = asTeam(L, team, () => makeTradeOffer(L, aiTeams(room)));
 }
 export function startDraft(room, client) {
@@ -607,12 +616,13 @@ function callsReady(t) {
     front = t.calls[defSide]?.front;
   }
   if (!has(OFF_PLAYS, off) || !has(DEF_PLAYS, def)) { t.calls = {}; return null; }
-  return { off, def, formation: formation || PLAY_FORMATION[off] || 'gun_spread', flip, front: front || CALL_FRONT[def] || '43' };
+  // (The tempo to the line is the offense's to choose; where nobody did, the game does.)
+  return { off, def, formation: formation || PLAY_FORMATION[off] || 'gun_spread', flip, front: front || CALL_FRONT[def] || '43', tempo: t.calls[offSide]?.tempo ?? null };
 }
 
 function beginPlay(t, spec, clock = true) {
   const g = t.g;
-  if (clock && !snapClock(g, null, spec.off)) {
+  if (clock && !snapClock(g, spec.tempo, spec.off)) {
     t.calls = {};
     if (g.final) finishTable(t);
     else publish(rootOf(t));
@@ -682,7 +692,7 @@ function packSnap(t, all = false) {
   return {
     t: 'snap', n: lp.events.length, phase: lp.phase, set: !!lp.set, simT: lp.t,
     ball: { state: lp.ball.state, x: round(lp.ball.x), y: round(lp.ball.y), z: round(lp.ball.z ?? 0), vx: round(lp.ball.vx), vy: round(lp.ball.vy), vz: round(lp.ball.vz), holder: holder ? `${holder.side}:${holder.slot}` : null },
-    bodies: lp.players.map((p) => ({ side: p.side, slot: p.slot, x: round(p.x), y: round(p.y), vx: round(p.vx), vy: round(p.vy), fx: round(p.fx), fy: round(p.fy), act: p.act, ...(p.openState ? { open: p.openState } : null),
+    bodies: lp.players.map((p) => ({ side: p.side, slot: p.slot, x: round(p.x), y: round(p.y), vx: round(p.vx), vy: round(p.vy), fx: round(p.fx), fy: round(p.fy), act: p.act, ...(p.openState ? { open: shownOpen(p) } : null),
       ...(p.jump != null ? { jump: round(p.jump), jumpT: round(p.jumpT), jumpH: round(p.jumpH) } : null), a: packAnim(p) })),
     tackle: packRefs(lp.tackle), windup: packRefs(lp.windup),
     // Whose ball it is: the camera follows him, and his moves are on the touch pad.
@@ -923,6 +933,10 @@ export function onMessage(room, client, msg) {
     if (room.league && client.team != null) { room.league.online.auto[client.team] = !!msg.on; room.nextAiPick = Date.now() + 150; saveLeague(room); publish(room); }
     return;
   }
+  if (msg.t === 'aim') {
+    if (room.league && client.team != null) (room.aims ??= {})[client.team] = { at: room.league.pickIndex, id: Number(msg.id), slot: msg.slot == null ? null : String(msg.slot) };
+    return;
+  }
   if (msg.t === 'tradeyes' || msg.t === 'tradeno' || msg.t === 'propose') { tradeMsg(room, client, msg); return; }
   if (msg.t === 'lineup') { setLineup(room, client, msg); return; }
   if (msg.t === 'name') {
@@ -948,7 +962,7 @@ export function onMessage(room, client, msg) {
     const pk = L?.phase === 'draft' && L.online.started && currentPick(L);
     if (!pk || pk.team !== client.team) return;
     const team = L.teams[pk.team];
-    const choice = msg.t === 'autopick' ? aiChoosePick(L, pk.team) : validPick(L, team, Number(msg.id), msg.slot == null ? null : String(msg.slot));
+    const choice = msg.t === 'autopick' ? aiChoosePick(L, pk.team, true) : validPick(L, team, Number(msg.id), msg.slot == null ? null : String(msg.slot));
     if (!choice) { send(client, { t: 'err', text: 'That Pokémon cannot be drafted.' }); publish(room); return; }
     makePick(L, choice.id, choice.slot && choice.slot !== 'BENCH' ? choice.slot : null);
     afterPick(room);
@@ -972,7 +986,7 @@ export function onMessage(room, client, msg) {
     if (offense ? !has(OFF_PLAYS, msg.call) : !has(DEF_PLAYS, msg.call)) return;
     if ((g.phase === 'penalty') !== (OFF_PLAYS[msg.call]?.kind === 'penalty') && offense) return;
     const str = (v) => (typeof v === 'string' ? v.slice(0, 40) : null);
-    t.calls[s] = { call: msg.call, formation: str(msg.formation), flip: !!msg.flip, front: str(msg.front) };
+    t.calls[s] = { call: msg.call, formation: str(msg.formation), flip: !!msg.flip, front: str(msg.front), tempo: TEMPOS.some(([k]) => k === msg.tempo) ? msg.tempo : null };
     publish(room);
     return;
   }

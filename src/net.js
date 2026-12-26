@@ -343,17 +343,20 @@ function handle(msg) {
   }
   if (msg.t === 'game') {
     if (!S.gameMeta?.online) ui.park?.();
+    const was = S.game;
     S.game = msg.g;
     S.gameMeta = gameMeta(msg.g);
+    hooks.game?.(msg.g, was);
     if (msg.phase === 'between' || msg.phase === 'final') ui.setScreen('game');
     else ui.render();
     return;
   }
   if (msg.t === 'play') {
+    const was = S.game;
     S.game = msg.g;
     S.online = true;
     S.gameMeta = gameMeta(msg.g);
-    hooks.play?.(msg);
+    hooks.play?.(msg, was);
     ui.setScreen('game');
     return;
   }
@@ -410,7 +413,9 @@ function route(phase, force) {
     if (S.screen !== 'game' || !['pre', 'live'].includes(phase)) softRender();
     return;
   }
-  if ((phase === 'pre' || phase === 'live') && S.screen === 'game') return;
+  // (On the field the play goes on as it is, but whoever waits is told that the other coach has left or is
+  // back, and gets the button that ends the game.)
+  if ((phase === 'pre' || phase === 'live') && S.screen === 'game') { if (force) ui.render(); return; }
   // A friend who has not claimed a team stays in the lobby, where the open teams are.
   if (S.net?.mode === 'league' && (S.net.yourTeam == null || !S.league?.teams?.some((t) => t.user))) { ui.setScreen('lobby'); return; }
   // A rematch goes back to the lobby to ready up.

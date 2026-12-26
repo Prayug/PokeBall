@@ -47,7 +47,8 @@ export function renderRecords() {
 }
 
 function hofHtml(L) {
-  const ballot = RC.hofBallot(L).slice(0, 4);
+  // (By the team he plays for now: he may have changed since his last finished season.)
+  const ballot = RC.hofBallot(L).slice(0, 4).map((b) => ({ ...b, team: L.teams.find((t) => t.roster.includes(b.id))?.id ?? b.team }));
   return `<div class="card"><h3>Hall of Fame ${L.hof.length ? `<span class="muted small">${L.hof.length} enshrined</span>` : ''}</h3>
     ${L.hof.length ? `<ul class="awards hof">${L.hof.slice().reverse().map((h) => `<li>${sprite(h.id, 'md')}<span><em>Class of season ${h.season}</em><b>${esc(P(h.id).name)}</b> ${teamBadge(L.teams[h.team])}<span class="small muted">${esc(h.line)}</span></span></li>`).join('')}</ul>`
       : `<p class="muted small">Nobody yet. A Pokémon becomes eligible after ${RC.HOF_MIN_SEASONS} seasons and goes in once its career is worth ${RC.HOF_POINTS} points: production, awards and titles. At most ${RC.HOF_CLASS} go in each year.</p>`}

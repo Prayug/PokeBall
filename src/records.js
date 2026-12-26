@@ -131,12 +131,16 @@ export function hofPoints(c) {
   return pts + c.rings * 6;
 }
 
+// The numbers a player has, and none he has not: "7 tkl, 1 sack", not "7 tkl, 1 sacks, 0 INT".
+export const tdText = (v) => (v ? `, ${v} TD` : '');
+export const defText = (s) => [[s.tk, 'tkl'], [s.dsk, s.dsk === 1 ? 'sack' : 'sacks'], [s.dint, 'INT']].filter(([v]) => v).map((x) => x.join(' ')).join(', ');
+
 export function careerLine(c) {
   const st = c.st, parts = [];
   if (n(st.pa) >= 30) parts.push(`${n(st.py)} pass yds, ${n(st.ptd)} TD`);
-  if (n(st.ry) >= 200) parts.push(`${n(st.ry)} rush yds, ${n(st.rtd)} TD`);
-  if (n(st.rcy) >= 200) parts.push(`${n(st.rc)} rec, ${n(st.rcy)} yds, ${n(st.rctd)} TD`);
-  if (n(st.tk) + 4 * n(st.dsk) + 5 * n(st.dint) >= 30) parts.push(`${n(st.tk)} tkl, ${n(st.dsk)} sacks, ${n(st.dint)} INT`);
+  if (n(st.ry) >= 200) parts.push(`${n(st.ry)} rush yds${tdText(st.rtd)}`);
+  if (n(st.rcy) >= 200) parts.push(`${n(st.rc)} rec, ${n(st.rcy)} yds${tdText(st.rctd)}`);
+  if (n(st.tk) + 4 * n(st.dsk) + 5 * n(st.dint) >= 30) parts.push(defText(st));
   const trophies = Object.entries(c.aw).map(([k, v]) => `${v > 1 ? `${v}× ` : ''}${k.toUpperCase()}`);
   if (c.rings) trophies.push(`${c.rings > 1 ? `${c.rings}× ` : ''}champion`);
   const games = `${c.seasons} season${c.seasons > 1 ? 's' : ''}, ${n(st.gp)} games`;

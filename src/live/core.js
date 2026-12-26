@@ -356,13 +356,16 @@ export function slide(p, ux, uy, fight = false) {
 }
 
 // Who teammates make room for: the quarterback holding the ball in his drop on a pass (before
-// the throw, the handoff or the scramble), and whoever a person is steering. Before the snap it is
+// the throw, the handoff or the scramble), whoever a person is steering, and a lead blocker on his way
+// through the middle, whom the quarterback coming back from the handoff would hold up (in plays from before
+// that rule he still does: a clip ends as it was saved). Before the snap it is
 // the length of his walk to his spot (0 once he is there, see lineUp in live.js): the longer one goes first.
 export function rightOfWay(lp, p) {
   if (lp.phase === 'pre') return p.togo ?? 0;
   if (p.eng || p.stun > 0) return false;
   if (isManual(lp, p)) return true;
   const qb = lp.off?.QB;
+  if (lp.rules && p.role === 'lead' && qb && p.x < 0 && Math.abs(lp.holeY ?? 9) < 2 && dist(p, qb) < 4) return true;
   return p === qb && lp.kind === 'pass' && lp.ball?.holder === qb && !lp.thrown && !lp.carrierSet;
 }
 
@@ -563,7 +566,8 @@ export function buildResult(lp, end) {
     const qs = st(g, o, qb.id);
     qs.sk++; st(g, d, tackler.id).dsk++; st(g, d, tackler.id).tk++; g.teams[o].team.sacks++;
     // (A strip is played out on the field: see the live fumbles in live.js.)
-    const text = `${nm(tackler.id)} sacks ${nm(qb.id)} for a loss of ${Math.max(0, -yards)}.${se ? " It's super effective!" : ''}`;
+    // (His forward progress may have been past the line by half a yard, which books as one gained.)
+    const text = `${nm(tackler.id)} sacks ${nm(qb.id)} ${yards > 0 ? 'just past the line' : `for ${yardsWord(yards)}`}.${se ? " It's super effective!" : ''}`;
     return { kind: 'sack', yards, carrier: qb.id, text, highlight: 'sack', se };
   }
 
@@ -574,14 +578,17 @@ export function buildResult(lp, end) {
     qs.pa++; qs.pc++; qs.py += counted; rs.tg++; rs.rc++; rs.rcy += counted; rs.rclong = Math.max(rs.rclong, yards);
     let text = `${nm(qb.id)} finds ${nm(c.id)}${extras} for ${yardsWord(yards)}.${tk}`;
     if (se) text += " It's super effective!";
-    const r = { kind: 'pass', yards, carrier: c.id, scorer: c.id, qb: qb.id, text, clockStop: stop, oob: end.how === 'out', highlight, se };
+    const r = { kind: 'pass', yards, carrier: c.id, scorer: c.id, qb: qb.id, text, clockStop: stop, oob: end.how === 'out', highlight, se, alone: !!lp.throwVerdict?.alone };
     if (tackler && end.how === 'tackle') st(g, d, tackler.id).tk++;
     return r;
   }
   // Runs and scrambles
   const s = st(g, o, c.id);
   s.ra++; s.ry += Math.min(yards, 100 - lp.spot); s.rlong = Math.max(s.rlong, yards);
-  const how = lp.scramble ? 'scrambles' : { inside: 'runs up the middle', outside: c.y < 0 ? 'runs around the left end' : 'runs around the right end', draw: 'runs the draw', sneak: 'sneaks ahead', qbdraw: 'takes off on the QB draw', qbpower: 'keeps it on QB power', read: c.slot === 'QB' ? 'pulls it on the read and runs' : 'takes the give on the read',
+  // (Up the middle, to one side or around the end: by where he crossed the line, not by where he went down.)
+  const wide = lp.crossed ?? c.y, side = wide < 0 ? 'left' : 'right';
+  const lane = Math.abs(wide) < 4 ? 'runs up the middle' : Math.abs(wide) < 7.5 ? `runs to the ${side}` : `runs around the ${side} end`;
+  const how = lp.scramble ? 'scrambles' : { inside: lane, outside: lane, draw: 'runs the draw', sneak: 'sneaks ahead', qbdraw: 'takes off on the QB draw', qbpower: 'keeps it on QB power', read: c.slot === 'QB' ? 'pulls it on the read and runs' : 'takes the give on the read',
     jet: c.slot === 'RB' ? 'runs' : 'takes the jet sweep', reverse: c.slot === 'RB' ? 'keeps it' : 'takes the reverse' }[lp.play.dir] ?? (lp.trick?.busted ? 'is caught with it and runs' : 'runs');
   let text = `${nm(c.id)} ${how}${extras} for ${yardsWord(yards)}.${tk}`;
   if (se) text += " It's super effective!";
@@ -608,13 +615,15 @@ function fumbleResult(lp, end) {
   const text = base.text.replace(/ It's super effective!$/, '');
   if (rec?.side === 'def') {
     const returnSpot = end.how === 'td' ? 100 : Math.round(100 - lp.spot - endX);
-    const ran = scoop ? (returnSpot >= 100 ? ' and takes it all the way back' : ` and returns it ${Math.max(0, Math.round(F.at.x - endX))} yards`) : '';
+    const back = Math.round(F.at.x - endX);
+    const ran = scoop ? (returnSpot >= 100 ? ' and takes it all the way back' : back > 0 ? ` and returns it ${back} yard${back === 1 ? '' : 's'}` : '') : '';
     return { ...base, kind: base.kind, yards: base.yards, returner: rec.id, turnover: 'fumble', returnSpot, highlight: 'turnover', clockStop: true,
       text: `${text} FUMBLE! ${nm(rec.id)} recovers for ${g.teams[d].name}${ran}!` };
   }
   // The offense keeps it (it fell on it, ran with it, or the ball went out).
   const yards = Math.max(-lp.spot, Math.round(endX)) || 0;
   const how = !rec ? (end.how === 'fumbleOut' ? ' It rolls out of bounds.' : ' The officials give it back to the offense at the spot.') : scoop ? ` ${nm(rec.id)} picks it up and runs.` : ` ${nm(rec.id)} falls on it.`;
-  return { ...base, yards, carrier: rec?.id ?? c.id, scorer: rec?.id ?? c.id, clockStop: true, highlight: yards >= lp.goalX ? 'td' : base.highlight,
+  // (ran: what the play gained up to the strip, which is what stands in the lines of the men who made it.)
+  return { ...base, yards, ran: base.yards, carrier: rec?.id ?? c.id, scorer: rec?.id ?? c.id, clockStop: true, highlight: yards >= lp.goalX ? 'td' : base.highlight,
     text: `${text} FUMBLE!${how} ${g.teams[o].name} keep it.` };
 }

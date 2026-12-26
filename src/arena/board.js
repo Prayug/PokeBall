@@ -1,12 +1,12 @@
 // The video boards: one over each end stand (and the four-sided one hung from the roof of a
 // dome), showing the score, the clock and the down, and filling with a team's colors, its words
-// and the picture of whoever did it at the big moments.
+// and the picture of whoever did it at the big moments. While a play is on they rest.
 import * as THREE from 'three';
 import { inkOn, kitOf, luma, shade } from '../kits.js';
 import { fitText } from '../kitdraw.js';
 import { logoDataUrl } from '../logos.js';
 import { SPRITES } from '../sprites.js';
-import { Cards, EDGES, FONT, canvas, spot } from './shape.js';
+import { Cards, EDGES, FONT, Shape, canvas, spot } from './shape.js';
 
 export const BOARD = { w: 35, h: 11.6, y: 20.1, d: 16.6 };
 const W = 1024, H = 340, CLOCK = [352, 66, 320, 104]; // the picture, and the window in it where the clock runs
@@ -23,10 +23,10 @@ export class Board {
     this.U = U; [this.canvas, this.ctx] = canvas(W, H); [this.clock, this.clockCtx] = canvas(CLOCK[2], CLOCK[3]);
     // The home screen paints its own slides on this one (menu3d.js); a game never does.
     [this.menuCanvas] = canvas(512, 192); this.menuTex = tex(this.menuCanvas); this.tex = tex(this.canvas); this.clockTex = tex(this.clock);
-    this.uni = { map: { value: this.menuTex }, clock: { value: this.clockTex }, uClock: { value: 0 }, uTime: U.uTime, uNight: U.uNight, uShow: U.uShow, uShowCol: U.uShowCol, uHit: { value: 0 }, uSize: { value: new THREE.Vector2(256, 96) } };
+    this.uni = { map: { value: this.menuTex }, clock: { value: this.clockTex }, uClock: { value: 0 }, uTime: U.uTime, uNight: U.uNight, uShow: U.uShow, uShowCol: U.uShowCol, uHit: { value: 0 }, uUp: { value: 1 }, uSize: { value: new THREE.Vector2(256, 96) } }; this.up = 1;
     this.face = new THREE.ShaderMaterial({ uniforms: this.uni, vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
       fragmentShader: /* glsl */`
-        uniform sampler2D map, clock; uniform float uClock, uTime, uNight, uHit; uniform vec2 uSize; varying vec2 vUv;
+        uniform sampler2D map, clock; uniform float uClock, uTime, uNight, uHit, uUp; uniform vec2 uSize; varying vec2 vUv;
         void main() {
           vec3 c = texture2D(map, vUv).rgb; vec2 q = (vec2(vUv.x, 1.0 - vUv.y) * vec2(${W}.0, ${H}.0) - vec2(${CLOCK[0]}.0, ${CLOCK[1]}.0)) / vec2(${CLOCK[2]}.0, ${CLOCK[3]}.0);
           if (uClock > 0.5 && q.x > 0.0 && q.y > 0.0 && q.x < 1.0 && q.y < 1.0) c = texture2D(clock, vec2(q.x, 1.0 - q.y)).rgb;
@@ -34,20 +34,21 @@ export class Board {
           float s = fract(vUv.x * 0.6 + vUv.y * 0.16 - uTime * 0.09); c += c * smoothstep(0.08, 0.0, abs(s - 0.5)) * 0.28; c *= 1.0 + uHit * 0.9;
           // Close enough, the lamps it is made of show.
           vec2 L = vUv * uSize, w = fwidth(L); float near = 1.0 - smoothstep(0.18, 0.5, max(w.x, w.y)); vec2 g = abs(fract(L) - 0.5); c *= mix(1.0, 1.25 * smoothstep(0.5, 0.3, max(g.x, g.y)), near);
-          c *= mix(0.9, 1.28, uNight); float over = max(max(c.r, c.g), c.b) - 1.0; c += max(over, 0.0) * 0.45;
+          c *= mix(0.9, 1.28, uNight) * uUp; float over = max(max(c.r, c.g), c.b) - 1.0; c += max(over, 0.0) * 0.45;
           gl_FragColor = vec4(c, 1.0);
           #include <colorspace_fragment>
         }` });
     this.haloMat = new THREE.ShaderMaterial({ uniforms: this.uni, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, side: THREE.DoubleSide,
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `uniform sampler2D map; uniform float uNight, uHit; varying vec2 vUv; void main() { vec2 o = max(max(-vUv, vUv - 1.0), 0.0) * vec2(3.0, 1.0); float d = length(o); vec3 c = textureLod(map, clamp(vUv, 0.08, 0.92), 6.0).rgb; gl_FragColor = vec4(c * (exp(-d * 3.4) * (1.0 - smoothstep(0.55, 0.95, d))) * (0.3 + 0.5 * uHit) * uNight, 1.0); }` });
+      fragmentShader: `uniform sampler2D map; uniform float uNight, uHit, uUp; varying vec2 vUv; void main() { vec2 o = max(max(-vUv, vUv - 1.0), 0.0) * vec2(3.0, 1.0); float d = length(o); vec3 c = textureLod(map, clamp(vUv, 0.08, 0.92), 6.0).rgb; gl_FragColor = vec4(c * (exp(-d * 3.4) * (1.0 - smoothstep(0.55, 0.95, d))) * (0.3 + 0.5 * uHit) * uNight * uUp, 1.0); }` });
     this.ends = new THREE.Group(); this.hung = new THREE.Group(); const K = new Cards(), G = new Cards();
     for (const E of [EDGES[2], EDGES[6]]) { const at = spot(E, E.len / 2, BOARD.d - 0.42, BOARD.y), ry = E.i === 2 ? -Math.PI / 2 : Math.PI / 2; K.card(at, BOARD.w, BOARD.h, ry); const out = spot(E, E.len / 2, BOARD.d - 0.8, BOARD.y); G.card(out, BOARD.w * 1.66, BOARD.h * 2.9, ry, [-0.33, -0.95, 1.33, 1.95]); }
     this.ends.add(new THREE.Mesh(K.geometry(), this.face), new THREE.Mesh(G.geometry(), this.haloMat)); this.ends.children[1].renderOrder = 5;
     const C = new Cards(); for (let i = 0; i < 4; i++) { const a = (i * Math.PI) / 2, w = i % 2 ? 17 : 25, d = i % 2 ? 13.05 : 9.15; C.card([50 + Math.sin(a) * d, 32, Math.cos(a) * d], w, 8.3, a, [0, 0, 1, 1], 0.12); }
     this.hung.add(new THREE.Mesh(C.geometry(), this.face)); this.key = ''; this.tick = ''; this.flash = null; this.crests = new Map();
   }
-  // The steel the boards sit in, drawn into the stands' own mesh material.
+  // The steel the boards sit in, drawn into the stands' own mesh; that of the hanging one (hung: what
+  // it is made of) goes with that board, which a lens over the roof does not see (Stadium.openRoof).
   frame(S, { dark: D, steel: T }, hung) {
     for (const E of [EDGES[2], EDGES[6]]) {
       const c = spot(E, E.len / 2, BOARD.d, BOARD.y), hw = BOARD.w / 2, hh = BOARD.h / 2;
@@ -56,9 +57,11 @@ export class Board {
       for (const s of [-1, 1]) for (let i = 0; i < 6; i++) S.box([c[0] - E.nx * (0.25 + i * 0.05), c[1] + hh - 1 - i * 1.25, s * (hw + 1.9)], [1.1, 1.12, 1.7], i % 2 ? '#10141a' : '#171c24');
       for (let i = 0; i < 12; i++) S.box([c[0] - E.nx * 0.5, c[1] + hh + 1.3, (i - 5.5) * 2.9], [0.4, 0.3, 0.9], '#ffffff', 0, 1.3);
     }
+    if (this.cage) { this.hung.remove(this.cage); this.cage.geometry.dispose(); this.cage = null; }
     if (hung) {
-      S.box([50, 32, 0], [24.6, 8.4, 16.8], D); S.box([50, 36.9, 0], [27.5, 0.7, 19.5], T); S.box([50, 27.2, 0], [25.6, 0.6, 17.6], T); S.box([50, 26.8, 0], [23, 0.2, 15], '#dfeaff', 0, 1.1);
-      for (const x of [-10, 10]) for (const z of [-6.5, 6.5]) S.bar([50 + x, 37, z], [50 + x * 1.9, 58, z * 1.9], 0.16, T);
+      const C = new Shape(); C.box([50, 32, 0], [24.6, 8.4, 16.8], D); C.box([50, 36.9, 0], [27.5, 0.7, 19.5], T); C.box([50, 27.2, 0], [25.6, 0.6, 17.6], T); C.box([50, 26.8, 0], [23, 0.2, 15], '#dfeaff', 0, 1.1);
+      for (const x of [-10, 10]) for (const z of [-6.5, 6.5]) C.bar([50 + x, 37, z], [50 + x * 1.9, 58, z * 1.9], 0.16, T);
+      this.cage = C.mesh(hung); this.hung.add(this.cage);
     }
   }
 
@@ -76,14 +79,23 @@ export class Board {
   set(g, now, info, sides = g?.teams) {
     if (!g?.teams) return;
     if (this.uni.map.value !== this.tex) { this.uni.map.value = this.tex; this.uni.uSize.value.set(W / 3, H / 3); }
-    const fl = this.flash && this.flash.until > now ? this.flash : null; this.uni.uClock.value = fl ? 0 : 1;
-    const q = g.final ? 'FINAL' : g.quarter <= 4 ? `Q${g.quarter}` : 'OT', won = g.score[0] === g.score[1] ? null : g.teams[g.score[0] > g.score[1] ? 0 : 1], down = g.final ? (won ? `${won.abbr} WIN` : 'TIE GAME') : info?.down ?? '';
-    const key = fl ? `F${fl.text}|${fl.color}|${fl.star?.id}` : `${sides.map((t) => t.abbr + t.color).join()}|${g.score}|${down}|${info?.has}|${info?.note ?? ''}|${info?.where ?? ''}|${g.quarter}|${!!g.final}`;
-    if (key !== this.key) { this.key = key; if (fl) this.big(fl); else this.score(g, down, info, sides); this.tex.needsUpdate = true; }
+    const fl = this.flash && this.flash.until > now ? this.flash : null, rest = !fl && !!info?.rest; this.uni.uClock.value = fl || rest ? 0 : 1; this.up = rest ? 0.45 : 1;
+    const Q = info?.quarter ?? g.quarter, q = g.final ? 'FINAL' : Q <= 4 ? `Q${Q}` : 'OT', won = g.score[0] === g.score[1] ? null : g.teams[g.score[0] > g.score[1] ? 0 : 1], down = g.final ? (won ? `${won.abbr} WIN` : 'TIE GAME') : info?.down ?? '';
+    const key = fl ? `F${fl.text}|${fl.color}|${fl.star?.id}` : rest ? `R${sides.map((t) => t.abbr + t.color).join()}` : `${sides.map((t) => t.abbr + t.color).join()}|${g.score}|${down}|${info?.has}|${info?.note ?? ''}|${info?.where ?? ''}|${Q}|${!!g.final}`;
+    if (key !== this.key) { this.key = key; if (fl) this.big(fl); else if (rest) this.rest(sides); else this.score(g, down, info, sides); this.tex.needsUpdate = true; }
     const c = info?.clock ?? g.clock ?? 0, tick = `${q} ${Math.floor(c / 60)}:${String(Math.floor(c % 60)).padStart(2, '0')}`;
-    if (tick !== this.tick && !fl) {
+    if (tick !== this.tick && !fl && !rest) {
       this.tick = tick; const x = this.clockCtx, [, , w, h] = CLOCK; x.fillStyle = '#04070c'; x.fillRect(0, 0, w, h); x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#ffcf3f'; x.font = FONT(800, 96); const s = g.final ? 'FINAL' : tick.split(' ')[1]; fitText(x, s, w - 16); x.fillText(s, w / 2, h / 2 + 5); this.clockTex.needsUpdate = true;
     }
+  }
+  // The brightness comes and goes softly; what is shown changes at once.
+  update(dt) { const u = this.uni.uUp; u.value += (this.up - u.value) * (1 - Math.exp(-dt * 5)); }
+  // From the line-up to the whistle the scorebug has the numbers, and the upper edge of the picture
+  // runs through the board: a score or a clock cut in half looked like a mistake, and lit up behind
+  // the uprights it drew the eye from the play. So it is only each side's crest on its color then.
+  rest([home, away]) {
+    const x = this.ctx, w = W / 2 - 18; x.fillStyle = '#04070c'; x.fillRect(0, 0, W, H);
+    for (const [x0, t] of [[12, away], [W / 2 + 6, home]]) { const kit = kitOf(t), c = this.crest(t.own ?? t), s = 262; x.fillStyle = panel(kit.color)[0]; x.fillRect(x0, 12, w, H - 24); x.fillStyle = kit.color2; x.fillRect(x0, H - 34, w, 22); if (c.ok) x.drawImage(c.img, x0 + (w - s) / 2, (H - 22 - s) / 2, s, s); }
   }
   score(g, down, info, sides = g.teams) {
     const x = this.ctx, [home, away] = sides; x.fillStyle = '#04070c'; x.fillRect(0, 0, W, H); x.textBaseline = 'middle';
@@ -93,7 +105,7 @@ export class Board {
       x.fillStyle = inkOn(kit.color2); x.font = FONT(800, 50); const n = String(t.name ?? t.abbr ?? '').toUpperCase(); fitText(x, n, w - 40); x.fillText(n, x0 + w / 2, H - 43);
       if (info?.has === (i ? 0 : 1)) { x.fillStyle = '#ffcf3f'; const px = i ? x0 - 22 : x0 + w + 22, s = i ? 1 : -1; x.beginPath(); x.moveTo(px + s * 10, 98); x.lineTo(px - s * 14, 126); x.lineTo(px + s * 10, 154); x.closePath(); x.fill(); }
     }
-    x.textAlign = 'center'; x.fillStyle = '#e8eef6'; x.font = FONT(700, 44); x.fillText(g.final ? '' : g.quarter <= 4 ? ['', '1ST', '2ND', '3RD', '4TH'][g.quarter] + ' QUARTER' : 'OVERTIME', W / 2, 38);
+    x.textAlign = 'center'; x.fillStyle = '#e8eef6'; x.font = FONT(700, 44); x.fillText(g.final ? '' : (info?.quarter ?? g.quarter) <= 4 ? ['', '1ST', '2ND', '3RD', '4TH'][info?.quarter ?? g.quarter] + ' QUARTER' : 'OVERTIME', W / 2, 38);
     x.fillStyle = '#ffffff'; x.font = FONT(800, 78); const loc = g.final ? '' : info?.where ?? ''; fitText(x, down, 306); x.fillText(down, W / 2, loc ? 220 : 248); x.font = FONT(700, 58); fitText(x, loc, 306); x.fillText(loc, W / 2, 290);
   }
   big({ text, color, kit, star }) {

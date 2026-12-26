@@ -6,7 +6,7 @@
 import { aiDefenseCall, aiOffenseCall, createGame, OFF_PLAYS, runLivePlay, runPlay, simPlay } from '../src/engine.js';
 import { createLivePlay, playSeconds, snap, step } from '../src/live.js';
 import * as LG from '../src/league.js';
-import { STADIUM_KEYS, CHANT_KEYS, CHANTS, cleanKit, defaultKit, kitOf, venueFor, venueOf, wordmarkOf } from '../src/kits.js';
+import { CHANGE, DARK, STADIUM_KEYS, CHANT_KEYS, CHANTS, cleanKit, defaultKit, kitOf, quickVenue, sidesOf, venueFor, venueOf, wordmarkOf } from '../src/kits.js';
 import { boothAfter, boothBefore, driveSegs, driveTime, plainSlots, playFacts, playerToWatch, posName, resultCard, starOfGame, statLine, stingerFor } from '../src/broadcast.js';
 import { afterLines, createBooth, liveLine, sameEntry } from '../src/commentary.js';
 
@@ -58,6 +58,26 @@ for (let s = 1; s <= 120; s++) {
   ok(dome.weather === 'clear' || dome.weather === open.weather, 'under the roof the weather is clear unless a Pokémon brings it');
 }
 ok(wet > 10, `open-air games still get weather (${wet} of 120)`);
+// Quick games are dealt their ground and their sky from the seed: all five grounds, mostly clear, a
+// sandstorm now and then (left to the drafted teams it was nine games in ten), and never a harsh sun
+// at night or weather under a roof. A stadium the player picked for the team stays.
+const dealt = { stadium: {}, weather: {} }, DEALS = 1000;
+for (let s = 1; s <= DEALS; s++) {
+  const { kit, weather } = quickVenue(team, s), v = venueFor({ ...team, kit }, { seed: s });
+  dealt.stadium[v.stadium] = (dealt.stadium[v.stadium] ?? 0) + 1; dealt.weather[weather] = (dealt.weather[weather] ?? 0) + 1;
+  ok(!(v.roof && weather !== 'clear') && !(weather === 'sun' && v.time === 'night'), `quick game ${s}: ${weather} at the ${v.stadium} ground, ${v.time}`);
+  ok(quickVenue(team, s).weather === weather, 'the same seed deals the same sky');
+}
+ok(STADIUM_KEYS.every((k) => dealt.stadium[k] > DEALS * 0.08), `quick games visit every ground (${JSON.stringify(dealt.stadium)})`);
+ok(dealt.weather.clear > DEALS * 0.55 && dealt.weather.sand < DEALS * 0.15 && ['rain', 'sun', 'hail', 'sand'].every((w) => dealt.weather[w] > DEALS * 0.01), `quick games get every weather, mostly clear (${JSON.stringify(dealt.weather)})`);
+ok(quickVenue({ ...team, kit: { stadium: 'dome' } }, 5).kit.stadium === 'dome', 'a quick team in its own kit plays in its own stadium');
+// Clubs whose colors run into each other do not meet in them: the visitors change, into dark on snow.
+const club = (abbr, color) => ({ name: `${abbr} Club`, abbr, color, roster: [] }), red = club('RED', '#c8102e'), orange = club('ORA', '#e0702a'), blue = club('BLU', '#2f6fd6');
+ok(sidesOf([red, orange])[1].color === CHANGE && sidesOf([red, orange], true)[1].color === DARK, 'red against orange: the visitors change, into dark on snow');
+ok(sidesOf([red, blue])[1].color === blue.color && sidesOf([red, orange])[0].color === red.color, 'red against blue stays as it is, and the home team never changes');
+// A starter who brings weather brings it now and then, and never under a roof.
+const brought = Array.from({ length: DEALS }, (_, s) => { const { kit, weather } = quickVenue(team, s + 1, ['hail']); return { roof: venueFor({ ...team, kit }, { seed: s + 1 }).roof, weather }; });
+ok(brought.every((b) => !b.roof || b.weather === 'clear') && brought.filter((b) => b.weather === 'hail').length > dealt.weather.hail + DEALS * 0.1, 'a starter who brings snow brings it to some quick games, not under a roof');
 const old = createGame({ home: LG.teamForGame(qa), away: LG.teamForGame(qb), seed: 3 });
 delete old.venue;
 ok(venueOf(old).stadium === kitOf(qa).stadium && old.venue, 'a game saved before kits gets its venue');
@@ -152,6 +172,22 @@ for (let i = 0; i < 160; i++) {
   if (own) { told.cards++; if (/^From \w/.test(own.text)) told.qb++; if (/Tackled by/.test(own.text)) told.by++; }
 }
 ok(told.cards > 80 && told.qb > 10 && told.by > 20 && told.int > 1, `plays from the field name the passer and the tackler (${JSON.stringify(told)})`);
+// A ball that comes loose, whoever falls on it: what the team gained is what its runners and its passer
+// have in their lines, however far the ball rolled before it was picked up.
+let kept = 0;
+for (let i = 0; i < 260; i++) {
+  const g = createGame({ home: LG.teamForGame(qa), away: LG.teamForGame(qb), seed: 4000 + i });
+  g.phase = 'play'; g.spot = 45; g.down = 1; g.toGo = 10; g.poss = i % 2;
+  const off = i % 2 ? 'inside_run' : 'slant', lp = createLivePlay(g, off, 'cover3', {});
+  snap(lp);
+  for (let s = 0; s < 60 * 20 && !lp.result; s++) { if (lp.tackle && lp.tackle.strip == null && !lp.fumble) lp.tackle.strip = lp.t + 0.05; step(lp, null); }
+  if (!lp.fumble || lp.result?.turnover) continue;
+  kept++;
+  const T = g.teams[g.poss], e = runLivePlay(g, off, 'cover3', lp.result, playSeconds(lp)), sum = (k) => Object.values(T.stats).reduce((a, s) => a + (s[k] ?? 0), 0);
+  const sack = lp.result.kind === 'sack' ? lp.result.ran : 0;
+  ok(T.team.rushYds === sum('ry') && T.team.passYds === sum('py') + sack, `a fumble they keep is booked alike for the team and its men (${e.text} / rushing ${T.team.rushYds} and ${sum('ry')}, passing ${T.team.passYds} and ${sum('py') + sack})`);
+}
+ok(kept > 20, `fumbles their own side falls on (${kept})`);
 // A two-point pass that is picked off: the card says so, and does not count the thief among the passers.
 let picked = 0;
 for (let s = 0; s < 400 && picked < 4; s++) {

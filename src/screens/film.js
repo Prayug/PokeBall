@@ -1,19 +1,20 @@
 // The film room: every live play of this game on a reel, played back from the recording
 // (see film.js) at any speed, from any of the cameras, a step at a time, forward or back. Plays
 // can be starred and moments marked in them; a play saves as a clip file that loads back here,
-// and records as a video of whatever the camera shows.
+// and records as a video of whatever the camera shows. What it is for is the picture: its controls
+// are one strip along the bottom edge, and the list of plays and the rarer tools wait to be asked for.
 import { DEF_PLAYS, OFF_PLAYS, clockText, downText } from '../engine.js';
 import { DT } from '../live.js';
 import { CAMERA_MODES } from '../camera3d.js';
 import { S } from '../state.js';
 import { download, esc } from '../ui.js';
 import { advance, clipFromJson, clipJson, makeTape, seekTape, tapeSeconds } from '../film.js';
-import { L3, stage, stopReplay } from './live3d.js';
+import { L3, fitStage, stage, stopReplay } from './live3d.js';
 import { render } from '../app.js';
 
 // The reel holds this game's plays (newest last); starred ones are kept when it is trimmed.
 const REEL_MAX = 80;
-export const FILM = { open: false, reel: [], cur: -1, tape: null, lp: null, i: 0, acc: 0, playing: false, speed: 0.5, cam: 'broadcast', starOnly: false, rec: null, el: null, n: 0 };
+export const FILM = { open: false, reel: [], cur: -1, tape: null, lp: null, i: 0, acc: 0, playing: false, speed: 0.5, cam: 'broadcast', starOnly: false, list: false, more: false, rec: null, el: null, n: 0 };
 const SPEEDS = [[0.25, '¼×'], [0.5, '½×'], [1, '1×']];
 
 // A finished live play joins the reel. g is the game before the play, entry the game's record
@@ -40,7 +41,7 @@ export function openFilm(k = FILM.reel.length - 1) {
   if (!stage || L3.lp || !FILM.reel.length) return;
   if (L3.replay) stopReplay();
   FILM.open = true;
-  S.menuOpen = S.soundOpen = false;
+  FILM.list = FILM.more = S.menuOpen = S.soundOpen = false;
   document.body.classList.add('pb-film');
   stage.setCameraMode(FILM.cam);
   ensurePanel();
@@ -115,41 +116,46 @@ function ensurePanel() {
     FILM.el.setAttribute('aria-label', 'Film room');
     FILM.el.addEventListener('click', onClick);
     FILM.el.addEventListener('input', (e) => { if (e.target.id === 'film-scrub') { FILM.playing = false; show(Number(e.target.value)); } });
-    FILM.el.addEventListener('change', onFile);
+    // (Let go of, the scrubber gives the focus back, so that it runs along with the play again.)
+    FILM.el.addEventListener('change', (e) => { if (e.target.id === 'film-scrub') e.target.blur(); else onFile(e); });
     wrap.appendChild(FILM.el);
   }
   FILM.el.hidden = false;
 }
 
+// The strip's signs: the play before, a step back, play and pause, a step on, the play after.
+const SIGN = { prev: '<path d="M3 3v10M13 3L6 8l7 5z" fill="currentColor"/>', back: '<path d="M10 3L5 8l5 5"/>', play: '<path d="M4 2.5v11L13 8z" fill="currentColor"/>', pause: '<path d="M5.5 3v10M10.5 3v10"/>',
+  fwd: '<path d="M6 3l5 5-5 5"/>', next: '<path d="M13 3v10M3 3l7 5-7 5z" fill="currentColor"/>' };
+const sign = (k) => `<svg viewBox="0 0 16 16" aria-hidden="true">${SIGN[k]}</svg>`;
+
 function draw() {
   if (!FILM.el) return;
-  const it = FILM.reel[FILM.cur];
-  const T = FILM.tape;
+  const it = FILM.reel[FILM.cur], T = FILM.tape, at = FILM.el.querySelector('.film-reel')?.scrollTop ?? 0;
   const canRec = typeof MediaRecorder !== 'undefined' && !!stage?.renderer?.domElement?.captureStream;
+  const b = (act, label, title, on = null, more = '') => `<button class="btn ${on ? 'on' : ''}" data-film="${act}" title="${title}" ${on == null ? '' : `aria-pressed="${on}"`} ${more}>${label}</button>`;
+  const go = (act, title) => b(act, sign(act), title, null, `aria-label="${title.replace(/ \(.*/, '')}"`);
+  const text = it ? `<p class="film-text"><b>${esc(`${it.label} · ${playName(it)}`)}</b> ${esc(it.entry?.text ?? it.meta?.text ?? '')}</p>` : '<p class="film-text"></p>';
+  // (A video is of the whole picture: all that stays up is the way to end it.)
+  FILM.el.innerHTML = FILM.rec ? `<div class="film-row">${text}<span class="film-acts">${b('video', 'Stop recording', 'End the video here')}</span></div>`
+    : `<div class="film-row">
+      <span class="film-go">${go('prev', 'Previous play ([)')}${go('back', 'Back a step (←)')}${b('play', sign(FILM.playing ? 'pause' : 'play'), 'Play or pause (Space)', null, 'id="film-play" aria-label="Play or pause"')}${go('fwd', 'Forward a step (→)')}${go('next', 'Next play (])')}</span>
+      <div class="film-scrub"><div class="film-track"><input type="range" id="film-scrub" min="0" max="${T?.n ?? 0}" value="${FILM.i}" aria-label="Scrub through the play">
+        <div class="film-marks">${(it?.marks ?? []).map((m) => `<button class="film-mark" style="left:${T?.n ? (100 * m) / T.n : 0}%" data-film="goto" data-i="${m}" title="Moment at ${tapeSeconds(m).toFixed(1)}s" aria-label="Go to the moment at ${tapeSeconds(m).toFixed(1)} seconds"></button>`).join('')}</div></div>
+        <output id="film-time">${timeText()}</output></div>
+      <span class="film-acts">${b('star', it?.star ? '★ Starred' : '☆ Star', 'Star this play (S)', !!it?.star)}${b('list', 'All plays', 'Every play of this game (L)', FILM.list)}${b('more', 'More', 'Mark, save, load, record', FILM.more)}${b('close', 'Close <kbd>Esc</kbd>', 'Back to the game')}</span></div>
+    <div class="film-row">
+      <span class="film-speeds">${SPEEDS.map(([v, l]) => b('speed', l, `${l} speed`, FILM.speed === v, `data-v="${v}"`)).join('')}</span>
+      <span class="film-cams">${CAMERA_MODES.map(([k, l]) => b('cam', l, `${l} camera (C)`, FILM.cam === k, `data-cam="${k}"`)).join('')}</span>
+      ${FILM.more ? `<span class="film-more">${b('mark', 'Mark moment', 'Mark this moment (K)')}${it?.marks?.length ? b('unmark', 'Clear marks', 'Remove the marks') : ''}${b('save', 'Save clip', 'Download this play as a clip file')}<label class="btn film-load">Load clip<input type="file" id="film-file" accept=".json,application/json" hidden></label>${b('video', 'Record video', canRec ? 'Record the play as a video' : "This browser can't record the field", null, canRec ? '' : 'disabled')}</span>` : ''}${text}</div>
+    ${FILM.list ? listHtml() : ''}`;
+  const ol = FILM.el.querySelector('.film-reel');
+  if (ol) ol.scrollTop = at;
+  fitStage();
+}
+function listHtml() {
   const items = FILM.reel.map((x, k) => [x, k]).filter(([x]) => !FILM.starOnly || x.star).reverse();
-  FILM.el.innerHTML = `<div class="film-head"><b>Film room</b><span class="film-what">${it ? esc(`${it.label} · ${playName(it)}`) : ''}</span>
-      <button class="btn tiny" data-film="close" aria-label="Close the film room">Close <kbd>Esc</kbd></button></div>
-    <p class="film-text">${it?.entry?.text ? esc(it.entry.text) : it?.meta?.text ? esc(it.meta.text) : ''}</p>
-    <div class="film-scrub"><div class="film-track"><input type="range" id="film-scrub" min="0" max="${T?.n ?? 0}" value="${FILM.i}" aria-label="Scrub through the play">
-      <div class="film-marks">${(it?.marks ?? []).map((m) => `<button class="film-mark" style="left:${T?.n ? (100 * m) / T.n : 0}%" data-film="goto" data-i="${m}" title="Moment at ${tapeSeconds(m).toFixed(1)}s" aria-label="Go to the moment at ${tapeSeconds(m).toFixed(1)} seconds"></button>`).join('')}</div></div>
-      <output id="film-time">${timeText()}</output></div>
-    <div class="film-ctl">
-      <span class="gm-row"><button class="btn tiny" data-film="prev" title="Previous play ([)">⏮</button><button class="btn tiny" data-film="back" title="Back a step (←)">◀︎</button>
-      <button class="btn tiny" data-film="play" id="film-play" title="Play or pause (Space)">${FILM.playing ? '❚❚' : '▶'}</button>
-      <button class="btn tiny" data-film="fwd" title="Forward a step (→)">▶︎</button><button class="btn tiny" data-film="next" title="Next play (])">⏭</button></span>
-      <span class="gm-row seg">${SPEEDS.map(([v, l]) => `<button class="btn tiny ${FILM.speed === v ? 'on' : ''}" data-film="speed" data-v="${v}" aria-pressed="${FILM.speed === v}">${l}</button>`).join('')}</span>
-      <span class="gm-row seg">${CAMERA_MODES.map(([k, l]) => `<button class="btn tiny ${FILM.cam === k ? 'on' : ''}" data-film="cam" data-cam="${k}" aria-pressed="${FILM.cam === k}">${l}</button>`).join('')}</span>
-    </div>
-    <div class="film-ctl">
-      <span class="gm-row"><button class="btn tiny ${it?.star ? 'on' : ''}" data-film="star" aria-pressed="${!!it?.star}" title="Star this play (S)">${it?.star ? '★ Starred' : '☆ Star'}</button>
-      <button class="btn tiny" data-film="mark" title="Mark this moment (K)">Mark moment</button>
-      ${it?.marks?.length ? `<button class="btn tiny" data-film="unmark" title="Remove the marks">Clear marks</button>` : ''}</span>
-      <span class="gm-row"><button class="btn tiny" data-film="save" title="Download this play as a clip file">Save clip</button>
-      <label class="btn tiny film-load">Load clip<input type="file" id="film-file" accept=".json,application/json" hidden></label>
-      <button class="btn tiny ${FILM.rec ? 'on rec' : ''}" data-film="video" ${canRec ? '' : 'disabled title="This browser can\'t record the field"'}>${FILM.rec ? '● Stop recording' : 'Record video'}</button></span>
-    </div>
-    <div class="film-reelhead"><b>This game</b><label class="check small"><input type="checkbox" data-film="staronly" ${FILM.starOnly ? 'checked' : ''}> Starred only</label></div>
-    <ol class="film-reel">${items.map(([x, k]) => `<li><button class="${k === FILM.cur ? 'on' : ''}" data-film="pick" data-k="${k}">${x.star ? '<span class="star">★</span>' : ''}<span class="lbl">${esc(x.label)}</span><span class="txt">${esc(x.entry?.text ?? x.meta?.text ?? playName(x))}</span></button></li>`).join('') || '<li class="muted small">No starred plays yet.</li>'}</ol>`;
+  return `<div class="film-list"><div class="film-reelhead"><b>This game</b><label class="check small"><input type="checkbox" data-film="staronly" ${FILM.starOnly ? 'checked' : ''}> Starred only</label></div>
+    <ol class="film-reel">${items.map(([x, k]) => `<li><button class="${k === FILM.cur ? 'on' : ''}" data-film="pick" data-k="${k}">${x.star ? '<span class="star">★</span>' : ''}<span class="lbl">${esc(x.label)}</span><span class="txt">${esc(x.entry?.text ?? x.meta?.text ?? playName(x))}</span></button></li>`).join('') || '<li class="muted small">No starred plays yet.</li>'}</ol></div>`;
 }
 // The moving parts only: the scrubber, the clock and the play button (cheap enough for every frame).
 function sync() {
@@ -159,8 +165,8 @@ function sync() {
   if (sc && Number(sc.value) !== FILM.i && document.activeElement !== sc) sc.value = FILM.i;
   const t = el.querySelector('#film-time'), txt = timeText();
   if (t && t.textContent !== txt) t.textContent = txt;
-  const b = el.querySelector('#film-play'), p = FILM.playing ? '❚❚' : '▶';
-  if (b && b.textContent !== p) b.textContent = p;
+  const b = el.querySelector('#film-play'), p = FILM.playing ? 'pause' : 'play';
+  if (b && b.dataset.sign !== p) { b.dataset.sign = p; b.innerHTML = sign(p); }
 }
 const timeText = () => `${tapeSeconds(FILM.i).toFixed(1)}s / ${tapeSeconds(FILM.tape?.n ?? 0).toFixed(1)}s`;
 
@@ -183,7 +189,10 @@ function act(a, el = null) {
       if (to != null) load(to);
       return;
     }
-    case 'pick': load(Number(el.dataset.k)); return;
+    // (On a phone the list lies over the picture: it has done its work.)
+    case 'pick': if (stage.el.clientWidth < 700) FILM.list = false; load(Number(el.dataset.k)); return;
+    case 'list': FILM.list = !FILM.list; break;
+    case 'more': FILM.more = !FILM.more; break;
     case 'goto': FILM.playing = false; show(Number(el.dataset.i)); return;
     case 'speed': FILM.speed = Number(el.dataset.v); break;
     case 'cam': FILM.cam = el.dataset.cam; stage.setCameraMode(FILM.cam); stage.snapCamera(); break;
@@ -207,7 +216,7 @@ function onClick(e) {
 
 // Keys while the film room is open (it takes them all, so nothing reaches the call sheet).
 export function filmKey(e) {
-  const k = { Escape: 'close', KeyJ: 'close', Space: 'play', KeyK: 'mark', KeyS: 'star', BracketLeft: 'prev', BracketRight: 'next' }[e.code]
+  const k = { Escape: 'close', KeyJ: 'close', Space: 'play', KeyK: 'mark', KeyS: 'star', KeyL: 'list', BracketLeft: 'prev', BracketRight: 'next' }[e.code]
     ?? (e.code === 'ArrowLeft' ? (e.shiftKey ? 'back10' : 'back') : e.code === 'ArrowRight' ? (e.shiftKey ? 'fwd10' : 'fwd') : null);
   if (e.code === 'KeyC') {
     const i = CAMERA_MODES.findIndex(([c]) => c === FILM.cam);
@@ -235,12 +244,14 @@ function onFile(e) {
   f.text().then((txt) => {
     let c;
     try { c = clipFromJson(txt); } catch (err) { flashFilm(`That file isn't a PokeBall clip (${err.message}).`); return; }
-    const item = { id: ++FILM.n, rec: c.rec, entry: null, meta: c.meta, star: true, marks: [...(c.meta.marks ?? [])], label: `Clip: ${c.meta.label ?? f.name}` };
+    // (The marks go into the page as they are, and a clip is a file anybody can write: only numbers.)
+    const item = { id: ++FILM.n, rec: c.rec, entry: null, meta: c.meta, star: true, marks: [...(c.meta.marks ?? [])].filter(Number.isFinite), label: `Clip: ${c.meta.label ?? f.name}` };
     FILM.reel.push(item);
     load(FILM.reel.length - 1);
   });
 }
 function flashFilm(text) {
+  FILM.more = false; draw();
   const p = FILM.el?.querySelector('.film-text');
   if (p) p.textContent = text;
 }

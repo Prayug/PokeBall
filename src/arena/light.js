@@ -12,7 +12,7 @@ export function lightUniforms() {
   return {
     uTime: { value: 0 }, uNight: { value: 0 }, uPulse: { value: 1 }, uEmit: { value: 1 }, uPool: { value: null },
     uStand: { value: new THREE.Vector4(0.6, 0.3, 0.2, 1) }, uTone: { value: new THREE.Color('#ffffff') },
-    uSweep: { value: 0 }, uLamp: { value: 0 }, uBeam: { value: 0 }, uShowCol: { value: new THREE.Color('#ffffff') }, uShow: { value: 0 },
+    uSweep: { value: 0 }, uLamp: { value: 0 }, uBeam: { value: 0 }, uHaze: { value: 1 }, uShowCol: { value: new THREE.Color('#ffffff') }, uShow: { value: 0 },
     uGrass: { value: null }, uSun: { value: new THREE.Vector4(0, 1, 0, 0) },
     uSnow: { value: 0 }, uHome: { value: new THREE.Color('#ffffff') }, uHome2: { value: new THREE.Color('#ffffff') }, uAway: { value: new THREE.Color('#ffffff') },
   };
@@ -77,6 +77,25 @@ export function arenaMaterial(U, { hide = false, ...o } = {}) {
   m.customProgramCacheKey = () => `arena${hide}`;
   return m;
 }
+// The players' own materials get two kinds of light no lamp can give them without lifting the grass
+// and the stands as well: what the lit field throws back at the sides and undersides that face away
+// from the lamps, and a thin bright edge where a body turns away from the lens. Without them dark
+// skins sank into the turf at night. One shader for every model and nothing more to draw; how much
+// there is of each belongs to the look of the ground (looks.js), set by the stadium being drawn.
+export const BODY = { uBounce: { value: new THREE.Color(0, 0, 0) }, uEdge: { value: new THREE.Color(0, 0, 0) } };
+const bodyShader = (sh) => {
+  Object.assign(sh.uniforms, BODY);
+  sh.fragmentShader = 'uniform vec3 uBounce, uEdge; uniform mat4 projectionMatrix;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    float high = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz)), turned = 1.0 - abs(dot(normal, normalize(vViewPosition)));
+    // Where a lamp reaches him it counts for little, or he would be as flat as he is bright. And it is
+    // for the small figures on the field: in a picture he fills by himself the shadows may stay.
+    float lit = min(1.0, dot(reflectedLight.directDiffuse, vec3(1.0)) / max(dot(diffuseColor.rgb, vec3(1.0)), 0.02)), small = smoothstep(0.23, 0.12, projectionMatrix[1][1] / vViewPosition.z);
+    reflectedLight.indirectDiffuse += diffuseColor.rgb * uBounce * (0.5 - 0.5 * high) * (1.0 - 0.8 * lit) * mix(0.08, 1.0, small);
+    totalEmissiveRadiance += (diffuseColor.rgb * 0.6 + 0.25) * uEdge * smoothstep(0.55, 0.95, turned) * smoothstep(-0.35, 0.55, high) * mix(0.25, 1.0, small);`);
+};
+const bodyKey = () => 'body';
+export function lightBody(m) { m.onBeforeCompile = bodyShader; m.customProgramCacheKey = bodyKey; }
+
 // A camera up in the seats looks out from under the roof on its own side, not through it, and one
 // circling high outside does not have the nearest mast across its picture.
 export const NEAR_SIDE = /* glsl */`
@@ -116,7 +135,10 @@ export class Sky {
             vec2 q = d.xz / (y + 0.16) * 0.085 + vec2(uTime * 0.0006, 0.0);
             float n = texture2D(uNoise, q).b * 0.55 + texture2D(uNoise, q * 2.3 + 0.4).b * 0.28 + texture2D(uNoise, q * 5.1).g * 0.17;
             float k = smoothstep(0.72 - cloudAmt * 0.42, 0.9 - cloudAmt * 0.28, n) * smoothstep(0.0, 0.14, y);
-            c = mix(c, cloud * (0.72 + 0.55 * n) + glow * pow(g, 3.0) * 0.5, k * 0.85 * clear);
+            // A cloud has a side in the light and one in its own shade: where it is thicker toward the
+            // sun than here, little of it gets through, and the cloud takes the color of the sky.
+            vec2 on = normalize(glowDir.xz + 0.0001) * 0.016; float thick = texture2D(uNoise, q + on).b * 0.55 + texture2D(uNoise, q * 2.3 + 0.4 + on * 2.3).b * 0.28 + texture2D(uNoise, q * 5.1 + on * 2.0).g * 0.17, lit = smoothstep(-0.07, 0.09, n - thick);
+            c = mix(c, mix(mix(c, cloud, 0.45) * 0.94, cloud * (0.80 + 0.42 * n), lit) + glow * pow(g, 3.0) * 0.5, k * 0.9 * clear);
           }
           gl_FragColor = vec4(c, 1.0);
           #include <colorspace_fragment>
@@ -131,7 +153,7 @@ export class Sky {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('k', new THREE.BufferAttribute(k, 2));
     this.starUni = { uTime: U.uTime, amt: { value: 0 }, px: { value: 1 } };
     this.stars = new THREE.Points(g, new THREE.ShaderMaterial({ uniforms: this.starUni, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: 'attribute vec2 k; uniform float uTime, amt, px; varying float vA; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = (1.5 + k.x * 3.4) * px; vA = amt * (0.35 + 0.65 * k.x + 0.25 * k.y) * (0.82 + 0.18 * sin(uTime * (0.7 + k.y * 2.0) + k.y * 60.0)) * smoothstep(0.02, 0.22, normalize(position - vec3(50.0, 0.0, 0.0)).y); }',
+      vertexShader: 'attribute vec2 k; uniform float uTime, amt, px; varying float vA; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = (1.5 + k.x * 3.4) * px; vA = amt * (0.35 + 0.65 * k.x + 0.25 * k.y) * (0.82 + 0.18 * sin(uTime * (0.7 + k.y * 2.0) + k.y * 60.0)) * smoothstep(0.02, 0.07, normalize(position - vec3(50.0, 0.0, 0.0)).y); }',
       fragmentShader: 'varying float vA; void main(){ vec2 d = gl_PointCoord - 0.5; float r = 1.0 - smoothstep(0.1, 0.5, length(d)); gl_FragColor = vec4(vec3(0.86, 0.92, 1.0) * vA * r, 1.0); }' }));
     this.stars.renderOrder = -9; this.stars.frustumCulled = false;
     root.add(this.mesh, this.stars);
@@ -198,7 +220,7 @@ export class Lamps {
     g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
     g.setAttribute('a', new THREE.InstancedBufferAttribute(A, 4)); g.setAttribute('b', new THREE.InstancedBufferAttribute(B, 4)); g.setAttribute('n', new THREE.InstancedBufferAttribute(N, 3)); g.instanceCount = n;
     this.air = new THREE.Mesh(g, new THREE.ShaderMaterial({
-      uniforms: { uTime: U.uTime, uLamp: U.uLamp, uPulse: U.uPulse, uBeam: U.uBeam, uSweep: U.uSweep, uShow: U.uShow, uShowCol: U.uShowCol, uNoise: U.uGrass, tint: { value: new THREE.Color('#bcd3ff') } },
+      uniforms: { uTime: U.uTime, uLamp: U.uLamp, uPulse: U.uPulse, uBeam: U.uBeam, uHaze: U.uHaze, uSweep: U.uSweep, uShow: U.uShow, uShowCol: U.uShowCol, uNoise: U.uGrass, tint: { value: new THREE.Color('#bcd3ff') } },
       transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, side: THREE.DoubleSide,
       vertexShader: /* glsl */`
         attribute vec4 a, b; attribute vec3 n; uniform float uTime, uLamp, uPulse, uBeam, uSweep; varying vec2 vC; varying float vK, vA, vT, vS;
@@ -227,12 +249,14 @@ export class Lamps {
           if (a.w < 0.0 || (a.w < 0.5 ? vA < 0.002 : uLamp * uBeam < 0.002)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: /* glsl */`
-        uniform vec3 tint, uShowCol; uniform float uTime, uShow; uniform sampler2D uNoise; varying vec2 vC; varying float vK, vA, vT, vS;
+        uniform vec3 tint, uShowCol; uniform float uTime, uShow, uHaze; uniform sampler2D uNoise; varying vec2 vC; varying float vK, vA, vT, vS;
         void main() {
           vec3 c = mix(tint, uShowCol, uShow * 0.6); float k;
           if (vK < 0.5) {
+            // In clear air the light stays close round the lamps. Twenty wide halos laid over one
+            // another were a pale veil over the whole night sky; only rain, snow and dust spread it.
             float r = length(vC), fade = 1.0 - smoothstep(0.62, 1.0, r);
-            k = (exp(-r * r * 60.0) * 0.8 + 0.34 * exp(-r * 7.0) + 0.15 * exp(-r * 2.6)) * fade + exp(-abs(vC.y) * 80.0) * exp(-abs(vC.x) * 4.0) * 0.3 * (1.0 - smoothstep(0.7, 1.0, abs(vC.x)));
+            k = (exp(-r * r * 60.0) * 0.8 + mix(0.22 * exp(-r * 9.0) + 0.035 * exp(-r * 2.6), 0.34 * exp(-r * 7.0) + 0.15 * exp(-r * 2.6), uHaze)) * fade + exp(-abs(vC.y) * 80.0) * exp(-abs(vC.x) * 4.0) * 0.3 * (1.0 - smoothstep(0.7, 1.0, abs(vC.x)));
             c = mix(c, vec3(1.0), exp(-r * r * 30.0));
           } else {
             float across = 1.0 - vC.x * vC.x; float dust = 0.72 + 0.56 * texture2D(uNoise, vec2(vC.x * 0.10 + vS, vT * 0.32 - uTime * 0.012)).b;

@@ -247,19 +247,19 @@ const WORDS = [[/rock|stone|boulder|titan|golem|granite/, 'boulder'], [/shadow|n
   [/seer|psychic|mind|eye|oracle/, 'seer'], [/gear|steel|iron|machine|metal|robot/, 'gear'], [/frost|ice|snow|blizzard|freeze|glacier/, 'frost'],
   [/dragon|wyvern|drake|wyrm/, 'wyvern'], [/swarm|bee|bug|hive|sting/, 'swarm'], [/light|beacon|harbor|harbour/, 'lighthouse']];
 
-// Which crest a team wears: its kit's pick, its own, one its name suggests, or the monogram.
+// Which crest a team wears: its kit's pick, its own, one its name suggests, or the monogram. A
+// franchise is known by its name (by its letters only where no name is given): a team renamed but
+// still PAL had one crest on the league's pages and another on the field.
 export function crestOf(team = {}) {
   const pick = kitOf(team).logo;
   if (pick && (CRESTS[pick] || pick === 'monogram')) return pick;
-  const own = IDENTITY[BY_NAME[String(team.name ?? '').toLowerCase().trim()]]?.crest
-    ?? (!team.user ? IDENTITY[team.abbr]?.crest : null);
+  const own = identityOf(team)?.crest;
   if (own) return own;
   const n = String(team.name ?? '').toLowerCase();
   return WORDS.find(([re]) => re.test(n))?.[1] ?? 'monogram';
 }
 export function identityOf(team = {}) {
-  const key = BY_NAME[String(team.name ?? '').toLowerCase().trim()] ?? (!team.user ? team.abbr : null);
-  return IDENTITY[key] ?? null;
+  return IDENTITY[team.name ? BY_NAME[String(team.name).toLowerCase().trim()] : team.abbr] ?? null;
 }
 export function crestName(k) { return k === 'monogram' ? 'Monogram shield' : CRESTS[k]?.name ?? 'Crest'; }
 

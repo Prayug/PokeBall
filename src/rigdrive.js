@@ -9,9 +9,10 @@
 //   6. poseLimbs    the football pose (crouch, lean, block, carry, throw, reach), lying down and
 //                   getting up, and the moods after the whistle
 //   7. groundFeet   the body set on its lowest foot, and nothing left under the turf
+//   8. layLegs      on his belly, four paws laid out on the turf
 // fig.diag keeps what was decided this frame, for the animation lab.
 import * as THREE from 'three';
-import { playClip, resetLimbs, keepClip, stillLegs, driveLimbs, poseLimbs, hangArms, foldWings, groundFeet, pinShift } from './model3d.js';
+import { playClip, resetLimbs, keepClip, stillLegs, driveLimbs, poseLimbs, hangArms, foldWings, groundFeet, layLegs, pinShift } from './model3d.js';
 import { updateBlink } from './blink.js';
 import { PLAYERS } from './ratings.js';
 import { flies } from './figure3d.js';
@@ -22,10 +23,11 @@ const ease = (k, dt, rate) => 1 - Math.exp(-dt * rate);
 
 export function driveModel(f, anim, s, dt) {
   let role = 'idle', speed = 1;
+  f.clock = (f.clock ?? 0) + dt;
   // (Lying on the turf is a pose of the whole body, Animator.lie: a clip of the Pokémon lying down
   // would lay it down twice. A celebration may be the model's own, where it has one.)
   const joy = Math.max(anim.em.joy?.w ?? 0, anim.em.cheer?.w ?? 0);
-  if (s.fall > 0.3) { role = f.rig ? 'idle' : 'down'; speed = 0.5; }
+  if (s.fall > 0.3) { role = f.rig ? 'still' : 'down'; speed = 0.5; }
   else if (joy > 0.5 && !anim.moving) role = 'glad';
   else if (s.stun > 0.3) role = 'damage';
   // Blocking, throwing, diving and trucking are posed on the skeleton (poseLimbs); a rig-less
@@ -42,7 +44,7 @@ export function driveModel(f, anim, s, dt) {
     speed = pace[role] ? clampN((s.speed * Math.max(0.6, Math.abs(anim.ahead))) / pace[role], 0.45, 2.8) * (anim.ahead < -0.3 ? -1 : 1)
       : clampN(s.speed / (role === 'run' ? 6 : 3) * (2 / Math.max(0.8, s.height)) * (1 + 0.15 * anim.sprK), 0.6, 2.4);
   }
-  const played = playClip(f, role, 0.18, speed);
+  const got = playClip(f, role, 0.18, speed), played = got === 'still' ? 'idle' : got;
   resetLimbs(f);
   f.mixer.update(dt); keepClip(f);
   if (anim.hold > 0.01 && (played === 'run' || played === 'walk')) stillLegs(f, anim.hold);
@@ -68,13 +70,16 @@ export function driveModel(f, anim, s, dt) {
   // not on the turf or with his head hanging).
   const lk = s.look == null || Math.abs(s.look) > 2.4 || anim.tilt > 0.3 ? 0 : clampN(s.look, -1.1, 1.1) * (1 - 0.8 * anim.q.droop);
   f.look = (f.look ?? 0) + (lk - (f.look ?? 0)) * ease(0, dt, 5);
+  // (And looks about him, standing there: Animator.glance.)
+  const look = clampN(f.look + (anim.glance ?? 0) * (1 - Math.min(1, Math.abs(f.look))), -1.15, 1.15);
   // Standing about: breathing, glances, shrugs and stretches, a wag or a ruffle of the wings.
   const calmWant = anim.moving || s.engaged || s.fall > 0.3 ? 0 : s.mood ? 0.4 : s.mode === 'pre' && s.stance ? 0.35 : 1;
   f.calm = (f.calm ?? calmWant) + (calmWant - (f.calm ?? calmWant)) * ease(0, dt, 4);
-  driveLimbs(f, { gallop: anim.style === 'quad' ? anim.sprK : 0, dt, own, phase: anim.gait, duty: anim.duty, reach: anim.reach * up, give: anim.give, ahead: anim.ahead, aside: anim.aside, run: f.runK, t: anim.t, flap: anim.hoverW, weight: f.limbW, look: f.look, calm: f.calm, seed: anim.seed ?? 0 });
+  driveLimbs(f, { gallop: anim.style === 'quad' ? anim.sprK : 0, dt, own, phase: anim.gait, duty: anim.duty, reach: anim.reach * up, give: anim.give, ahead: anim.ahead, aside: anim.aside, run: f.runK, t: anim.t, flap: anim.hoverW, weight: f.limbW, carry: anim.q.carry, round: anim.round, look, calm: f.calm, seed: anim.seed ?? 0 });
   poseLimbs(f, anim.q);
   f.rear = anim.rear ?? 0; f.aloft = anim.aloft ?? 0; f.lie = anim.lieW ?? 0;
-  groundFeet(f, anim.air ?? 0, anim.groundW ?? 0, anim.lieW ?? 0);
+  groundFeet(f, anim.air ?? 0, anim.groundW ?? 0, anim.lieW ?? 0, s.rise ?? 0);
+  layLegs(f, anim.belly ?? 0);
   updateBlink(f, dt, !(s.fall > 0.5 && !(s.rise > 0.2) || s.stun > 0.3));
   f.diag = { role, played, speed, hangW: f.hangW, foldW: f.foldW, limbW: f.limbW, runK: f.runK, calm: f.calm };
 }
@@ -84,19 +89,33 @@ export function driveModel(f, anim, s, dt) {
 // out at the edge of the body. A body with no hand for it has it against its flank, where it is seen from behind,
 // and down on the turf with him when he lies on it: between his paws, or by the side he came down on. (Left at his
 // flank it was up on top of him, whenever he fell to the other side.)
+// (Whether it is in his hand at all does not change with every stride: a hand that has swung out of reach
+// of it on the run, down at the turf like Tangrowth's, has it back when he stands. It went from his fist to
+// his flank and back again twice a second.)
 const _h = new THREE.Vector3(), _s = new THREE.Vector3();
+// His body where he stands now, not where the last picture had it: from the scene down to him, and
+// then his parts the way a picture does it. (The skin keeps a matrix of its own that nothing else
+// brings up to date, and a ball held against it was a frame behind him.)
+export function bodyNow(f) { f.pivot.updateWorldMatrix(true, false); f.pivot.updateMatrixWorld(true); }
 export function carryPoint(f, out) {
   const T = f.template, K = T.flank, R = f.rig, hand = R?.quad ? null : R?.hands?.R ?? null;
-  f.pivot.updateMatrixWorld(true);
+  // (Time by his own clock, that asking twice in one frame changes nothing. soft: how far something that
+  // follows comes along, at any number of frames a second; all the way for one who has just been given it.)
+  const G = f.grip ??= { t: -9, at: 0, by: 0, lost: false, x: 0, z: 0 }, now = f.clock ?? 0, gap = now - G.t, fresh = gap > 0.25 || gap < 0, soft = (rate) => (fresh ? 1 : 1 - Math.exp(-gap * rate));
+  G.t = now;
+  bodyNow(f);
   let at = 0;
   if (hand) {
     f.pivot.worldToLocal(hand.getWorldPosition(_h));
     // (A hand bone that sits somewhere odd is no place for a ball: then it is at his flank, and it
     // goes over by and by as the hand comes into reach, not from one frame to the next.)
     const y = _h.y / T.height;
-    at = clampN((y - 0.15) / 0.12, 0, 1) * clampN((1.75 - y) / 0.12, 0, 1) * clampN((Math.max(T.width, T.depth) * 0.9 + 0.4 - Math.hypot(_h.x, _h.z)) / 0.25, 0, 1);
+    const near = clampN((y - 0.15) / 0.12, 0, 1) * clampN((1.75 - y) / 0.12, 0, 1) * clampN((Math.max(T.width, T.depth) * 0.9 + 0.4 - Math.hypot(_h.x, _h.z)) / 0.25, 0, 1);
+    G.lost = near < 0.6 || (G.lost && !fresh && ((f.runK ?? 0) > 0.25 || near < 0.95));
+    at = G.at += ((G.lost ? 0 : 1) - G.at) * soft(9);
     const by = clampN((0.92 - y) / 0.14, 0, 1) * clampN((K.front + 0.25 - _h.z) / 0.3, 0, 1);
-    _h.x += (Math.min(_h.x, Math.max(-K.x - 0.06, _h.x - 0.4)) - _h.x) * by;
+    G.by += (by - G.by) * soft(by > G.by ? 14 : 4);
+    _h.x += (Math.min(_h.x, Math.max(-K.x - 0.06, _h.x - 0.4)) - _h.x) * G.by;
     // (Held up, it lies on the hand: above the wrist, and clear of his head.)
     _h.y += 0.24 * (f.aloft ?? 0); _h.x -= 0.16 * (f.aloft ?? 0);
   }
@@ -107,7 +126,6 @@ export function carryPoint(f, out) {
   out.applyMatrix4(f.pivot.matrixWorld);
   out.y += (0.15 - out.y) * lie;
   // (And in against him, where the body lies farther off than the side it was held at.)
-  const p = f.pull ??= { x: 0, z: 0 };
   let b = Infinity, bx = 0, bz = 0;
   if (lie > 0.05) {
     const e = f.pivot.matrixWorld.elements;
@@ -118,8 +136,8 @@ export function carryPoint(f, out) {
     }
   }
   const k = b > 0.3 && b < 9 ? (1 - 0.24 / b) * lie : 0;
-  p.x += (bx * k - p.x) * 0.2; p.z += (bz * k - p.z) * 0.2;
-  out.x += p.x; out.z += p.z;
+  G.x += (bx * k - G.x) * soft(13); G.z += (bz * k - G.z) * soft(13);
+  out.x += G.x; out.z += G.z;
   return out;
 }
 

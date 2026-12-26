@@ -10,7 +10,7 @@
 // Exits non-zero on any failure.
 // Usage: node test/league.mjs [seasons, default 2] [seed, default 11]
 import * as LG from '../src/league.js';
-import { PLAYERS, RETIRED, SLOT, SLOT_KEYS, applyGrowth } from '../src/ratings.js';
+import { PLAYERS, RETIRED, SLOT, SLOT_KEYS, applyGrowth, autoDepthChart, bestLineup, lineupValue } from '../src/ratings.js';
 import { MODEL_INDEX } from '../src/models3d.js';
 import { createGame as newGame } from '../src/engine.js';
 import { createGame, fgRange, simUntil } from '../src/engine.js';
@@ -89,6 +89,9 @@ function checkDraft(L, rosterSize) {
   checkSchedule(L, s);
   const grades = LG.draftGrades(L);
   check(grades.length === n && grades.every((g) => Object.values(g).every((u) => /^[A-DF][+]?$/.test(u.grade))), `${s}: every unit gets a letter grade`);
+  // (Both come from the exact rating. Places counted from the rounded one put a B above a B+.)
+  const LETTERS = ['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'F'];
+  check(Object.keys(grades[0]).every((k) => grades.every((a) => grades.every((b) => a[k].rank >= b[k].rank || LETTERS.indexOf(a[k].grade) <= LETTERS.indexOf(b[k].grade)))), `${s}: a better place never comes with a worse letter`);
 }
 
 // Every team plays once a week; every pair meets once, division rivals twice with home and away
@@ -255,9 +258,21 @@ function checkPlayoffs(L) {
   check(b.final.home != null && b.semis.length === 2, `${s}: two semifinals and a final`);
   check(b.final.winner === L.champion && b.champion === L.champion, `${s}: the final's winner is champion`);
   check(L.results.filter((r) => r.playoff).every((r) => r.winner != null), `${s}: no playoff game ends tied`);
+  // The box score's list: every line says the score it made (the try after a touchdown included), and
+  // the last one is the final score.
+  const line = (r, i) => `${L.teams[r.home].abbr} ${i[0]}, ${L.teams[r.away].abbr} ${i[1]}.`;
+  const lost = L.results.filter((r) => r.box.scoring.some((e) => !/ \d+, \S+ \d+\.$/.test(e.text)) || (r.box.scoring.length && !r.box.scoring.at(-1).text.endsWith(line(r, r.score))));
+  check(!lost.length, `${s}: the scoring plays of ${lost.length} of ${L.results.length} games lose a point or the score: ${lost[0]?.box.scoring.at(-1).text}`);
   const aw = LG.awards(L);
   check(['mvp', 'opoy', 'dpoy'].every((k) => aw.some((a) => a.key === k && PLAYERS[a.id])), `${s}: MVP, OPOY and DPOY named`);
-  if (L.season > 1) check(aw.some((a) => a.key === 'roy' && L.rookies.includes(a.id)), `${s}: rookie of the year is a rookie`);
+  // (Most of who comes in by the yearly draft has played here before.)
+  // (No award when none of them did anything that is counted, see statLine.)
+  const news = L.season > 1 ? Object.entries(L.seasonStats).filter(([id, x]) => !L.careers[id] && LG.impact(x) > 0) : [], roy = aw.find((a) => a.key === 'roy');
+  if (L.season > 1) check(news.length ? roy && !L.careers[roy.id] && LG.impact(L.seasonStats[roy.id]) > 0 : !roy, `${s}: rookie of the year is in his first season in the league, and did something`);
+  check(!aw.some((a) => /^0 pass yds/.test(a.line) || a.line === '0 tackles'), `${s}: an award's line begins with what he did (${aw.map((a) => a.line).join(' / ')})`);
+  // (The one pass a runner threw is not what he did all year; a passer's are.)
+  const back = LG.statLine({ g: 7, pa: 1, py: 0, ra: 260, ry: 1698, rtd: 12 }), qb = LG.statLine({ g: 7, pa: 240, pc: 150, py: 1900, ptd: 14, pint: 6 });
+  check(/^1698 rush yds/.test(back) && /^1900 pass yds/.test(qb), `${s}: a runner's line is his running and a passer's his passing (${back} / ${qb})`);
 }
 
 function checkOffseason(L, before) {
@@ -265,6 +280,7 @@ function checkOffseason(L, before) {
   check(L.phase === 'offseason', `${s}: offseason opens`);
   const h = L.history[L.history.length - 1];
   check(h.season === L.season && h.champion === L.champion && h.records.length === L.teams.length, `${s}: season archived`);
+  check(h.awards.length > 2 && same(LG.awards(L), h.awards), `${s}: the awards stay as they were given`);
   for (const [id, g] of Object.entries(L.growth)) {
     const used = Object.values(g).reduce((a, b) => a + b, 0);
     check(used <= LG.GROWTH_CAP, `${s}: ${PLAYERS[id].name} grew ${used} points, cap ${LG.GROWTH_CAP}`);
@@ -276,6 +292,7 @@ function checkOffseason(L, before) {
   for (const t of L.teams) {
     const cuts = L.offseason.cuts[t.id];
     check(cuts.length === LG.CUTS && cuts.every((id) => t.roster.includes(id)), `${s}: ${t.abbr} has ${LG.CUTS} suggested cuts from its roster`);
+    check(!cuts.includes(t.lineup.K) && !cuts.includes(t.lineup.P), `${s}: ${t.abbr} keeps its kicker and its punter`);
   }
 }
 
@@ -303,6 +320,9 @@ function runFreeAgency(L, rosterSize) {
   const won = mine?.team === me.id;
   check(mine != null && (won || mine.amount >= amount), `${s}: your bid is resolved, highest bid wins`);
   if (won) check(me.roster.includes(target.id) && L.contracts[target.id] === amount, `${s}: you signed ${PLAYERS[target.id].name} for $${amount}M`);
+  // The page lists him under "Would start for you", with a position: that is where he plays now.
+  const job = (k) => String(k).replace(/\d$/, ''), at = SLOT_KEYS.find((k) => me.lineup[k] === target.id);
+  if (won && target.gain >= 1) check(job(at) === job(target.slot), `${s}: ${PLAYERS[target.id].name} starts where the page said (${target.slot}, he is ${at ?? 'on the bench'})`);
   check(L.fa.last?.user?.won === won, `${s}: the round reports your result`);
   check(signed.every((x) => x.bidders.every((b) => b.amount <= x.amount)), `${s}: every signing went to the top bid`);
   check(new Set(signed.map((x) => x.team)).size === signed.length, `${s}: one signing per team per round`);
@@ -443,10 +463,8 @@ function runDynasty(seed, seasons, { exportAt = null, numTeams = 8 } = {}) {
     check(mine.every((id) => !me.roster.includes(id)), `season ${L.season} cuts: your hand-picked cuts are gone`);
     check(L.teams.every((t) => t.roster.length === rosterSize - LG.CUTS), `season ${L.season} cuts: every team is down ${LG.CUTS}`);
     runFreeAgency(L, rosterSize);
-    const picks = L.picks.length;
     checkRookieDraft(L, rosterSize, last, traded);
     draftAll(L);
-    check(L.rookies.length === picks, `season ${L.season}: ${L.rookies.length} rookies drafted`);
   }
 }
 
@@ -471,10 +489,29 @@ check(firstSeason(L) === again.champion, 'dynasty: the same seed crowns the same
   check(M.champion === ref.champion, 'save: and the same champion');
   // A version 1 save comes up to the current shape.
   const v1 = JSON.parse(exported).league;
-  for (const k of ['season', 'history', 'growth', 'condition', 'rookies', 'trade', 'offseason']) delete v1[k];
+  for (const k of ['season', 'history', 'growth', 'condition', 'trade', 'offseason']) delete v1[k];
   delete v1.version;
   LG.migrateLeague(v1);
-  check(v1.version === 2 && v1.season === 1 && Array.isArray(v1.history) && v1.growth && v1.condition && Array.isArray(v1.rookies), 'save: a version 1 save migrates');
+  check(v1.version === 2 && v1.season === 1 && Array.isArray(v1.history) && v1.growth && v1.condition, 'save: a version 1 save migrates');
+}
+
+// ---------- quick games ----------
+// Every seed has a lot of its own to draft from: the same seed gives the same two teams, both of
+// them whole, and nobody starts in nearly every game (thirty species used to start in all of them).
+{
+  const games = 30, starts = new Map();
+  for (let s = 700; s < 700 + games; s++) {
+    const Q = LG.quickRosters(s);
+    check(JSON.stringify(Q.teams) === JSON.stringify(LG.quickRosters(s).teams), `quick game ${s}: the same seed gives other teams`);
+    for (const t of Q.teams) {
+      const ids = SLOT_KEYS.map((k) => t.lineup[k]);
+      check(ids.every((id) => id != null && !PLAYERS[id].legendary) && new Set(ids).size === ids.length, `quick game ${s}: ${t.abbr} is not a whole team`);
+      for (const id of ids) starts.set(id, (starts.get(id) ?? 0) + 1);
+    }
+  }
+  const [who, n] = [...starts].sort((a, b) => b[1] - a[1])[0];
+  check(n <= games * 0.75 && starts.size >= 140, `quick games: only ${starts.size} species start, ${PLAYERS[who].name} in ${n} of ${games} games`);
+  console.log(`ok   quick games: ${starts.size} species start in ${games} games, nobody in more than ${n} of them`);
 }
 
 // ---------- bigger leagues ----------
@@ -490,7 +527,11 @@ check(firstSeason(L) === again.champion, 'dynasty: the same seed crowns the same
   check(huge.divisions.length === 4 && huge.schedule.length === 18 && GEO.playoffField(huge) === 8, 'big leagues: 16 teams, four divisions, 18 weeks, eight in the playoffs');
   check(['Quarterfinals', 'Semifinals', 'Championship'].every((n, i) => GEO.roundLabel(huge, i, true) === n), 'big leagues: the 16-team rounds are named');
   check(['Wild card round', 'Semifinals', 'Championship'].every((n, i) => GEO.roundLabel(big, i, true) === n), 'big leagues: the 12-team rounds are named');
-  check(LG.createLeague({ seed: 3, numTeams: 16, rounds: 28, legendaries: true }).settings.rounds === 28, 'big leagues: with legendaries, 16 teams can draft 28 rounds');
+  const most = LG.createLeague({ seed: 3, numTeams: 16, rounds: 28, legendaries: true, userPick: 5 });
+  check(most.settings.rounds === 28, 'big leagues: with legendaries, 16 teams can draft 28 rounds');
+  // (Its code was made as if the draft were the 24 rounds of a league without legendaries: a crash.)
+  draftAll(most);
+  check(same(leagueFromShare(decodeLeague(encodeLeague(most))).teams.map((t) => t.lineup), most.teams.map((t) => t.lineup)), 'big leagues: and that draft shares and rebuilds');
   // An 8-team league is the league it always was: same franchises for the same seed.
   const eight = LG.createLeague({ seed: 41 });
   check(eight.divisions === null && eight.teams.every((t) => LG.AI_TEAMS.slice(0, 9).some((a) => a.abbr === t.abbr) || t.user), 'big leagues: 8 teams have no divisions and the classic franchises');
@@ -696,6 +737,58 @@ check(firstSeason(L) === again.champion, 'dynasty: the same seed crowns the same
   check(fgRange(ids[ids.length - 1]) >= fgRange(ids[0]), 'kicking: the best leg out-ranges the worst');
 }
 
+// The game's advice counts on your best lineup exactly. No lineup found by a wide search (swaps
+// from many random starts) beats it, it never undoes a better one of yours, and it moves nobody
+// for nothing. A swap you are offered makes that lineup better, and the card's spots say why.
+function searched(ids, tries, r) {
+  let top = 0;
+  for (let n = 0; n < tries; n++) {
+    const a = ids.map((id) => [r(), id]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+    const at = (i, id) => (i < SLOT_KEYS.length ? SLOT[SLOT_KEYS[i]].value * PLAYERS[id].ovr[SLOT_KEYS[i]] : 0);
+    for (let go = true; go;) {
+      go = false;
+      for (let i = 0; i < SLOT_KEYS.length; i++) {
+        for (let j = i + 1; j < a.length; j++) if (at(i, a[j]) + at(j, a[i]) > at(i, a[i]) + at(j, a[j]) + 1e-6) { [a[i], a[j]] = [a[j], a[i]]; go = true; }
+      }
+    }
+    top = Math.max(top, a.reduce((s, id, i) => s + at(i, id), 0));
+  }
+  return top;
+}
+function checkBest(M, s) {
+  const me = M.teams[0], { lineup, bench } = bestLineup(me.roster, me.lineup), v = lineupValue(lineup);
+  let seed = 7;
+  const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  check(same([...Object.values(lineup), ...bench].sort(), me.roster.slice().sort()) && SLOT_KEYS.every((k) => lineup[k] != null), `${s}: everybody once, every spot filled`);
+  check(v > Math.max(searched(me.roster, 40, r), lineupValue(autoDepthChart(me.roster).lineup), lineupValue(me.lineup)) - 0.05, `${s}: no lineup beats it (${v.toFixed(1)})`);
+  check(same(bestLineup(me.roster, lineup).lineup, lineup), `${s}: arranging it again moves nobody`);
+  const short = me.roster.slice(0, 20), few = bestLineup(short);
+  check(Object.keys(few.lineup).length === 20 && few.bench.length === 0, `${s}: a short roster plays everybody it has`);
+}
+
+// The same with a full lineup (longer rosters lose their backups in the cuts): a signing that
+// would start does start, and one that would not leaves your lineup alone.
+{
+  let started = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const M = LG.createLeague({ seed: seed * 101, rounds: 28 }), me = M.teams[0], job = (k) => String(k).replace(/\d$/, '');
+    draftAll(M);
+    M.phase = 'done'; M.champion = 1;
+    LG.startOffseason(M); LG.finishOffseason(M);
+    const list = FA.faTargets(M, me, 60).filter((x) => FA.bidProblem(M, me, x.id, x.release, x.ask) == null);
+    for (const t of [list.find((x) => x.gain >= 1), list.find((x) => x.gain < 1)]) {
+      if (!t) continue;
+      const Y = JSON.parse(JSON.stringify(M)), my = Y.teams[0], was = { ...my.lineup };
+      FA.runFaRound(Y, { id: t.id, release: t.release, amount: FA.maxBid(Y, my, t.release) });
+      if (!my.roster.includes(t.id)) continue;
+      const at = SLOT_KEYS.find((k) => my.lineup[k] === t.id);
+      if (t.gain >= 1) { started++; check(job(at) === job(t.slot), `signings: seed ${seed} ${PLAYERS[t.id].name} starts where the page said (${t.slot}, he is ${at ?? 'on the bench'})`); }
+      else check(at == null && same(my.lineup, was) && my.bench.includes(t.id), `signings: seed ${seed} a backup leaves your lineup alone`);
+    }
+  }
+  check(started >= 3, `signings: ${started} of 12 full lineups had somebody to sign who would start`);
+}
+
 // Trades weigh kickers and punters: across seeds some offers move one, and the trade card's
 // kicking line names the right Pokémon.
 {
@@ -703,6 +796,19 @@ check(firstSeason(L) === again.champion, 'dynasty: the same seed crowns the same
   for (let seed = 1; seed <= 24; seed++) {
     const M = LG.createLeague({ seed });
     draftAll(M);
+    checkBest(M, `best lineup: seed ${seed}`);
+    if (M.trade) {
+      const ev = TR.evaluateTrade(M, M.trade), picks = [...M.trade.sendPicks, ...M.trade.getPicks].length;
+      check(picks || ev.you.gain > 0, `trades: seed ${seed} the offered swap makes your best lineup better (${ev.you.gain})`);
+      // (Under half a point the card says that your lineup stays the same.)
+      check(ev.you.gain < 0.5 || ev.you.changes.some((c) => c.to > c.from), `trades: seed ${seed} a better lineup names a better spot`);
+      // Taken, the deal gives you that better lineup, without a depth chart to put right first, and
+      // the spots the card named are the ones that change.
+      const Y = JSON.parse(JSON.stringify(M)), had = lineupValue(Y.teams[0].lineup), was = { ...Y.teams[0].lineup };
+      TR.acceptTrade(Y);
+      check(same(TR.lineupChanges(was, Y.teams[0].lineup), ev.you.changes), `trades: seed ${seed} the changes the card names are the changes that come`);
+      check(picks || lineupValue(Y.teams[0].lineup) > had - 1, `trades: seed ${seed} your lineup is better for it (${had.toFixed(1)} to ${lineupValue(Y.teams[0].lineup).toFixed(1)})`);
+    }
     const K = TR.tradeKicking(M);
     if (!K) continue;
     kp++;

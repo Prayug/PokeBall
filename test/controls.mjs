@@ -5,6 +5,10 @@
 //   - player two on offense throws: the ball goes out and they take over the receiver
 //   - a carrier change (a catch, a handoff) hands that team's player the carrier
 //   - a punt: the receiving player gets the returner, the kicking player a cover man
+//   - keys held while a pass is in the air do not pull the receiver off it; from the catch on they steer him
+//   - told to go up for a pass he does so as it arrives, however early he is told
+//   - a returner nobody steers goes under the kick by himself, also after a touch of the stick
+//   - told straight ahead behind the line, a runner takes the play where it is meant to go
 //   - the recorded inputs replay the play to exactly the same end (the instant replay)
 // Exits non-zero on any failure.
 import { createLeague, aiChoosePick, makePick, teamForGame } from '../src/league.js';
@@ -72,6 +76,118 @@ const endKey = (lp) => `${lp.end?.how ?? lp.phase}@${(lp.spotX ?? lp.ball.x).toF
   snap(again);
   for (const inp of R.log) step(again, inp);
   check(endKey(again) === endKey(R.lp), `the recorded inputs replay the play exactly (${endKey(again)} vs ${endKey(R.lp)})`);
+}
+
+// While the ball is on its way the receiver runs under it by himself, whatever is held: every pass comes
+// down as it does with hands off. What is held as he catches it steers him at once, a direction left over
+// from the throw too once that is six tenths of a second ago, but for one still pulled back: that one has to
+// be let go, or turned. And told to go up for it (Space) he waits until it is there.
+{
+  const pass = (seed, call, hold, older = false) => {
+    const lp = createLivePlay(game(seed, 0), call, 'cover3', { userSide: 0 }), out = { down: null, air: false, after: null, turned: null, up: null, soon: false };
+    if (older) delete lp.rules;
+    for (let i = 0; i < 900 && !lp.set; i++) step(lp, null);
+    snap(lp);
+    for (let i = 0, since = 0; i < 60 * 20 && lp.phase === 'live'; i++) {
+      const caught = lp.caught && lp.carrier === lp.control && lp.control?.side === 'off';
+      if (caught) since++;
+      step(lp, { ...none, ...hold(lp, since), ...(lp.t >= 1 && !lp.thrown && !lp.windup ? { throwTo: 'WR1', throwType: 'touch' } : {}) });
+      const F = lp.thrown;
+      if (F && lp.ball.state === 'air' && F.target === lp.control) {
+        out.air ||= lp.manual;
+        // (Is he off the ground in the last step before it comes, and was he already half a second before?)
+        const left = F.t0 + F.T - lp.t, r = F.target;
+        if (left < 1.5 / 60 && Math.hypot(r.x - F.tx, r.y - F.ty) < 1.2) out.up = r.jump != null && r.jump > 0.1;
+        if (left > 0.5) out.soon ||= r.jump != null;
+      }
+      else if (F && !out.down) out.down = `${lp.ball.state} ${lp.ball.x.toFixed(2)},${lp.ball.y.toFixed(2)}`;
+      if (since === 3) out.after = lp.manual;
+      if (since === 12) out.turned = lp.manual;
+    }
+    return out;
+  };
+  const W = { mx: 1, my: 0, sprint: true };
+  let n = 0, same = 0, held = 0, steers = 0, caught = 0, left = 0, turns = 0, old = 0, clips = 0, kept = 0, keeps = 0, told = 0, ups = 0, early = 0;
+  for (let seed = 1; seed <= 24; seed++) for (const call of ['curl', 'slant', 'post']) {
+    const off = pass(seed, call, () => ({})), on = pass(seed, call, (lp) => (lp.thrown && lp.t - lp.thrown.t0 > 0.2 ? W : {}));
+    if (!off.down) continue;
+    n++; same += off.down === on.down; held += on.air;
+    clips += pass(seed, call, (lp) => (lp.thrown && lp.t - lp.thrown.t0 > 0.2 ? W : {}), true).air;
+    if (on.after != null) { caught++; steers += on.after; }
+    // (Held since before the throw: to the side for good; pulled back, and turned eight frames after the catch.)
+    const side = pass(seed, call, (lp) => (lp.t > 0.9 ? { mx: 0, my: 1 } : {}));
+    if (side.turned != null) { kept++; keeps += side.turned; }
+    const back = pass(seed, call, (lp, since) => (since > 8 ? { mx: 0, my: 1 } : lp.t > 0.9 ? { mx: -1, my: 0 } : {}));
+    if (back.turned != null) { old++; left += back.after; turns += back.turned; }
+    // (Space as soon as the ball has left the hand.)
+    const jump = pass(seed, call, (lp) => ({ juke: !!lp.thrown && lp.ball.state === 'air' && !lp.aggro }));
+    if (jump.up != null) { told++; ups += jump.up; early += jump.soon; }
+  }
+  check(n > 40 && same === n && !held, `a pass comes down the same with keys held (${same} of ${n}, steered in the air ${held})`);
+  check(clips === n, `a clip saved before that rule plays the way it was played: he follows the keys (${clips} of ${n})`);
+  check(caught > 20 && steers === caught, `what is held at the catch steers him at once (${steers} of ${caught})`);
+  check(kept > 15 && keeps === kept, `a direction held since the throw steers him once he has it (${keeps} of ${kept})`);
+  check(old > 15 && !left && turns === old, `one still pulled back does not, until it is turned (${left} and ${turns} of ${old})`);
+  // (One who only just reaches it may be too late to leave the ground.)
+  check(told > 40 && ups >= told - 2 && !early, `told at once to go up for it he does as it arrives, not before (${ups} of ${told}, ${early} too early)`);
+}
+
+// Under a punt: with hands off your returner goes to where it comes down and takes it. A second of the stick
+// and then nothing, or the first step of the return pressed too soon, must not leave the ball to bounce. And
+// whoever has steered him calls for the fair catch himself.
+{
+  let waved = 0;
+  const took = (seed, hold) => {
+    const lp = createLivePlay(game(seed, 0), 'punt', 'base', { userSide: 1 });
+    for (let i = 0; i < 900 && !lp.set; i++) step(lp, null);
+    snap(lp);
+    for (let i = 0, up = 0; i < 60 * 14 && lp.phase === 'live' && lp.kick; i++) {
+      const F = lp.kick.stage === 'air' ? lp.kick.F : null;
+      if (lp.kick.stage === 'loose') return false;
+      if (F) up++;
+      step(lp, { ...none, ...(F && lp.control === lp.kick.returner ? hold(up / 60, F.t0 + F.T - lp.t) : {}) });
+      if (lp.kick.returner.carrier) return true;
+    }
+    if (lp.result?.how === 'fair' && lp.kick?.steered) waved++;
+    return lp.result?.how === 'fair';
+  };
+  let off = 0, touch = 0, soon = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    off += took(seed, () => ({})); touch += took(seed, (t) => (t < 1 ? { mx: 1, my: 0 } : {})); soon += took(seed, (t, left) => (left < 0.5 ? { mx: 1, my: 0, sprint: true } : {}));
+  }
+  check(off > 20 && touch >= off - 2 && soon >= off - 2, `a returner gets to the punt by himself (${off} of 30), also after a touch of the stick (${touch}) or with the return pressed too soon (${soon})`);
+  check(!waved, `and once steered he does not wave for a fair catch on his own (${waved})`);
+}
+
+// A called run with the stick held straight ahead: behind the line he runs the play as the computer's back
+// does, and gains about as much (it used to be half, into the backs of his own line). Let go again he runs
+// on. Steered any other way he goes exactly there, and so he does in clips saved before that rule.
+{
+  const carry = (seed, call, hand, older = false) => {
+    const lp = createLivePlay(game(seed, 0), call, 'base', { userSide: 0 }), out = { yards: 0, off: null, manual: null, speed: null };
+    if (older) delete lp.rules;
+    for (let i = 0; i < 900 && !lp.set; i++) step(lp, null);
+    snap(lp);
+    for (let i = 0, since = 0; i < 60 * 20 && lp.phase === 'live'; i++) {
+      const c = lp.carrierSet ? lp.carrier : null, h = c ? hand(++since / 60) : {};
+      step(lp, { ...none, ...h });
+      // (Two tenths of a second to turn, and nobody in his way yet.)
+      if (since === 15 && c.x < 0.5 && !(c.contact > 0)) { out.off = Math.abs(Math.atan2(c.vy, c.vx) - Math.atan2(h.my ?? 0, h.mx ?? 0)) * 57.3; out.manual = lp.manual; out.speed = Math.hypot(c.vx, c.vy); }
+    }
+    out.yards = lp.result?.yards ?? 0;
+    return out;
+  };
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  const by = { none: [], ahead: [], before: [], touch: [], side: [], oldSide: [] };
+  for (let seed = 1; seed <= 18; seed++) for (const call of ['inside_run', 'outside_run', 'power']) {
+    by.none.push(carry(seed, call, () => ({}))); by.ahead.push(carry(seed, call, () => ({ mx: 1, my: 0, sprint: true })));
+    by.before.push(carry(seed, call, () => ({ mx: 1, my: 0, sprint: true }), true)); by.touch.push(carry(seed, call, (t) => (t < 0.12 ? { mx: 1, my: 0 } : {})));
+    by.side.push(carry(seed, call, () => ({ mx: 0.7, my: -0.7 }))); by.oldSide.push(carry(seed, call, () => ({ mx: 0.7, my: -0.7 }), true));
+  }
+  const gain = (k) => mean(by[k].map((r) => r.yards)), free = (k) => by[k].filter((r) => r.off != null);
+  check(gain('ahead') > 0.75 * gain('none') && gain('ahead') > gain('before') + 0.4, `held straight ahead a run gains what the computer makes of it (${gain('ahead').toFixed(1)} yards a carry, ${gain('none').toFixed(1)} hands off, ${gain('before').toFixed(1)} before that rule)`);
+  check(free('touch').length > 30 && free('touch').every((r) => !r.manual && r.speed > 1), `let go again behind the line he runs on (${free('touch').filter((r) => !r.manual).length} of ${free('touch').length})`);
+  check(free('side').length > 30 && mean(free('side').map((r) => r.off)) < 12 && gain('side') === gain('oldSide'), `steered to the side he goes there (${mean(free('side').map((r) => r.off)).toFixed(0)} degrees off), as before (${gain('side').toFixed(2)} and ${gain('oldSide').toFixed(2)} yards)`);
 }
 
 // A run by player two's team: the handoff gives player two the carrier.

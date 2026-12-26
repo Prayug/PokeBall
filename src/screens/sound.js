@@ -21,6 +21,12 @@ export function syncMusic() {
 }
 
 const SLIDERS = [['master', 'Master'], ['booth', 'Commentary'], ['crowd', 'Crowd'], ['fx', 'Effects'], ['music', 'Music']];
+// Sound on or off and how loud, in one row: what the game menu shows. (The rest is behind the speaker button.)
+export function soundRowHtml() {
+  const v = Math.round((S.vol.master ?? 0) * 100);
+  return `<div class="snd-one"><label class="check"><input type="checkbox" id="g-sound" ${S.sound ? 'checked' : ''}><span>Sound on</span></label>
+    <input type="range" id="snd-master" min="0" max="100" step="5" value="${v}" aria-label="Volume"><output id="sndv-master">${v}</output></div>`;
+}
 export function soundPanelHtml() {
   const v = voiceNames();
   const slider = ([k, label]) => `<label class="snd-row"><span>${label}</span><input type="range" id="snd-${k}" min="0" max="100" step="5" value="${Math.round((S.vol[k] ?? 0) * 100)}" aria-label="${label} volume"><output id="sndv-${k}">${Math.round((S.vol[k] ?? 0) * 100)}</output></label>`;
@@ -72,17 +78,31 @@ export function soundTest() {
   talk({ who: 'color', text: `And ${CREW.color.name} with you. Sounds good, Mack!`, pri: 1, hype: 1 });
 }
 
+const speaker = () => `<svg class="spk" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>${S.sound ? '<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' : '<path d="M16.5 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'}</svg>`;
 // The speaker button in the top bar: opens the panel; shows a muted speaker with the sound off.
 export function soundButtonHtml() {
-  return `<div class="sndwrap"><button class="sndbtn ${S.sound ? '' : 'off'}" id="sndbtn" data-act="sound" aria-label="Sound settings" aria-expanded="${!!S.soundOpen}" title="Sound (U mutes)"><svg class="spk" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>${S.sound ? '<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' : '<path d="M16.5 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'}</svg></button>
+  return `<div class="sndwrap"><button class="sndbtn ${S.sound ? '' : 'off'}" id="sndbtn" data-act="sound" aria-label="Sound settings" aria-expanded="${!!S.soundOpen}" title="Sound (U mutes)">${speaker()}</button>
     ${S.soundOpen ? `<div class="sndpop card" role="dialog" aria-label="Sound">${soundPanelHtml()}</div>` : ''}</div>`;
 }
+// The one in the corner of the main menu switches the sound itself.
+export const muteButtonHtml = () => `<button class="mm-mute ${S.sound ? '' : 'off'}" data-act="mute" aria-pressed="${!S.sound}" aria-label="${S.sound ? 'Mute sound' : 'Unmute sound'}" title="Sound (U)">${speaker()}<span>${S.sound ? 'Sound on' : 'Muted'}</span></button>`;
+// (Taken out where it stands, without drawing the page anew.)
+export function closeSound() {
+  S.soundOpen = false;
+  document.querySelector('.sndpop')?.remove();
+  document.getElementById('sndbtn')?.setAttribute('aria-expanded', 'false');
+}
+// (Each is changed where it stands. Drawing the page anew emptied the form of a new franchise.)
 function syncSoundButton() {
-  const b = document.getElementById('sndbtn');
-  if (!b) return;
-  const w = document.createElement('div');
-  w.innerHTML = soundButtonHtml();
-  b.replaceWith(w.querySelector('#sndbtn'));
+  for (const [which, html] of [['#sndbtn', soundButtonHtml], ['.mm-mute', muteButtonHtml]]) {
+    const old = document.querySelector(which);
+    if (!old) continue;
+    const had = old === document.activeElement, w = document.createElement('div');
+    w.innerHTML = html();
+    const now = w.querySelector(which);
+    old.replaceWith(now);
+    if (had) now.focus({ preventScroll: true });
+  }
 }
 // A click on a button: a soft tick (the game's own sounds cover the field).
 export function clickSound(act) {

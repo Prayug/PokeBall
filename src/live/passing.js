@@ -27,7 +27,8 @@ export const ROUTES = {
   // Added with the bigger playbook.
   stick: [[5.5, 0], [0.3, 'in1'], 'stop'],
   dig: [[12, 0], [0, 'in13']],
-  shallow: [[1.5, 0], [0.5, 'in20']],
+  // (He stands almost three yards off the ball: with a shorter first leg he ran into the line, and stuck there.)
+  shallow: [[4.6, 0], [0.5, 'in20']],
   in5: [[5, 0], [0, 'in12']],
   sail: [[6, 0], [6, 'out9']],
   cross: [[7, 'in3'], [6, 'in22']],
@@ -50,7 +51,7 @@ export const PLAY_ROUTES = {
   bubble: { WR1: 'stalk', WR2: 'stalk', WR3: 'bubble', TE: 'block', RB: 'block' },
   stick: { WR1: 'fade', WR2: 'slant', WR3: 'stick', TE: 'stick', RB: 'flat' },
   curl_flat: { WR1: 'curl', WR2: 'curl', WR3: 'flat', TE: 'seam', RB: 'flat' },
-  mesh: { WR1: 'corner', WR2: 'dig', WR3: 'shallow', TE: 'drag', RB: 'angle' },
+  mesh: { WR1: 'corner', WR2: 'dig', WR3: 'shallow', TE: 'in5', RB: 'angle' }, // (the tight end crosses behind him, not into him)
   smash: { WR1: 'hitch', WR2: 'hitch', WR3: 'corner', TE: 'corner', RB: 'check' },
   dagger: { WR1: 'dig', WR2: 'hitch', WR3: 'seam', TE: 'drag', RB: 'check' },
   levels: { WR1: 'dig', WR2: 'go', WR3: 'in5', TE: 'in5', RB: 'check' },
@@ -113,6 +114,67 @@ export function coverageRead(lp) {
     r.openState = open >= 2.6 ? 'OPEN' : open >= 1.2 ? 'CONTESTED' : 'COVERED';
   }
 }
+
+// ---------- what a person who throws is shown ----------
+// The color of a receiver's number answers another question than the one the computer's passer asks
+// above: not how free he is this instant (most of the men who are free now are not once the ball
+// comes down), but who will be there with him then. His route is run on to where the ball would come
+// down if it were thrown now, as release() does it, and every defender nobody is blocking gets a
+// moment to see the throw and then goes there.
+//   OPEN: none of them makes it in time (or only just), none stands in the line of the throw, and to
+//   the eye he is alone: two yards of grass on every side of him.
+//   COVERED: two of them make it, or one with yards to spare, who would be waiting there for the ball.
+//   CONTESTED: anything between.
+// (Over five thousand throws an open man caught 8 out of 10, a contested one 7 and a covered one 6,
+// and a throw to a covered man was picked off four times as often as one to an open man.)
+const SEES = 0.3, CLOSES = 0.9, JUST = 2, GRASS = 2, LANE = 1.3, WAITS = 6;
+// (T0: how long the ball took a moment ago, if that is known: the spot is found at once then.)
+export function landingOf(lp, r, T0 = null) {
+  const qb = lp.off.QB, v = throwSpeed(qb), wait = WINDUP_T * (1.15 - qb.a.arm / 400);
+  let T = T0 ?? dist(qb, r) / v, at = r;
+  for (let i = T0 == null ? 0 : 2; i < 3; i++) { at = futureRoute(r, T + wait, lp.goalX); T = dist(qb, at) / v; }
+  const L = T * v || 1, dx = (at.x - qb.x) / L, dy = (at.y - qb.y) / L, run = Math.max(0, wait + T / loftOf(L) - SEES);
+  // How far the first and the second of them are still away when it comes down (below zero: how much
+  // sooner they are there), and what else keeps him from being open. (Somebody of the rush always
+  // stands between a passer and his man: that is no one in front of him.)
+  let gap = 99, second = 99, first = null, open = 99, by = null;
+  for (const q of lp.players) {
+    if (q.side !== 'def' || q.eng) continue;
+    const m = Math.hypot(q.x + q.vx * SEES - at.x, q.y + q.vy * SEES - at.y) - q.top * CLOSES * run;
+    if (m < gap) { second = gap; gap = m; first = q; } else if (m < second) second = m;
+    // (The grass between the two, now or in a moment: a man who runs in on him is no surprise.)
+    let o = Math.min(m + JUST, Math.min(dist(q, r), Math.hypot(q.x - r.x + (q.vx - r.vx) * SEES, q.y - r.y + (q.vy - r.vy) * SEES)) - q.r - r.r - GRASS);
+    const along = (q.x - qb.x) * dx + (q.y - qb.y) * dy;
+    if (q.role !== 'rush' && along > 3 && along < L) o = Math.min(o, Math.abs((q.x - qb.x) * dy - (q.y - qb.y) * dx) - LANE);
+    if (o < open) { open = o; by = q; }
+  }
+  // (Above zero he is open; shut below zero he is covered, whatever the other says.)
+  return { open, by, shut: Math.min(second, gap + WAITS), first, at, T };
+}
+// A color has to be read at a glance: it changes only when the answer has clearly changed, and never
+// twice within a third of a second. One man a step, so that no frame pays for all five. (Only for a
+// person who throws: nothing in the game reads it.)
+const CLEAR = 0.4, STEADY = 0.35;
+export function landingRead(lp) {
+  const list = lp.eligible ?? [];
+  if (!list.length || lp.kind !== 'pass' || lp.autoQB || (lp.user !== lp.o && lp.p2?.user !== lp.o)) return;
+  const first = lp.landTurn == null;
+  lp.landTurn = first ? 0 : (lp.landTurn + 1) % list.length;
+  for (const k of first ? list : [list[lp.landTurn]]) {
+    const r = lp.off[k];
+    if (!r) continue;
+    if (!r.openState) { r.landState = null; r.landT = null; continue; }
+    const m = landingOf(lp, r, r.landT), was = r.landState;
+    r.landT = m.T;
+    const now = m.shut < (was === 'COVERED' ? CLEAR : was ? -CLEAR : 0) ? 'COVERED' : m.open > (was === 'OPEN' ? -CLEAR : was ? CLEAR : 0) ? 'OPEN' : 'CONTESTED';
+    r.landBy = (r.landState ?? now) === 'COVERED' ? m.first : m.by;
+    if (now === was || (was && lp.t - r.landAt < STEADY)) continue;
+    r.landState = now; r.landAt = lp.t;
+  }
+}
+// How open a receiver is, for the numbers, the throw chart, the touch pad and what is said after the
+// throw. (A page that plays online is told by the server, in openState.)
+export const shownOpen = (r) => (r?.landState !== undefined ? r.landState : r?.openState) ?? null;
 
 // The quarterback's progression: the play's reads in order (its primary target first), each
 // given a beat before his eyes move on; a wide-open man anywhere in his vision is taken early,
@@ -411,6 +473,8 @@ function seekSpace(lp, p, base, R, frac) {
 
 // ---------- passing ----------
 function throwSpeed(qb) { return 17 + 0.09 * qb.a.arm; }
+// A touch pass comes slower the longer it is: how much of its speed it keeps.
+const loftOf = (air) => (air > 18 ? 0.86 : air > 10 ? 0.94 : 1);
 
 // The throw: the quarterback sets his feet and turns to the target (the windup), then the
 // ball leaves his hand on a real arc. Nothing is resolved until it gets there.
@@ -503,14 +567,14 @@ function release(lp, r, away, kind = 'touch', place = null) {
   px += ex; py += ey;
   py = clamp(py, -SIDE - 2, SIDE + 2);
   // Touch: deep balls are lofted, short ones are drilled.
-  const loft = kind !== 'touch' ? 1 : air > 18 ? 0.86 : air > 10 ? 0.94 : 1;
+  const loft = kind !== 'touch' ? 1 : loftOf(air);
   launch(lp, { target: r, sx: rp.x, sy: rp.y, z0: rp.z, tx: px, ty: py, zc, v: v * loft, pressured, air: px, kind, catchMod: K.catch, placed: !!place });
   // The user takes over the receiver while the ball is in the air (and can attack it).
   for (const pad of [lp, lp.p2]) if (pad && pad.user === lp.o && pad.control === qb && !lp.autoQB) { pad.control = r; pad.manual = false; pad.handoverLock = true; }
   lp.stats.target = r;
-  lp.stats.cov = nearestDef(lp, r);
+  lp.stats.cov = nearestDef(lp, r); lp.thrownGap = gapTo(r, lp.stats.cov);
   // The throw chart's read on him as the ball left (see verdict()).
-  lp.thrownRead = r.openState ?? null;
+  lp.thrownRead = shownOpen(r);
   event(lp, 'throw', `${nm(qb.id)} throws for ${nm(r.id)}`, qb, r);
 }
 
@@ -631,7 +695,8 @@ function dropBall(lp, keep, pop = 0) {
   b.state = 'loose'; b.holder = null; b.looseT = lp.t;
   b.vx = ux * v * keep + (pop ? (rand(lp.g) - 0.5) * 3 : 0);
   b.vy = uy * v * keep + (pop ? (rand(lp.g) - 0.5) * 3 : 0);
-  // (A ball nobody touched keeps its whole flight; one that hit hands or a body lost most of it.)
+  // (A ball nobody touched keeps its whole flight; one that hit hands or a body comes back off them,
+  // keep below zero: going on the way it went, it flew out through his back.)
   b.vz = pop ? pop : keep >= 0.9 ? vzArr : vzArr * 0.5;
 }
 
@@ -700,6 +765,8 @@ export function startJump(lp, p) {
   event(lp, 'jump', '', p);
   return true;
 }
+// Has whoever plays him told him to go up for the ball?
+const goesUp = (lp, r) => (!!lp.aggro && lp.control === r) || (!!lp.p2?.aggro && lp.p2.control === r);
 // Is he in the air at the moment the ball gets there (the middle of the jump, near its top)?
 const upNow = (p) => p.jump != null && p.jump / p.jumpT > 0.2 && p.jump / p.jumpT < 0.85;
 
@@ -713,8 +780,8 @@ export function airJumps(lp) {
   let dfd = null, dd = 99;
   for (const q of lp.players) if (q.side === 'def' && !q.eng) { const d = dist(q, spot); if (d < dd) { dd = d; dfd = q; } }
   if (!userR && F.rJump == null && left <= jumpTime(r) * 0.5 && dist(r, spot) < 2) {
-    const high = F.zc > catchHeight(r) + 0.25;
-    F.rJump = (high || (dfd && dd < 1.8)) && chance(lp.g, high ? 0.9 : clamp(0.45 + ((r.a.hndC ?? 60) - 60) * 0.006, 0.3, 0.8));
+    const high = F.zc > catchHeight(r) + 0.25, told = !!lp.rules && goesUp(lp, r);
+    F.rJump = told || ((high || (dfd && dd < 1.8)) && chance(lp.g, high ? 0.9 : clamp(0.45 + ((r.a.hndC ?? 60) - 60) * 0.006, 0.3, 0.8)));
     if (F.rJump) startJump(lp, r);
   }
   const userD = !!dfd && isManual(lp, dfd);
@@ -758,7 +825,7 @@ function arrival(lp) {
     if (dr > rReach || contest(lp, pB(R.diff), pB(R.base), R, dfd, r, 'at the catch point')) {
       st(g, lp.d, dfd.id).pd++;
       verdict(lp, 'broken', r, dfd);
-      dropBall(lp, 0.12, 3.2);
+      dropBall(lp, -0.12, 3.2);
       event(lp, 'deflect', '', dfd, r);
       incomplete(lp, `${nm(lp.off.QB.id)}'s pass for ${nm(r.id)} is broken up by ${nm(dfd.id)}.`, dfd);
       return;
@@ -780,7 +847,7 @@ function arrival(lp) {
   const thrown = Math.hypot(T.tx - T.sx, T.ty - T.sy);
   // Attacking the ball at its high point (Space while it is in the air to your receiver):
   // better in traffic, and he stops to make the catch.
-  const aggro = (!!lp.aggro && lp.control === r) || (!!lp.p2?.aggro && lp.p2.control === r);
+  const aggro = goesUp(lp, r);
   // Going up for it high-points the ball over a defender; a defender in the air with him makes it harder.
   const air = (rUp && contested ? 0.06 : 0) - (dUp && contested ? 0.06 : 0);
   const base = 0.89 + (hands - 70) * 0.004 - Math.max(0, dr - 0.5) * 0.12 - Math.max(0, thrown - 18) * 0.014 + (T.catchMod ?? 0) + (aggro ? (contested ? 0.1 : -0.02) : 0) + air;
@@ -809,16 +876,19 @@ function arrival(lp) {
   }
   if (contested) st(g, lp.d, dfd.id).pd++;
   verdict(lp, 'dropped', r, contested ? dfd : null);
-  dropBall(lp, 0.2, 1.5);
+  dropBall(lp, -0.16, 1.9);
   incomplete(lp, `${nm(lp.off.QB.id)}'s pass for ${nm(r.id)} is dropped${contested ? ` with ${nm(dfd.id)} draped on him` : ''}.`);
 }
 
 // The throw chart's last line: what happened at the catch point and who was there.
 //   caught / contested (a catch, with or without a defender on him), int, broken (the defender
 //   got a hand on it), dropped, missed (out of reach), out (sailed out of bounds).
+// alone: neither as the ball left nor as it came was anybody within two yards of his body (nobody he
+// could have pushed away, see penalties.js).
 function verdict(lp, how, r, by) {
-  lp.throwVerdict = { how, r, by: by ?? null, read: lp.thrownRead ?? null, t: lp.t };
+  lp.throwVerdict = { how, r, by: by ?? null, read: lp.thrownRead ?? null, t: lp.t, alone: Math.min(lp.thrownGap ?? 99, gapTo(r, nearestDef(lp, r))) > 2 };
 }
+const gapTo = (r, q) => (q ? dist(q, r) - q.r - r.r : 99);
 
 function interception(lp, d, spot) {
   lp.intercepted = true;

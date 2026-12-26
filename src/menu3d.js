@@ -21,7 +21,7 @@ import { glowTexture } from './venue3d.js';
 import { fitText } from './kitdraw.js';
 import { posName } from './broadcast.js';
 import { placeholder, rock, releaseLight, drawRelease, grown } from './figure3d.js';
-import { compileAhead, quietShaders } from './warm.js';
+import { compileAhead, keepShaders, quietShaders } from './warm.js';
 
 const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -38,7 +38,7 @@ const AWAY = { name: 'PokeBall', abbr: 'PKB', color: '#13294b', kit: { color2: '
 // size over its game size (Gyarados looms at the back).
 export const LINEUP = [
   { id: 448, role: 'QB', x: 41, z: 0.2, pose: { throwArm: -3.3, armsFwd: 0.3, twist: -0.25, crouch: 0.12, lean: 0.08 }, ball: true, line: 'Field general. Reads the coverage before the snap.' },
-  { id: 445, role: 'LE', x: 39.6, z: -4, side: 0.1, pose: { crouch: 0.55, lean: 0.75, armsFwd: 0.6 }, line: 'Edge rusher. Gets home before the pocket forms.' },
+  { id: 445, role: 'LE', x: 39.6, z: -4, side: 0.32, pose: { crouch: 0.55, lean: 0.75, armsFwd: 0.6 }, line: 'Edge rusher. Gets home before the pocket forms.' },
   { id: 135, role: 'WR1', x: 42.6, z: 3.6, pose: { crouch: 0.8, lean: 0.6 }, line: 'Burner. Nobody stays with Jolteon past ten yards.' },
   { id: 248, role: 'DT1', x: 35.8, z: -8.4, pose: { crouch: 0.45, lean: 0.55, down: 0.9, armsFwd: 0.25 }, line: 'Nose tackle. Takes two blockers, minimum.' },
   { id: 65, role: 'WR3', x: 37.8, z: 5.8, pose: { armsFwd: 0.45, twist: 0.18, lean: 0.12 }, line: 'Sees the play three steps ahead of the defense.' },
@@ -161,28 +161,35 @@ export class MenuStage {
     return a.fig ? 'ready' : a.failed || !hasModel(id) ? 'missing' : 'loading';
   }
 
-  updateActor(a, dt) {
+  // His ball rocking on the turf while he loads, and the moment he comes out of it. Whether he stands
+  // there yet.
+  arrive(a, dt) {
     this.syncActor(a);
-    const t = this.t + a.seed * 7;
+    if (a.ph) {
+      const { ball, ring } = a.ph.userData;
+      ring.rotation.z = -(this.t + a.seed * 7) * 1.8;
+      ball.rotation.z = reduceMotion ? 0 : rock(this.t, a.id);
+      return false;
+    }
+    if (a.light) {
+      a.out = Math.min(1, a.out + dt / 0.45);
+      a.fig.group.scale.setScalar(grown(a.out * 1.4));
+      drawRelease(a.light, bodyOf(a.id).height, a.out);
+      if (a.out >= 1) { a.root.remove(a.light); a.light.material.dispose(); a.light = null; }
+    }
+    return true;
+  }
+
+  updateActor(a, dt) {
+    const here = this.arrive(a, dt), t = this.t + a.seed * 7;
     const featured = this.feature === a.id;
     // The featured Pokémon turns a little toward the lens.
     const toCam = Math.atan2(this.camera.position.x - a.root.position.x, this.camera.position.z - a.root.position.z);
     const want = featured ? clamp(angDiff(a.yaw, toCam), -0.5, 0.5) * 0.6 : 0;
     a.turn += (want - a.turn) * (1 - Math.exp(-dt * 3));
     a.root.rotation.y = a.yaw + a.turn;
-    if (a.ph) {
-      const { ball, ring } = a.ph.userData;
-      ring.rotation.z = -t * 1.8;
-      ball.rotation.z = reduceMotion ? 0 : rock(this.t, a.id);
-      return;
-    }
+    if (!here) return;
     const f = a.fig;
-    if (a.light) {
-      a.out = Math.min(1, a.out + dt / 0.45);
-      f.group.scale.setScalar(grown(a.out * 1.4));
-      drawRelease(a.light, bodyOf(a.id).height, a.out);
-      if (a.out >= 1) { a.root.remove(a.light); a.light.material.dispose(); a.light = null; }
-    }
     // A reaction: a clip of its own for a moment (a cheer, a roar, a lunge), then back to idle.
     const reacting = a.react && this.t < a.react.until;
     if (a.react && !reacting) a.react = null;
@@ -279,7 +286,7 @@ export class MenuStage {
 
   // The angle off its facing (toward its right first) the lens can see the featured Pokémon from
   // with nobody else standing in between. first: the angle to try first (a lineup spot's side,
-  // where the usual one would put the video board behind the title).
+  // where the usual one would put the video board behind the title and a neighbor under the menu).
   clearAngle(a, d, first = -0.32) {
     this.clear ??= new Map();
     const key = `${a.id}|${d.toFixed(1)}`;
@@ -467,21 +474,22 @@ export class MenuStage {
     this.spot = sp;
   }
   updateSpot(dt) {
-    const a = this.actors.find((x) => x.id === this.feature);
+    const a = this.guest?.actor ?? this.actors.find((x) => x.id === this.feature);
     const want = a ? 2.4 : 0;
     this.spot.intensity += (want - this.spot.intensity) * (1 - Math.exp(-dt * 4));
     if (!a) return;
-    const p = a.root.position;
-    this.spot.position.set(p.x + 6, a.height * 3 + 8, p.z + 6);
+    const p = a.root.position, turn = this.stadium.turn ?? 0, c = Math.cos(turn), s = Math.sin(turn);
+    this.spot.position.set(p.x + 6 * (c - s), a.height * 3 + 8, p.z + 6 * (c + s));
     this.spot.target.position.set(p.x, a.height * 0.4, p.z);
   }
 
   // ---------- the video board ----------
-  // It cycles: the PokeBall wordmark, the featured Pokémon, the franchise you last played.
+  // It cycles: the PokeBall wordmark and the franchise you last played. (Who the picture is of stands
+  // beside him already. The viewer's guest has the board to himself.)
   setBoardInfo(info) { this.board.info = info; this.board.next = 0; }
   updateBoard() {
     const B = this.board;
-    if (this.t >= B.next) { B.slide = (B.slide + 1) % 3; B.next = this.t + (B.slide === 0 ? 6 : 4.5); }
+    if (this.t >= B.next) { B.slide = B.slide === 0 ? 2 : 0; B.next = this.t + (B.slide === 0 ? 6 : 4.5); }
     // Redrawn at about 12 frames a second for the sweep of light across it.
     const frame = Math.floor(this.t * 12);
     if (frame === B.frame) return;
@@ -492,9 +500,9 @@ export class MenuStage {
     const bg = x.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#13284d'); bg.addColorStop(1, BRAND.navy);
     x.fillStyle = bg; x.fillRect(0, 0, W, H);
-    const P = this.feature != null ? PLAYERS[this.feature] : null;
+    const star = this.guest?.actor ?? this.actors.find((q) => q.id === this.feature), P = star ? PLAYERS[star.id] : null;
     const info = B.info;
-    let slide = B.slide;
+    let slide = this.guest ? 1 : B.slide;
     if (slide === 1 && !P) slide = 0;
     if (slide === 2 && !info) slide = 0;
     // The low shots of one Pokémon see only the lower half of the board over the stand, so all of
@@ -506,7 +514,7 @@ export class MenuStage {
     const line = (text, px, y, ink, w = 800) => { x.font = font(w, px); x.fillStyle = ink; fitText(x, text, W - 36); x.fillText(text, W / 2, y); };
     line(name, 64, 128, BRAND.white);
     if (slide === 0) { x.fillStyle = BRAND.red; x.fillRect(0, H - 34, W, 34); line('DRAFT POKÉMON  ·  COACH FOOTBALL', 28, H - 16, BRAND.white, 700); }
-    else if (slide === 1) { const a = this.actors.find((q) => q.id === this.feature); line(`${posName(a.role)}  ·  ${P.ovr[a.role]} OVR  ·  ${P.types.join(' / ').toUpperCase()}`, 34, 171, BRAND.gold, 700); }
+    else if (slide === 1) line(`${posName(star.role)}  ·  ${P.ovr[star.role]} OVR  ·  ${P.types.join(' / ').toUpperCase()}`, 34, 171, BRAND.gold, 700);
     else line(`${info.big}  ·  ${info.small}`, 36, 171, BRAND.gold, 700);
     if (!reduceMotion) {
       // A sweep of light across the panels.
@@ -521,16 +529,56 @@ export class MenuStage {
     st.boardTex.needsUpdate = true;
   }
 
+  // ---------- lent to the viewer ----------
+  // The viewer (viewer3d.js) shows one Pokémon from every side on this same field and in this same
+  // light, drawn by this same renderer: one more of those could cost a phone its oldest picture.
+  // While the stage is out the lineup has left the field, and the guest ({ actor, step }) moves
+  // himself, the lens and the lights. The home screen's own mount and unmount only leave word where
+  // the stage is to go when it comes back, so it can be drawn again, or left, in any order.
+  lend(host, guest) {
+    this.takeBack();
+    const home = this.running ? this.el.parentElement : null;
+    this.hide();
+    this.guest = guest; this.home = home;
+    for (const a of this.actors) a.root.visible = false;
+    this.goalposts(false); // (from down here they stand right across his name on the board)
+    this.ball.visible = false; this.ball.scale.setScalar(1); // (as big as in a game)
+    this.show(host);
+  }
+  takeBack() {
+    if (!this.guest) return;
+    const { home, stadium: st } = this;
+    this.hide();
+    this.guest = this.home = null;
+    for (const a of this.actors) a.root.visible = true;
+    this.goalposts(true);
+    this.ball.visible = false; this.ball.scale.setScalar(0.62);
+    st.turn = 0; st.follow(37, 0); st.aimRim(st.face, 0);
+    this.board.next = 0;
+    if (home?.isConnected) this.show(home);
+  }
+  goalposts(on) { for (const { parts } of this.stadium.posts) for (const m of parts) m.visible = on; }
+  // Out of the scene for good, with everything that was made for him alone.
+  dropActor(a) {
+    for (const f of [a.fig, a.next?.fig]) if (f) disposeModelFigure(f);
+    if (a.ph) { const { ring } = a.ph.userData; ring.geometry.dispose(); ring.material.dispose(); }
+    a.light?.material.dispose();
+    this.scene.remove(a.root);
+  }
+
   // ---------- running ----------
-  mount(host) {
+  mount(host) { if (this.guest) this.home = host; else this.show(host); }
+  unmount() { if (this.guest) this.home = null; else this.hide(); }
+  show(host) {
     if (this.el.parentElement !== host) host.appendChild(this.el);
     this.resize();
     window.addEventListener('pointermove', this.onPointer, { passive: true });
     document.addEventListener('visibilitychange', this.onVis);
-    if (!this.running) { this.running = true; this.last = performance.now(); requestAnimationFrame(this.frame); }
+    if (!this.running) { this.running = true; this.last = performance.now(); this.next = requestAnimationFrame(this.frame); }
   }
-  unmount() {
+  hide() {
     this.running = false;
+    cancelAnimationFrame(this.next); // (or two of them run when it is shown again at once)
     this.launchAt = null;
     this.cam.snap = true;
     window.removeEventListener('pointermove', this.onPointer);
@@ -554,7 +602,7 @@ export class MenuStage {
   }
   frame(now) {
     if (!this.running) return;
-    requestAnimationFrame(this.frame);
+    this.next = requestAnimationFrame(this.frame);
     if (document.hidden) return;
     const real = Math.max(0, (now - this.last) / 1000), dt = Math.min(0.05, real);
     this.last = now;
@@ -565,16 +613,19 @@ export class MenuStage {
     const avg = this.frames.reduce((s, v) => s + v, 0) / this.frames.length;
     window.__menuFps = Math.round(1 / Math.max(1e-3, avg));
     if (this.quality === 'auto' && this.frames.length === 60 && avg > 1 / 40 && this.ratio > 1) { this.applyRatio(1); this.frames.length = 0; }
-    for (const a of this.actors) this.updateActor(a, dt);
-    if (!this.actors.find((a) => a.ball)?.fig) this.ball.visible = false;
-    this.scheduleReactions();
-    this.updateCamera(dt, real);
+    if (this.guest) this.guest.step(dt, real);
+    else {
+      for (const a of this.actors) this.updateActor(a, dt);
+      if (!this.actors.find((a) => a.ball)?.fig) this.ball.visible = false;
+      this.scheduleReactions();
+      this.updateCamera(dt, real);
+    }
     this.updateSpot(dt);
     this.updateAtmosphere();
-    this.stadium.update(this.t, dt, this.cam.look);
+    this.stadium.update(this.t, dt, this.guest?.look ?? this.cam.look);
     this.updateBoard();
     // (The first picture waits for the stadium's shaders; the menu itself is there meanwhile.)
-    if (this.compiled) this.renderer.render(this.scene, this.camera);
+    if (this.compiled) { this.renderer.render(this.scene, this.camera); keepShaders(this.renderer); }
     else if (this.compiled == null) { this.compiled = false; compileAhead(this.renderer, this.scene, this.camera).then(() => { this.compiled = true; this.el.classList.add('on'); }); }
   }
 }

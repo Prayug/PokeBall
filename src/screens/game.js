@@ -2,23 +2,24 @@
 // the field (pre-snap board, tendencies, subs, play-by-play, box score, drives), and calling plays.
 import { DEF_SLOTS, OFF_SLOTS, SLOTS, ST_SLOTS } from '../ratings.js';
 import { WEATHER, bestMultiplier, effectLabel } from '../types.js';
-import { DEF_PLAYS, OFF_PLAYS, absSpot, aiDefenseCall, aiOffenseCall, aiTempo, aiTimeouts, callTimeout, clockText, delayOfGame, downText, fgDistance, fgOdds, quarterText, runPlay, snapClock, spotText, xpOdds } from '../engine.js';
+import { DEF_PLAYS, OFF_PLAYS, absSpot, aiDefenseCall, aiOffenseCall, aiTempo, aiTimeouts, callTimeout, canKneelOut, clockText, delayOfGame, downText, fgDistance, fgOdds, justStopped, quarterText, runPlay, snapClock, spotText, xpOdds } from '../engine.js';
 import { DEF_FORMATIONS, FORMATIONS, liveKick, worldSpots } from '../live.js';
 import { CAMERA_LIMITS, CAMERA_MODES, CAMERA_SHOTS } from '../camera3d.js';
 import * as LG from '../league.js';
 import { parkQuick, quickGame, render, setScreen } from '../app.js';
 import { S, netGame, reduceMotion, save, savePrefs, timers } from '../state.js';
-import { soundButtonHtml, soundPanelHtml } from './sound.js';
+import { soundButtonHtml, soundRowHtml } from './sound.js';
 import { P, edgeRow, esc, ovr, posName, powersRow, sprite, teamBadge, typeChips } from '../ui.js';
-import { TUT, tutorialHtml, tutorialOn, tutorialSets, tutorialVs } from './tutorial.js';
-import { adjustHtml, aiFormation, aiFront, callSheet, callSheetHtml, clockRow, formFor, frontFor, noteRecent } from './callsheet.js';
+import { TUT, tutorialHtml, tutorialKeys, tutorialOn, tutorialSets, tutorialVs } from './tutorial.js';
+import { adjustHtml, aiFormation, aiFront, callSays, callSheet, callSheetHtml, clockRow, csReset, formFor, frontFor, noteRecent, todoHtml } from './callsheet.js';
 import { DIFFICULTY, DIFFICULTY_LEVELS, applyDifficulty } from '../difficulty.js';
 import { tendencyLines, typeEdges } from '../scout.js';
 import { powerColor, powerLine } from '../powers.js';
-import { L3, afterLivePlay, callPending, challengeReady, fieldBusy, handsOn, markBefore, replayReady, resetBetweenGames, stage, startLive, theirSnap, takeBack } from './live3d.js';
+import { L3, afterLivePlay, callPending, challengeReady, canRecall, fieldBusy, handLine, handsOn, markBefore, replayReady, resetBetweenGames, stage, startLive, theirCount, theirSnap, takeBack } from './live3d.js';
 import { filmReady } from './film.js';
 import { keycap } from '../controls.js';
 import { driveChartSvg, finalHtml, flash, introOn, scorebugHtml } from './broadcast.js';
+import { boothStops } from './booth.js';
 import { report as netReport, send as netSend } from '../net.js';
 
 // ---------- game ----------
@@ -39,6 +40,12 @@ export function userSide() {
 export function spectating() { return !twoPlayer() && !netGame() && (S.gameMeta?.spectate ?? !!S.spectate); }
 // A playoff game between two other teams (season page, Watch): nothing in it is yours to call.
 export function theirGame() { return !!S.gameMeta?.spectate && !S.gameMeta.quick; }
+// The other side is ahead and takes a knee until the game is over, and your timeouts cannot stop it:
+// there is nothing left to call against it.
+const runsOut = (g) => g.phase === 'play' && !twoPlayer() && !netGame() && g.poss !== userSide() && canKneelOut(g);
+// The tempo asked for: with two players each side has its own.
+export const tempoFor = () => (twoPlayer() ? S.tempo2?.[userSide()] : S.tempo) ?? 'auto';
+export function setTempo(v) { if (twoPlayer()) (S.tempo2 ??= {})[userSide()] = v; else S.tempo = v; }
 // The AI calls downs for your side: Auto, and Watch unless you have taken the next call.
 export function aiCalls() { return S.coach || (spectating() && !S.takeOver); }
 export function needsUser(g) {
@@ -57,6 +64,7 @@ export function needsUser(g) {
   // After a flag, the call is yours when the foul was against you (in Auto, only in the 4th quarter).
   if (g.phase === 'penalty') return g.pending?.offended != null && !!g.manual?.[g.pending.offended] && (!auto || g.quarter >= 4);
   if (g.phase === 'pat' || g.phase === 'kickoff') return !!g.manual?.[g.poss] && (!auto || g.quarter >= 4);
+  if (runsOut(g)) return false;
   if (!auto) return true;
   return g.down >= 3 || ((g.quarter === 2 || g.quarter >= 4) && g.clock <= 120) || g.quarter >= 5;
 }
@@ -79,8 +87,8 @@ function renderField(g) {
   const yardLines = [];
   for (let yd = 10; yd <= 90; yd += 10) yardLines.push(`<span class="yl" style="left:${X(yd)}%"><em>${yd <= 50 ? yd : 100 - yd}</em></span>`);
   return `<div class="field" id="field">
-    <div class="ez left" style="--team:${g.teams[1].color}"><span>${esc(g.teams[1].abbr)}</span></div>
-    <div class="ez right" style="--team:${g.teams[0].color}"><span>${esc(g.teams[0].abbr)}</span></div>
+    <div class="ez left" style="--team:${g.teams[0].color}"><span>${esc(g.teams[0].abbr)}</span></div>
+    <div class="ez right" style="--team:${g.teams[1].color}"><span>${esc(g.teams[1].abbr)}</span></div>
     ${yardLines.join('')}
     <span class="losline" style="left:${X(los)}%"></span>
     ${first != null ? `<span class="firstline" style="left:${X(first)}%"></span>` : ''}
@@ -180,10 +188,11 @@ function fieldScreen(g, decide, simBtns) {
   const at = tutorialSets() && !lp ? '' : netGame() && (S.netDown || S.net?.paused) ? 'notice' : g.final ? (settled ? 'final' : '') : introOn() ? '' : lp ? (watched ? 'watch' : lp.phase === 'pre' ? 'lined' : '')
     : decide ? 'sheet' : spectating() ? 'watch' : L3.resultUntil > performance.now() ? '' : 'wait';
   const fresh = isNew('dock', at);
+  if (fresh && at === 'sheet') L3.sheetAt = performance.now();
   const dock = at === 'notice' ? onlineNotice() : at === 'final' ? finalHtml(g, { verdict: verdictText(g), acts: finalButtons(), fresh }) : at === 'watch' ? watchChip()
     : at === 'lined' ? stripHtml(g, lp) : at === 'sheet' ? callSheetHtml(g, { fresh })
     // (A computer that calls for the other side; for your own there is nothing to wait for.)
-    : at === 'wait' && (netGame() || (!twoPlayer() && g.poss !== userSide())) ? `<div class="pill wait"><span>${netGame() ? onlineWaitText() : `${esc(g.teams[g.poss].abbr)} ${g.phase === 'kickoff' ? 'are lining up to kick' : g.phase === 'pat' ? 'are lining up the try' : 'are picking a play'}`}</span></div>` : '';
+    : at === 'wait' && (netGame() || (!twoPlayer() && g.poss !== userSide())) ? `<div class="pill wait"><span>${netGame() ? onlineWaitText() : `${esc(g.teams[g.poss].abbr)} ${g.phase === 'kickoff' ? 'are lining up to kick' : g.phase === 'pat' ? 'are lining up the try' : runsOut(g) ? 'run out the clock' : 'are picking a play'}`}</span></div>` : '';
   const panel = S.menuOpen ? 'menu' : S.detailsOpen ? 'details' : '';
   // (It takes the place of the sound panel, which it would cover.)
   if (panel) S.soundOpen = false;
@@ -199,23 +208,23 @@ function fieldScreen(g, decide, simBtns) {
     </div></section>`;
 }
 
-// Before the snap: what you called and what it does, what can still be changed, and one thing to
-// do. Two players see only each other's formation; a kick names the kick, and the return or the
+// Before the snap: what you called and what to do with it, what can still be changed, and one thing
+// to press. Two players see only each other's formation; a kick names the kick, and the return or the
 // block on the other side. A kick the other team takes by itself needs no strip at all.
 function stripHtml(g, lp) {
   if (lp.kick && L3.autoSnap != null) return '';
   const offLook = FORMATIONS[lp.formation]?.name ?? '', defLook = DEF_FORMATIONS[lp.defFormation]?.name ?? '';
-  const kick = OFF_PLAYS[L3.off]?.name ?? 'Kick', stop = !lp.kick ? '' : lp.kick.ko ? 'Kick return' : lp.kick.punt ? 'Punt return' : 'Field goal block';
+  const call = OFF_PLAYS[L3.off], kick = call?.name ?? 'Kick', stop = !lp.kick ? '' : lp.kick.ko ? 'Kick return' : lp.kick.punt ? 'Punt return' : 'Field goal block';
   const ours = !lp.p2 && lp.user === lp.o;
-  const [mine, theirs] = lp.kick ? (lp.p2 || ours ? [`${kick}`, `${g.teams[lp.o].abbr} kicking to ${g.teams[lp.d].abbr}`] : [stop, `${g.teams[lp.o].abbr}: ${kick}`])
-    : lp.p2 ? [offLook, `against ${defLook}`] : ours ? [OFF_PLAYS[L3.off].name, OFF_PLAYS[L3.off].blurb] : [DEF_PLAYS[L3.def].name, DEF_PLAYS[L3.def].blurb];
+  const [mine, says] = lp.kick ? (lp.p2 ? [kick, `${g.teams[lp.o].abbr} kicking to ${g.teams[lp.d].abbr}`] : ours ? [kick, callSays(g, call, L3.off)] : [stop, `${g.teams[lp.o].abbr}: ${kick}`])
+    : lp.p2 ? [offLook, `against ${defLook}`] : ours ? [call.name, call.blurb] : [DEF_PLAYS[L3.def].name, DEF_PLAYS[L3.def].blurb];
   const { bar, pick } = S.coachDown || lp.p2 ? { bar: '', pick: '' } : adjustHtml(lp);
   const word = lp.kick ? (lp.p2 || ours ? 'Kick' : 'Ready') : lp.p2 || ours ? 'Snap' : 'Start';
   // (Pressed while they are still walking up: they run to their spots, and it goes when they are set.)
   const going = L3.snapWant && !lp.set, wait = theirSnap(lp);
-  return `<div class="lined3">${pick}<div class="ls-row"><span class="pl-play" ${lp.kick || lp.p2 ? '' : `title="${esc(`${offLook} against ${defLook}`)}"`}><b>${esc(mine)}</b><small>${esc(theirs)}</small></span>${bar}
-      ${S.coachDown || netGame() || L3.rec?.opts.aiSide ? '' : `<button class="btn" data-act="recall">Back to plays ${keycap('Esc', 'B')}</button>`}
-      ${wait ? `<span class="ls-wait">Waiting for the ${lp.kick ? 'kick' : 'snap'}</span>` : `<button class="ls-snap${going ? ' going' : ''}" data-act="snap">${going ? 'Hurry up!' : `${word} ${keycap(lp.p2 && lp.o === 1 ? 'Enter' : 'Space', 'A')}`}</button>`}</div></div>`;
+  return `<div class="lined3">${pick}<div class="ls-row"><span class="pl-play" ${lp.kick || lp.p2 ? '' : `title="${esc(`${offLook} against ${defLook}`)}"`}><b>${esc(mine)}</b><small>${todoHtml(lp) || esc(says)}</small></span>${bar}
+      ${!canRecall() ? '' : `<button class="btn" data-act="recall">Back to plays ${keycap('Esc', 'B')}</button>`}
+      ${wait ? `<span class="ls-wait">Waiting for the ${lp.kick ? 'kick' : 'snap'}</span>` : `<button class="ls-snap${going ? ' going' : tutorialKeys().includes('action') ? ' hl' : ''}" data-act="snap">${going ? 'Hurry up!' : `${word} ${keycap(lp.p2 && lp.o === 1 ? 'Enter' : 'Space', 'A')}`}</button>`}</div></div>`;
 }
 
 // The final: how it ended for you, and where to go from here.
@@ -252,7 +261,7 @@ function watchChip() {
 
 // Broadcast scoreboard: the scorebug from the broadcast package (screens/broadcast.js).
 function broadcastBar(g) {
-  return scorebugHtml(g, { pclock: L3.pclock, scored: L3.scoreFlash, live: !!L3.lp && L3.lp.phase !== 'pre', kind: L3.lp && L3.lp.phase !== 'dead' ? L3.lp.kind : null });
+  return scorebugHtml(g, { pclock: L3.pclock, scored: L3.scoreFlash, live: !!L3.lp && L3.lp.phase !== 'pre', beat: Math.max(L3.resultUntil, L3.resetUntil) > performance.now(), kind: L3.lp && L3.lp.phase !== 'dead' ? L3.lp.kind : null });
 }
 
 // Who runs the game: Play (you call every play and control your Pokémon), Coach (you call
@@ -263,7 +272,7 @@ const MODES = [['play', 'Play', 'You call the plays and control your Pokémon'],
 const modeOf = () => (spectating() ? 'watch' : S.coach ? 'auto' : S.watch ? 'coach' : 'play');
 function modeHtml() {
   if (tutorialOn()) return '<p class="small muted mode-note">Practice: you call and play every down yourself.</p>';
-  if (twoPlayer()) return '<p class="small muted mode-note">Two players: each of you calls and plays your own side.</p>';
+  if (twoPlayer() || netGame()) return '<p class="small muted mode-note">Two players: each of you calls and plays your own side.</p>';
   if (theirGame()) return '<p class="small muted mode-note">Two other teams play this one. The AI calls and plays both sides.</p>';
   const cur = modeOf();
   return `<div class="gm-row seg modes" role="radiogroup" aria-label="Mode">${MODES.map(([k, l, d]) => `<button class="btn tiny ${cur === k ? 'on' : ''}" data-act="mode" data-mode="${k}" role="radio" aria-checked="${cur === k}" title="${d}">${l}</button>`).join('')}</div>
@@ -271,10 +280,10 @@ function modeHtml() {
 }
 // Rookie, Pro or Legend: a preference kept between games, and applied to the game in progress
 // from the next play.
-export function difficultyHtml() {
+export function difficultyHtml({ league = true } = {}) {
   const cur = S.difficulty ?? 'pro';
   return `<div class="gm-row seg diffs" role="radiogroup" aria-label="Difficulty">${DIFFICULTY_LEVELS.map((k) => `<button class="btn tiny ${cur === k ? 'on' : ''}" data-act="difficulty" data-level="${k}" role="radio" aria-checked="${cur === k}" title="${esc(DIFFICULTY[k].blurb)}">${DIFFICULTY[k].name}</button>`).join('')}</div>
-    <p class="small muted mode-note">${esc(DIFFICULTY[cur].blurb)}. Only in your own games: the rest of the league plays the same at every level.</p>`;
+    <p class="small muted mode-note">${esc(DIFFICULTY[cur].blurb)}.${league ? ' Only in your own games: the rest of the league plays the same at every level.' : ''}</p>`;
 }
 export function setDifficulty(k) {
   if (!DIFFICULTY[k]) return;
@@ -285,6 +294,7 @@ export function setDifficulty(k) {
 export function setMode(k) {
   S.coach = k === 'auto'; S.watch = k !== 'play'; S.spectate = k === 'watch'; S.takeOver = false;
   if (S.gameMeta && 'spectate' in S.gameMeta) S.gameMeta.spectate = S.spectate;
+  handLine(k);
   savePrefs(); render(); autoAdvance();
 }
 // Watch mode: take (or hand back) the next call. The call sheet comes up at the next down your
@@ -296,30 +306,34 @@ export function toggleTakeOver() {
   render(); autoAdvance();
 }
 
-// The game menu, a panel down the right side: how you play, what to do with this game, what the
-// picture and the sound are like, the controls, and the way out.
+// The game menu, a panel down the right side. First what it is opened for in the middle of a game,
+// all of it in view at once: the controls, the sound, what to do with this game and the way out. How
+// the game is played and what the picture is like are set once and left: they are a page further.
 function menuHtml(g, simBtns, fresh) {
   const seg = (label, opts, attrs) => `<div class="gm-row seg" role="group" aria-label="${label}">${opts.map(([k, l, on]) => `<button class="btn ${on ? 'on' : ''}" ${attrs(k)} aria-pressed="${on}">${l}</button>`).join('')}</div>`;
   const row = (act, label, key, on = true, note = '') => `<button class="btn" data-act="${act}" ${on ? '' : 'disabled'}><span class="ml">${label}</span><span>${note}${key ? ` <kbd>${key}</kbd>` : ''}</span></button>`;
   const check = (id, on, label, note = '') => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}${note ? `<small>${note}</small>` : ''}</span></label>`;
-  const league = S.league && !S.gameMeta?.quick;
-  return `<div class="gpanel ${fresh ? 'fresh' : ''}" id="gpanel" role="dialog" aria-label="Game menu" tabindex="-1">
-    <div class="gp-head"><h2>Menu</h2><button class="btn" data-act="menu">Back to the game ${keycap('M', 'B')}</button></div>
+  const page = (title, body) => `<div class="gpanel ${fresh ? 'fresh' : ''}" id="gpanel" role="dialog" aria-label="Game menu" tabindex="-1">
+    <div class="gp-head"><h2>${title}</h2><button class="btn" data-act="menu">Back to the game ${keycap('M', 'B')}</button></div>${body}</div>`;
+  if (fresh) S.menuPage = '';
+  if (S.menuPage === 'settings') return page('<button class="btn" data-act="menupage">Menu</button> Settings', `
     <section><h4>How you play</h4>${modeHtml()}${twoPlayer() || netGame() || theirGame() ? '' : difficultyHtml()}</section>
-    <section><h4>This game</h4><div class="gm-list">
-      ${row('details', 'Box score and play-by-play', 'L', !(L3.lp && L3.lp.phase !== 'dead' && L3.lp.user != null && !S.coachDown))}${row('replay', 'Replay the last play', 'Y', replayReady())}${row('film', 'Film room', 'J', filmReady())}
-      ${row('challenge', 'Challenge the last call', 'G', challengeReady(), (g.challenges?.[userSide()] ?? 1) ? '1 left this half' : 'used this half')}</div>
-      ${simBtns && !tutorialOn() ? `<div class="gm-row seg">${simBtns}</div>` : ''}</section>
     <section><h4>Camera <kbd>C</kbd></h4>${seg('Camera', CAMERA_MODES.map(([k, l]) => [k, l, S.cam === k]), (k) => `data-act="cam" data-cam="${k}"`)}</section>
     <section><h4>Picture</h4>${seg('Graphics', [['auto', 'Automatic', S.quality === 'auto'], ['high', 'Best', S.quality === 'high'], ['low', 'Fast', S.quality === 'low']], (k) => `data-act="quality" data-q="${k}"`)}
       ${check('g-hl', S.highlights, 'Replay big plays on their own', reduceMotion ? 'Off while your system asks for less motion' : '')}${check('g-wx', S.weatherFx, 'Weather effects', WEATHER[g.weather].name)}
-      ${check('g-names', S.names, 'Name and position over your player')}${check('g-pips', S.pips, 'Team marker under every player')}${S.debug ? check('g-debug', S.debug, 'Debug view') : ''}</section>
-    <section><h4>Sound <kbd>U</kbd></h4>${soundPanelHtml()}</section>
-    <section><h4>Controls</h4><div class="gm-list">${row('help', 'Every control', '?')}${netGame() || tutorialOn() ? '' : row('tutorial', 'Practice the controls', '', true, 'ends this game')}</div>
-      ${handsOn() ? check('g-keys', S.keyStrip, 'Always show the keys on screen') : ''}</section>
-    <section><h4>Leave</h4><div class="gm-list">${league ? `<button class="btn" ${g.final ? 'data-act="finishgame"' : 'data-act="go" data-to="season"'}><span class="ml">Back to the season</span></button>` : ''}${row('home', 'Main menu', '')}</div>
-      <p>${S.online ? 'You can take your seat back from the main menu.' : 'This game is kept: come back to it from the main menu.'}</p></section>
-  </div>`;
+      ${check('g-names', S.names, 'Name over your player all through the play', 'Otherwise before the snap and while he has the ball')}${check('g-pips', S.pips, 'Rings in the team colors', 'Whole for the offense, in dashes for the defense')}
+      ${handsOn() ? check('g-keys', S.keyStrip, 'Always show the keys on screen') : ''}${S.debug ? check('g-debug', S.debug, 'Debug view') : ''}</section>`);
+  const league = S.league && !S.gameMeta?.quick, later = L3.lp ? 'between plays' : 'after a play', left = g.challenges?.[userSide()] ?? 1;
+  const box = !(L3.lp && L3.lp.phase !== 'dead' && L3.lp.user != null && !S.coachDown), chal = challengeReady();
+  return page('Menu', `
+    <section><div class="gm-list">${row('help', 'Every control', '?')}${netGame() || tutorialOn() ? '' : row('tutorial', 'Practice the controls', '', true, 'this game is kept')}
+      <button class="btn" data-act="menupage" data-page="settings"><span class="ml">Settings</span><span>${twoPlayer() || netGame() || theirGame() ? '' : 'mode, difficulty, '}camera, picture</span></button></div></section>
+    <section><h4>Sound <kbd>U</kbd></h4>${soundRowHtml()}<div class="gm-list">${row('sound', 'Commentary, crowd, effects, music', '')}</div></section>
+    <section><h4>This game</h4><div class="gm-list">
+      ${row('details', 'Box score and play-by-play', 'L', box, box ? '' : 'between plays')}${row('replay', 'Replay the last play', 'Y', replayReady(), replayReady() ? '' : later)}${row('film', 'Film room', 'J', filmReady(), filmReady() ? '' : later)}
+      ${row('challenge', 'Challenge the last call', 'G', chal, !left ? 'used this half' : chal ? '1 left this half' : L3.lp ? later : 'after a close call')}</div>
+      ${simBtns && !tutorialOn() ? `<div class="gm-row seg">${simBtns}</div>` : ''}</section>
+    <section><h4>Leave</h4><div class="gm-list">${league ? `<button class="btn" ${g.final ? 'data-act="finishgame"' : 'data-act="go" data-to="season"'}><span class="ml">Back to the season</span></button>` : ''}${row('home', 'Main menu', '', true, S.online ? 'your seat stays yours' : !tutorialOn() ? 'this game is kept' : TUT.back ? 'your real game waits there' : 'practice ends')}</div></section>`);
 }
 
 // Debug view: the play state, the formation check for the play on the field, and the broadcast
@@ -388,7 +402,7 @@ function lineupHtml(g) {
       <button class="btn tiny" data-act="subcancel">Cancel</button></div>`;
   }
   return `<p class="small muted">Pick a slot, then a bench Pokémon. Your subs stay in until you send the starter back, and the auto-sub leaves those slots alone.${can ? '' : ' Subs wait until the play is over.'}</p>
-    ${hurt.length ? `<p class="small"><span class="cond hurt">Injured</span> ${hurt.map((id) => `${esc(P(id).name)} (out ${t.out[id]} weeks)`).join(', ')}. They can't return this game.</p>` : ''}
+    ${hurt.length ? `<p class="small"><span class="cond hurt">Injured</span> ${hurt.map((id) => `${esc(P(id).name)} (out ${t.out[id]} more ${t.out[id] === 1 ? 'game' : 'games'})`).join(', ')}. They can't return this game.</p>` : ''}
     <div class="subgrid"><div><h4>Offense</h4><ul class="sublist">${OFF_SLOTS.map(slotRow).join('')}</ul></div>
     <div><h4>Defense</h4><ul class="sublist">${DEF_SLOTS.map(slotRow).join('')}</ul><h4>Special teams</h4><ul class="sublist">${ST_SLOTS.map(slotRow).join('')}</ul></div></div>${pickList}`;
 }
@@ -404,12 +418,16 @@ function logHtml(g) {
   }).join('')}</ol>`;
 }
 
-// (team: false leaves the team table out, for a page that draws those numbers itself.)
-export function boxHtml(g, { team: teamTable = true } = {}) {
+// The score by quarters.
+export function lineHtml(g) {
   const qs = [0, 1].map((i) => g.qs[i]);
   const nQ = Math.max(4, qs[0].length, qs[1].length);
-  const line = `<table class="linescore"><thead><tr><th></th>${Array.from({ length: nQ }, (_, i) => `<th class="num">${i < 4 ? i + 1 : 'OT'}</th>`).join('')}<th class="num">T</th></tr></thead>
-    <tbody>${[1, 0].map((i) => `<tr><td>${teamBadge(g.teams[i])}</td>${Array.from({ length: nQ }, (_, q) => `<td class="num">${qs[i][q] ?? 0}</td>`).join('')}<td class="num"><b>${g.score[i]}</b></td></tr>`).join('')}</tbody></table>`;
+  return `<div class="tablewrap"><table class="linescore"><thead><tr><th></th>${Array.from({ length: nQ }, (_, i) => `<th class="num">${i < 4 ? i + 1 : 'OT'}</th>`).join('')}<th class="num">T</th></tr></thead>
+    <tbody>${[1, 0].map((i) => `<tr><td>${teamBadge(g.teams[i])}</td>${Array.from({ length: nQ }, (_, q) => `<td class="num">${qs[i][q] ?? 0}</td>`).join('')}<td class="num"><b>${g.score[i]}</b></td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// (players: only what each player did, for a page that draws the score and the teams' numbers itself.)
+export function boxHtml(g, { players: only = false } = {}) {
   const T = (i) => g.teams[i].team;
   const fmtTop = (s) => clockText(s);
   const rowsT = [['First downs', (i) => T(i).fd], ['Total yards', (i) => T(i).yds], ['Passing, less sacks', (i) => T(i).passYds], ['Rushing', (i) => T(i).rushYds],
@@ -417,23 +435,31 @@ export function boxHtml(g, { team: teamTable = true } = {}) {
     ['Penalties', (i) => `${T(i).pen ?? 0}-${T(i).penYds ?? 0}`], ['Possession', (i) => fmtTop(T(i).top)]];
   const team = `<table class="teamstats"><thead><tr><th></th><th class="num">${esc(g.teams[1].abbr)}</th><th class="num">${esc(g.teams[0].abbr)}</th></tr></thead>
     <tbody>${rowsT.map(([l, f]) => `<tr><td>${l}</td><td class="num">${f(1)}</td><td class="num">${f(0)}</td></tr>`).join('')}</tbody></table>`;
+  // Where only one team fits (a phone, the drawer over the field) two buttons choose it: yours first.
+  const at = (id) => g.teams.findIndex((t) => t.id === id), mine = S.gameMeta && g === S.game ? S.gameMeta.userTeamId : S.league?.teams.find((t) => t.user)?.id;
+  const shown = [at(S.boxTeam), at(mine), 1].find((i) => i >= 0);
+  const pick = `<div class="boxpick">${[1, 0].map((i) => `<button class="btn ${shown === i ? 'on' : ''}" aria-pressed="${shown === i}" data-act="boxteam" data-id="${g.teams[i].id}">${esc(g.teams[i].name)}</button>`).join('')}</div>`;
   const players = [1, 0].map((i) => {
     const t = g.teams[i];
     const ents = Object.entries(t.stats).map(([id, s]) => ({ id: Number(id), s }));
+    // Whoever did most stands on top, the number he did it with in gold (one that nobody beat). A column's weight is
+    // what it counts toward that: yards on offense, and on defense a sack is worth two tackles, an interception three.
     const sect = (title, filter, cols) => {
-      const rs = ents.filter(({ s }) => filter(s));
+      const did = ({ s }) => cols.map(([, f, w]) => (w ? w * f(s) : 0)), sum = (e) => did(e).reduce((a, b) => a + b, 0);
+      const rs = ents.filter(({ s }) => filter(s)).sort((a, b) => sum(b) - sum(a) || Math.max(...did(b)) - Math.max(...did(a)));
       if (!rs.length) return '';
+      const all = rs.map(did), top = all[0].map((v, c) => (all.some((x) => x[c] > v) ? 0 : v)), star = Math.max(...top) > 0 ? top.indexOf(Math.max(...top)) : -1;
       return `<h4>${title}</h4><table class="pstats"><thead><tr><th></th>${cols.map(([h]) => `<th class="num">${h}</th>`).join('')}</tr></thead>
-        <tbody>${rs.map(({ id, s }) => `<tr><td>${sprite(id, 'xs')}${esc(P(id).name)}</td>${cols.map(([, f]) => `<td class="num">${f(s)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        <tbody>${rs.map(({ id, s }, n) => `<tr><td>${sprite(id, 'xs')}${esc(P(id).name)}</td>${cols.map(([, f], c) => `<td class="num${!n && c === star ? ' led' : ''}">${f(s)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     };
-    return `<div class="pcol"><h3>${teamBadge(t)} ${esc(t.name)}</h3>
-      ${sect('Passing', (s) => s.pa > 0, [['C/ATT', (s) => `${s.pc}/${s.pa}`], ['YDS', (s) => s.py], ['TD', (s) => s.ptd], ['INT', (s) => s.pint], ['SK', (s) => s.sk]])}
-      ${sect('Rushing', (s) => s.ra > 0, [['CAR', (s) => s.ra], ['YDS', (s) => s.ry], ['TD', (s) => s.rtd], ['LNG', (s) => s.rlong]])}
-      ${sect('Receiving', (s) => s.tg > 0, [['REC', (s) => s.rc], ['TGT', (s) => s.tg], ['YDS', (s) => s.rcy], ['TD', (s) => s.rctd]])}
-      ${sect('Defense', (s) => s.tk + s.dsk + s.dint + s.pd > 0, [['TKL', (s) => s.tk], ['SK', (s) => s.dsk], ['INT', (s) => s.dint], ['PD', (s) => s.pd]])}
+    return `<div class="pcol${shown === i ? '' : ' off'}"><h3>${teamBadge(t)} ${esc(t.name)}</h3>
+      ${sect('Passing', (s) => s.pa > 0, [['C/ATT', (s) => `${s.pc}/${s.pa}`], ['YDS', (s) => s.py, 1], ['TD', (s) => s.ptd], ['INT', (s) => s.pint], ['SK', (s) => s.sk]])}
+      ${sect('Rushing', (s) => s.ra > 0, [['CAR', (s) => s.ra], ['YDS', (s) => s.ry, 1], ['TD', (s) => s.rtd], ['LNG', (s) => s.rlong]])}
+      ${sect('Receiving', (s) => s.tg > 0, [['REC', (s) => s.rc], ['TGT', (s) => s.tg], ['YDS', (s) => s.rcy, 1], ['TD', (s) => s.rctd]])}
+      ${sect('Defense', (s) => s.tk + s.dsk + s.dint + s.pd > 0, [['TKL', (s) => s.tk, 1], ['SK', (s) => s.dsk, 2], ['INT', (s) => s.dint, 3], ['PD', (s) => s.pd, 1]])}
     </div>`;
   }).join('');
-  return `<div class="tablewrap">${line}</div>${teamTable ? `<div class="tablewrap">${team}</div>` : ''}<div class="pgrid">${players}</div>`;
+  return `${only ? '' : `${lineHtml(g)}<div class="tablewrap">${team}</div>`}${pick}<div class="pgrid">${players}</div>`;
 }
 
 function drivesHtml(g) {
@@ -489,8 +515,10 @@ export function doCall(call) {
   const g = S.game;
   if (netGame()) {
     if (!g || g.final || L3.net) return;
-    netSend({ t: 'call', call, formation: g.poss === userSide() ? formFor(call) : null, front: g.poss !== userSide() ? frontFor(call) : null, flip: !!S.runFlip });
-    S.runFlip = false;
+    const ours = g.poss === userSide();
+    netSend({ t: 'call', call, formation: ours ? formFor(call) : null, front: ours ? null : frontFor(call), flip: !!S.runFlip, tempo: ours ? tempoFor() : null });
+    S.net.sentAt = performance.now();
+    S.runFlip = false; csReset();
     return;
   }
   if (!g || g.final || S.busy || L3.lp) return;
@@ -515,67 +543,76 @@ export function doCall(call) {
   if (g.phase === 'penalty') { S.csTab = null; S.takeOver = false; playCall(call, 'base', null, {}); return; }
   remember();
   // The AI side may stop the clock before the snap.
-  if (aiTimeouts(g) != null) flashTimeout(g);
+  const from = g.log.length;
+  aiTimeouts(g);
   const off = g.poss === us ? call : tutorialVs() ?? aiOffenseCall(g);
   const def = g.poss === us ? tutorialVs() ?? aiDefenseCall(g) : call;
   S.coachDown = false; S.takeOver = false;
-  S.csTab = null; S.csPage = 0; S.csBook = false;
+  csReset();
   const watch = !!S.watch || spectating();
   // A flipped call goes to the other side; the flip is for this call only.
   const flip = g.poss === us && !!S.runFlip;
   S.runFlip = false;
   // (The first practice play is for watching: the quarterback throws it himself.)
-  playCall(off, def, g.poss === us ? S.tempo : null, { userSide: us, watch, autoQB: watch || (tutorialOn() && TUT.ex === 0), autoSnap: watch || g.poss !== us ? 1.6 : null, flip,
-    formation: g.poss === us ? formFor(off) : aiFormation(off), defFormation: g.poss === us ? aiFront(def) : frontFor(def) });
+  playCall(off, def, g.poss === us ? S.tempo : null, { userSide: us, watch, autoQB: watch || (tutorialOn() && TUT.ex === 0), autoSnap: watch ? 1.6 : g.poss !== us ? theirCount(off) : null, flip,
+    formation: g.poss === us ? formFor(off) : aiFormation(off), defFormation: g.poss === us ? aiFront(def) : frontFor(def) }, from);
+}
+
+// What stopped the clock on the way to this snap (a timeout, the two-minute warning), in the record
+// since it was `from` entries long: a word on the screen now, and the booth has it as they line up.
+export function noteStops(g, from) {
+  const stops = g.log.slice(from).filter((e) => e.kind === 'timeout' || e.head === 'Two-minute warning');
+  if (!stops.length || !stage) return;
+  if (stops.some((e) => e.kind === 'timeout')) flashTimeout(g); else flash('Two-minute warning', '', 2600);
+  boothStops(stops);
 }
 
 // Run the clock to the snap, then play the call: live on the 3D field for runs, passes and
 // kicks, otherwise resolved on the spot. When the clock runs out first, the quarter ends
-// instead and the next call is made in the new situation.
-function playCall(off, def, tempo, opts) {
+// instead and the next call is made in the new situation. (from: how long the record was before
+// anybody stopped the clock for this call.)
+function playCall(off, def, tempo, opts, from = S.game.log.length) {
   const g = S.game;
   markBefore();
   const pace = tempo && tempo !== 'auto' ? tempo : aiTempo(g);
   if (!snapClock(g, pace, off)) {
-    if (stage) { if (L3.preview) { L3.spots = worldSpots(L3.preview.lp); L3.preview = null; } afterLivePlay(g.log[g.log.length - 1]); return; }
+    if (stage) {
+      if (L3.preview) { L3.spots = worldSpots(L3.preview.lp); L3.preview = null; }
+      afterLivePlay(g.log[g.log.length - 1]);
+      // (Whoever has just picked a play is told why nobody ran it.)
+      if (!opts.aiSide) flash('Time ran out before the snap', '', 3200);
+      return;
+    }
     save(); render(); autoAdvance();
     return;
   }
+  noteStops(g, from);
   const live = ['run', 'pass'].includes(OFF_PLAYS[off].kind) || liveKick(OFF_PLAYS[off]);
   if (stage && live) { startLive(off, def, { ...opts, hurry: g.phase === 'play' && pace === 'hurry' }); return; }
   S.busy = true;
   if (stage && L3.preview) { L3.spots = worldSpots(L3.preview.lp); L3.preview = null; }
   const entry = runPlay(g, off, def);
-  if (stage) { S.busy = false; afterLivePlay(entry); return; }
+  if (stage) { S.busy = false; afterLivePlay(entry, OFF_PLAYS[off].kind === 'penalty'); return; }
   animatePlay(entry, () => { S.busy = false; save(); render(); autoAdvance(); });
 }
 
 // Two players: the offense's call waits (unseen) for the defense's, then the play lines up
 // with player one on the home team and player two on the away team.
 function twoPlayerCall(g, call) {
-  S.csTab = null; S.csPage = 0; S.csBook = false;
+  csReset();
   // A kickoff or an extra point leaves the other side nothing to call: it lines up at once.
   const solo = !S.p2Call && ['kickoff', 'xp'].includes(OFF_PLAYS[call]?.kind);
   if (!S.p2Call && !solo) {
-    S.p2Call = { off: call, formation: formFor(call), flip: !!S.runFlip };
+    S.p2Call = { off: call, formation: formFor(call), flip: !!S.runFlip, tempo: tempoFor() };
     S.runFlip = false;
     render();
     return;
   }
-  const stored = solo ? { off: call, formation: formFor(call), flip: !!S.runFlip } : S.p2Call;
+  const { off, formation, flip, tempo } = solo ? { off: call, formation: formFor(call), flip: !!S.runFlip, tempo: null } : S.p2Call, def = solo ? aiDefenseCall(g) : call;
   if (solo) S.runFlip = false;
-  const { off, formation, flip } = stored, def = solo ? aiDefenseCall(g) : call;
+  const defFormation = frontFor(def);
   S.p2Call = null;
-  markBefore();
-  if (stage && (['run', 'pass'].includes(OFF_PLAYS[off].kind) || liveKick(OFF_PLAYS[off]))) {
-    startLive(off, def, { userSide: 0, user2: 1, formation, flip, defFormation: frontFor(def) });
-    return;
-  }
-  S.busy = true;
-  if (stage && L3.preview) { L3.spots = worldSpots(L3.preview.lp); L3.preview = null; }
-  const entry = runPlay(g, off, def);
-  if (stage) { S.busy = false; afterLivePlay(entry); return; }
-  animatePlay(entry, () => { S.busy = false; save(); render(); });
+  playCall(off, def, tempo, { userSide: 0, user2: 1, formation, flip, defFormation });
 }
 
 // The play clock ran out on the call sheet, or with the play lined up and not snapped. On offense
@@ -588,6 +625,13 @@ export function playClockOut() {
   const g = S.game;
   const lined = L3.lp?.phase === 'pre';
   if (!g || g.final || S.busy || (L3.lp && !lined)) return;
+  // (Online the server keeps the game, and it knows no delay of game: the fitting call goes in, unless
+  // yours is in already and the other coach is the one still choosing, or it is on its way this moment.)
+  if (netGame()) {
+    const { fit } = callSheet(g), sent = performance.now() - (S.net?.sentAt ?? -Infinity) < 2000;
+    if (fit && !lined && !sent && !S.net?.called?.includes(S.net.you)) doCall(fit);
+    return;
+  }
   if (g.phase === 'play' && g.poss === userSide() && (twoPlayer() || S.difficulty !== 'rookie')) {
     if (lined) takeBack();
     else markBefore();
@@ -604,12 +648,25 @@ export function playClockOut() {
   if (fit) doCall(fit);
 }
 
-// Your timeout, from the button or T between plays.
-export function userTimeout() {
-  if (netGame()) { netSend({ t: 'timeout' }); return; }
+// Your timeout, from the button or T between plays. There are three in a half, and T lies next to R
+// and Y: while its button is not on the sheet, the key asks first and a second press spends it.
+const ASK_MS = 2500;
+let asked = -Infinity;
+export function userTimeout(byKey = false) {
   const g = S.game;
-  if (!g || g.final || S.busy || L3.lp) return;
-  if (callTimeout(g, userSide())) { flashTimeout(g); save(); render(); }
+  if (!g || g.final || g.phase !== 'play' || S.busy || L3.lp) return;
+  const left = g.timeouts?.[userSide()] ?? 0, now = performance.now();
+  // (Pressed again right after one: that one has stopped the clock.)
+  if (justStopped(g, userSide())) { if (byKey) flash('The clock is stopped already', '', ASK_MS); return; }
+  if (byKey && (left < 1 || (now - asked > ASK_MS && !document.querySelector('.callsheet [data-act="timeout"]')))) {
+    if (left > 0) asked = now;
+    flash(left > 0 ? `Timeout? T again to use one, ${left} left` : 'No timeouts left', '', ASK_MS);
+    return;
+  }
+  asked = -Infinity;
+  if (netGame()) { netSend({ t: 'timeout' }); return; }
+  const from = g.log.length;
+  if (callTimeout(g, userSide())) { noteStops(g, from); save(); render(); }
 }
 function flashTimeout(g) {
   const ti = [...g.log].reverse().find((e) => e.kind === 'timeout')?.team;
@@ -626,7 +683,7 @@ export function autoAdvance() {
   // The practice field sets up every down itself (tutorial.js).
   if (tutorialOn()) return;
   const g = S.game;
-  const kicks = g && (g.phase === 'pat' || g.phase === 'kickoff');
+  const kicks = g && (g.phase === 'pat' || g.phase === 'kickoff' || runsOut(g));
   // Streamer mode (?watch in the address): a finished game rolls into the next one.
   if (g?.final && S.streamer && S.gameMeta?.quick && S.screen === 'game') { timers.auto = setTimeout(() => quickGame({ spectate: true }), STREAM_NEXT_MS); return; }
   if (!g || g.final || S.screen !== 'game' || twoPlayer() || !(aiCalls() || kicks) || needsUser(g) || L3.lp) return;
@@ -636,7 +693,9 @@ export function autoAdvance() {
     if (L3.paused || S.menuOpen || S.detailsOpen || S.helpOpen || S.soundOpen) { autoAdvance(); return; }
     // (The open, or the card after a break, gets its time first.)
     if (stage && (L3.flow !== 'PLAY_SELECTION' || fieldBusy() || introOn())) { autoAdvance(); return; }
-    aiTimeouts(g);
+    // (In a game nobody plays, both sides stop the clock when it helps them.)
+    const from = g.log.length;
+    aiTimeouts(g, spectating());
     const off = aiOffenseCall(g), def = aiDefenseCall(g);
     const ours = ['run', 'pass'].includes(OFF_PLAYS[off].kind) || liveKick(OFF_PLAYS[off]);
     if (stage && ours && aiCalls()) S.coachDown = true;
@@ -645,7 +704,7 @@ export function autoAdvance() {
     // live3d.js); from then on the other team takes its kicks by itself.
     const newcomer = !aiCalls() && !S.watch && OFF_PLAYS[off].kind === 'kickoff' && !S.lessons.return;
     // (In a game between two other teams nobody on the field is yours.)
-    playCall(off, def, null, { userSide: theirGame() ? null : userSide(), watch: aiCalls() || !!S.watch, autoQB: true, autoSnap: newcomer ? null : 1.4, aiSide: true, formation: aiFormation(off), defFormation: aiFront(def) });
+    playCall(off, def, null, { userSide: theirGame() ? null : userSide(), watch: aiCalls() || !!S.watch, autoQB: true, autoSnap: newcomer ? null : 1.4, aiSide: true, formation: aiFormation(off), defFormation: aiFront(def) }, from);
   }, stage ? 700 : 650);
 }
 
@@ -658,7 +717,7 @@ export function startGame(game, meta) {
   // out on the field rather than resolved on the spot.
   const us = game.teams[0].id === (meta?.userTeamId ?? 0) ? 0 : 1;
   // Two players: both sides are people, so both make their own try, kickoff and penalty calls.
-  game.manual = meta?.twoPlayer ? [true, true] : [us === 0, us === 1]; game.liveKicks = true; S.gameTab = 'log'; S.busy = false; S.subSel = null; S.p2Call = null; S.lastCall = null; S.recentCalls = null;
+  game.manual = meta?.twoPlayer ? [true, true] : [us === 0, us === 1]; game.liveKicks = true; S.gameTab = 'log'; S.busy = false; S.subSel = null; S.p2Call = null; S.tempo2 = null; S.lastCall = null; S.recentCalls = null;
   resetBetweenGames();
   S.takeOver = false; S.helpOpen = false; S.menuOpen = false; S.detailsOpen = false;
   setScreen('game');
